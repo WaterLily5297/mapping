@@ -16,6 +16,7 @@
  *               within 8 beats, as in human maps (pattern consistency)
  * Lower is better except rhythmF1 and repeat (closer to the ranked value is better).
  * --min-stars X benchmarks each song's hardest difficulty instead (songs with one of X stars or more).
+ * --detect lets the generator detect the tempo (as the app does) instead of using the ranked timing.
  * --multi benchmarks only maps with tempo changes, generated with all their red lines.
  * --ln X sets the long-note ratio (the app's default is 0.25; 0 if not given).
  * --contrast X sets the loudness contrast strength (see scripts/bench/contour.ts).
@@ -127,7 +128,7 @@ function oracleStyle(m: Beatmap): 'stream' | 'jumpstream' | 'chordjack' | 'tech'
   return (best[1] as number) > 0.3 ? best[0] as never : 'balanced';
 }
 
-interface Row { song: string; keys: number; target: number; stars: number; starErr: number; rhythmF1: number; chordTV: number; skillTV: number; dirt: number; refDirt: number; repeat: number; refRepeat: number; ms: number; skills: number[]; refSkills: number[] }
+interface Row { bpm?: number; refBpm?: number; song: string; keys: number; target: number; stars: number; starErr: number; rhythmF1: number; chordTV: number; skillTV: number; dirt: number; refDirt: number; repeat: number; refRepeat: number; ms: number; skills: number[]; refSkills: number[] }
 
 const rows: Row[] = [];
 const sets = readdirSync(dataDir).filter((d) => existsSync(join(dataDir, d))).sort();
@@ -163,7 +164,9 @@ for (const [setIdx, set] of sets.entries()) {
   const a = analyze(decode(join(dir, audio), 22050), 22050);
   const red = redLines(ref)[0];
   const r = generateForStars(a, {
-    keys: getKeys(ref), targetStars: target, bpm: 60000 / red.beatLength, offset: red.time, seed: 7, lnRatio: Number(opt('ln') ?? 0),
+    keys: getKeys(ref), targetStars: target, seed: 7,
+    // --detect: the generator finds the tempo itself, as in the app; otherwise the ranked map's timing
+    ...(argv.includes('--detect') ? {} : { bpm: 60000 / red.beatLength, offset: red.time }), lnRatio: Number(opt('ln') ?? 0),
     ...(style === 'oracle' ? { style: oracleStyle(ref) } : style ? { style: style as never } : {}),
     ...(argv.includes('--coarse') ? { fineGrid: false } : argv.includes('--fine') ? { fineGrid: true } : {}),
     // --contrast X: loudness contrast strength (default: defaultContrast(stars))
@@ -176,6 +179,7 @@ for (const [setIdx, set] of sets.entries()) {
     rhythmF1: rhythmF1(r.map, ref), chordTV: tv(chordDist(r.map), chordDist(ref)), skillTV: tv(skillVec(r.map), skillVec(ref)),
     skills: skillVec(r.map), refSkills: skillVec(ref),
     dirt: dirt(r.map).score, refDirt: dirt(ref).score, repeat: repetition(r.map), refRepeat: repetition(ref), ms,
+    bpm: 60000 / (redLines(r.map)[0]?.beatLength ?? red.beatLength), refBpm: 60000 / red.beatLength,
   };
   (row as Row & { style?: string }).style = style === 'oracle' ? oracleStyle(ref) : style ?? 'balanced';
   rows.push(row);
