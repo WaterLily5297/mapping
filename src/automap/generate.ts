@@ -192,11 +192,20 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   if (opts.divisor === undefined) while (divisor > 1 && beatLen / divisor < 60) divisor /= 2;
   const auto = opts.style === 'auto';
   const style = STYLES[(auto || !opts.style ? 'balanced' : opts.style) as Style];
+  // songs with tempo changes: measures laid out per red line, and beat-based rules use the local beat
+  const songMs = a.rms.length * a.frameDur * 1000;
+  const measures = reds.length > 1 ? measuresOf(reds, songMs) : undefined;
+  const beatAt = reds.length > 1 ? (t: number) => redLineAt(map, t)?.beatLength ?? beatLen : undefined;
   const measureStyles = auto
-    ? autoStyles(a, offset, beatLen, keys, opts.targetStars ?? TIER_STARS[diff], opts.jackBias ?? 0, a.rms.length * a.frameDur * 1000, opts.speedBias ?? 0)
+    ? autoStyles(a, offset, beatLen, keys, opts.targetStars ?? TIER_STARS[diff], opts.jackBias ?? 0, songMs, opts.speedBias ?? 0, measures)
     : null;
   const styleAt = (t: number): StyleDef => {
     if (!measureStyles) return style;
+    if (measures) {
+      let lo = 0, hi = measures.length - 1;
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (measures[mid].t0 <= t + 1e-6) lo = mid; else hi = mid - 1; }
+      return measureStyles[lo] ?? style;
+    }
     const m = Math.floor((t - offset) / (beatLen * 4) + 1e-6);
     return measureStyles[Math.max(0, Math.min(measureStyles.length - 1, m))] ?? style;
   };
@@ -235,6 +244,7 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   let prevTime = -Infinity;
   for (const g of grid) {
     const t = g.snapped;
+    const lbt = beatAt ? beatAt(t) : beatLen;
     const style = styleAt(t);
     const maxChord = maxChordFor(style);
     const speed = opts.speedBias ?? 0;
@@ -255,16 +265,16 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
     }
     const dt = t - prevTime;
     // fast streams: shrink chords when notes are very close together ...
-    if (dt < beatLen / 3 && chordSize > 1 && rand() > Math.max(cx * 0.8, jumpChance)) chordSize = Math.max(1, Math.floor(chordSize / 2));
+    if (dt < lbt / 3 && chordSize > 1 && rand() > Math.max(cx * 0.8, jumpChance)) chordSize = Math.max(1, Math.floor(chordSize / 2));
     // ... but jumpstream-style chords on beats and half beats
-    if (dt < beatLen / 3 && chordSize === 1 && maxChord > 1 && (g.beatFrac === 0 || g.beatFrac === 0.5) && rand() < jumpChance) {
+    if (dt < lbt / 3 && chordSize === 1 && maxChord > 1 && (g.beatFrac === 0 || g.beatFrac === 0.5) && rand() < jumpChance) {
       chordSize = Math.min(maxChord, 2 + (g.beatFrac === 0 && rand() < jumpChance * 0.5 ? 1 : 0));
     }
     if (style.minChord && keys >= 4 && chordSize < style.minChord && rand() < 0.85) chordSize = Math.min(maxChord, Math.max(style.minChord, chordSize));
     // hands in streams: mostly jumps, rarely hands/quads (unless the style is about chords)
-    if (dt < beatLen / 3 && style.chordScale <= 1.1 && chordSize > Math.max(2, Math.floor(keys / 2)) && rand() < 0.85 - 0.5 * speed) chordSize = Math.max(2, Math.floor(keys / 2));
+    if (dt < lbt / 3 && style.chordScale <= 1.1 && chordSize > Math.max(2, Math.floor(keys / 2)) && rand() < 0.85 - 0.5 * speed) chordSize = Math.max(2, Math.floor(keys / 2));
     // speed escalation: hands (3-note chords in 4K) on strong stream rows
-    if (speed > 0 && dt < beatLen / 3 && chordSize === 2 && maxChord >= 3 && g.beatFrac === 0 && rand() < speed * 0.15) chordSize = 3;
+    if (speed > 0 && dt < lbt / 3 && chordSize === 2 && maxChord >= 3 && g.beatFrac === 0 && rand() < speed * 0.15) chordSize = 3;
     plan.push({ t, size: chordSize, centroid: g.centroid, beatFrac: g.beatFrac, beatIndex: g.beatIndex, style: measureStyles ? style : undefined });
     prevTime = t;
   }
@@ -281,7 +291,7 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
     ? Math.max(beatLen / 4 - 3, 60)
     : Math.max(beatLen * P.minJackGapBeats - 3, beatLen / 2 - 3, beatLen / 4 + 3, 91));
   const placed = placeColumns(plan, {
-    keys, beatLen, style, rand, pitchFollow: opts.pitchFollow ?? (dir === 'stereo' ? 0.8 : 0.5),
+    keys, beatLen, style, rand, pitchFollow: opts.pitchFollow ?? (dir === 'stereo' ? 0.8 : 0.5), beatAt,
     // top-end speed (7.5+ stars): 1/4-beat minijacks, as in the hardest ranked streams; without them
     // dense 1/8 runs in 4K have no free column. Everything else: no jack under 1/2 beat.
     minJackGap: jackLimit,
@@ -525,15 +535,25 @@ let MINIJACK_STARS_LOW_KEYS = 7.5;
 /** benchmarks only */
 export function _setMinijackStarsLowKeys(v: number) { MINIJACK_STARS_LOW_KEYS = v; }
 
-export function autoStyles(a: Analysis, offset: number, beatLen: number, keys: number, stars: number, jackBias: number, durationMs: number, speedBias = 0): StyleDef[] {
+/** a measure: start and length in ms */
+export interface Measure { t0: number; len: number }
+
+/** the measures of a song with tempo changes: 4 beats each, laid out from every red line */
+export function measuresOf(reds: { time: number; beatLength: number }[], durationMs: number): Measure[] {
+  const out: Measure[] = [];
+  reds.forEach((r, i) => {
+    const end = i + 1 < reds.length ? reds[i + 1].time : durationMs;
+    const len = r.beatLength * 4;
+    for (let t = r.time; t < end - 1; t += len) out.push({ t0: t, len });
+  });
+  return out.length ? out : [{ t0: reds[0]?.time ?? 0, len: (reds[0]?.beatLength ?? 500) * 4 }];
+}
+
+export function autoStyles(a: Analysis, offset: number, beatLen: number, keys: number, stars: number, jackBias: number, durationMs: number, speedBias = 0, measures?: Measure[]): StyleDef[] {
   const ctx = songContext(a, detectOnsets(a, 0.5));
-  const bpm = 60000 / beatLen;
-  const n = Math.max(1, Math.ceil((durationMs - offset) / (beatLen * 4)));
-  const probs: number[][] = [];
-  for (let m = 0; m < n; m++) {
-    const t0 = offset + m * beatLen * 4;
-    probs.push(predictStyle(styleModelFor(keys), measureFeatures(ctx, t0, t0 + beatLen * 4, 4, bpm, stars, keys)));
-  }
+  // one measure per 4 beats: from `offset` at `beatLen`, or the given ones (songs with tempo changes)
+  const ms: Measure[] = measures ?? Array.from({ length: Math.max(1, Math.ceil((durationMs - offset) / (beatLen * 4))) }, (_, m) => ({ t0: offset + m * beatLen * 4, len: beatLen * 4 }));
+  const probs: number[][] = ms.map(({ t0, len }) => predictStyle(styleModelFor(keys), measureFeatures(ctx, t0, t0 + len, 4, 240000 / len, stars, keys)));
   const cj = STYLE_MODEL.classes.indexOf('chordjack');
   const js = STYLE_MODEL.classes.indexOf('jumpstream');
   return probs.map((_, m) => {
@@ -544,8 +564,8 @@ export function autoStyles(a: Analysis, offset: number, beatLen: number, keys: n
       return s / w;
     });
     if (jackBias > 0 && cj >= 0) {
-      const t0 = offset + m * beatLen * 4;
-      const f0 = Math.floor(t0 / 1000 / a.frameDur), f1 = Math.floor((t0 + beatLen * 4) / 1000 / a.frameDur);
+      const { t0, len } = ms[m];
+      const f0 = Math.floor(t0 / 1000 / a.frameDur), f1 = Math.floor((t0 + len) / 1000 / a.frameDur);
       let r = 0;
       for (let f = f0; f < f1 && f < a.rms.length; f++) r += a.rms[f];
       const loud = r / Math.max(1, f1 - f0) / Math.max(1e-6, ctx.rmsMean);

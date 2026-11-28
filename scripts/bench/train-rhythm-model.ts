@@ -27,7 +27,7 @@ import { RHYTHM_MODEL } from '../../src/automap/rhythmmodel';
 
 const argv = process.argv.slice(2);
 const opt = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
-const dirs = argv.filter((a, i) => !a.startsWith('--') && !(i > 0 && ['--cache', '--mlp'].includes(argv[i - 1])));
+const dirs = argv.filter((a, i) => !a.startsWith('--') && !(i > 0 && ['--cache', '--mlp', '--epochs'].includes(argv[i - 1])));
 // --cache DIR[,DIR...]: all are read, new songs are written to the first (parallel extraction runs
 // each write their own and a training run reads them all)
 const cacheDirs = (opt('cache') ?? '').split(',').filter(Boolean);
@@ -35,6 +35,7 @@ const cacheDir = cacheDirs[0];
 const F = RHYTHM_FEATURES.length;
 const PER_KEY = [4, 6, 7];
 const H = Number(opt('mlp') ?? 0);
+const EPOCHS = Number(opt('epochs') ?? 4);
 
 function decode(path: string): Float32Array {
   const r = spawnSync('ffmpeg', ['-v', 'error', '-i', path, '-ac', '1', '-ar', '22050', '-f', 'f32le', '-'], { maxBuffer: 1 << 30 });
@@ -227,7 +228,7 @@ let mlpShared: RhythmModel | undefined;
 const mlpPerKey: Record<number, RhythmModel> = {};
 if (H > 0) {
   console.log(`training the hidden layer (${H} units)...`);
-  mlpShared = { ...shared, mlp: fitMlp(train, shared, 4, 2e-3) };
+  mlpShared = { ...shared, mlp: fitMlp(train, shared, EPOCHS, 2e-3) };
   for (const k of PER_KEY) {
     const cs = train.filter((c) => c.keys === k);
     if (nOf(cs) < 50000) continue;

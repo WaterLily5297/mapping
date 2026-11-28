@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.2 — 2026-11-28
+
+### Generate
+- **Songs with tempo changes**: Quick rules used the first tempo for the whole song when choosing styles per measure, sizing chords in streams and placing patterns, so everything after a tempo change was judged at the wrong speed. Measures now follow each red line and those rules use the tempo where the notes are. On 160 held-out songs with tempo changes (4K/7K, normal and 6★+), star error, chord sizes and rhythm improved in every group (for example 4K rhythm match 0.755 → 0.774, 7K 6★+ 0.767 → 0.780). Songs with one tempo are unchanged.
+
 ## 1.3.1 — 2026-11-28
 
 ### Generate

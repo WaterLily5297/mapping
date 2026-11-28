@@ -132,7 +132,16 @@ Those runs used the balanced style without long notes. *1.3:* at the app's defau
 
 **6K long notes.** With the default Long notes setting, 6K charts turned about a third of their notes into short holds, where ranked 6K rice maps hold about one note in ten, for longer; the extra holds added difficulty, so the star search dropped rows (15–25% fewer) and the rhythm match fell. 6K now asks the long-note model for 40% of the share and tilts its choice of end towards longer holds (one point of score per doubling of length; `placeLongNotes(..., lengthBias)`). Tuned on training songs (rhythm F1 0.794 → 0.807, pattern mix 0.258 → 0.239); on held-out songs rhythm F1 0.765 → 0.779 (20 better / 6 worse), pattern mix 0.323 → 0.330 (14 better / 11 worse). Fewer holds without the longer ends (0.1 or 0.15) gained rhythm but lost more pattern mix (0.342–0.352); `generator-bench --ln X --ln-length-bias B` compares.
 
-Tried without a held-out gain, so not used: more chords in 4K speed mode, 1/4-beat minijacks from 6★ in 4K speed mode (`generator-bench --minijack-stars`; better on training songs only), fewer shape repeats for repeated rhythms (`--repeat-scale 0.3` matches the ranked maps' repetition but moved the pattern mix away on most 7K songs).
+**Tempo changes.** Every benchmark above uses maps with one red line. On held-out maps with tempo changes (`generator-bench --multi`, generated with all their red lines) Quick rules was worse: 7K rhythm F1 0.759 against 0.817 on single-tempo songs, because measure styles, the fast-stream chord rules and the pattern engine's pace and jack limits used the first red line's beat everywhere. They now follow the local beat (`measuresOf()`, `beatAt` in `placeColumns`). On those songs, single tempo unchanged:
+
+| Held-out songs with tempo changes | Rhythm F1 | Skill-mix distance | Chord-size distance | Star error |
+|---|---|---|---|---|
+| 4K ~5★, 40 | 0.755 → 0.774 | 0.454 → 0.425 | 0.217 → 0.192 | 0.095 → 0.054 |
+| 4K 6★+, 40 | 0.706 → 0.711 | 0.518 → 0.515 | 0.293 → 0.272 | 0.098 → 0.060 |
+| 7K ~6★, 40 | 0.759 → 0.770 | 0.325 → 0.323 | 0.192 → 0.174 | 0.032 → 0.027 |
+| 7K 6★+, 40 | 0.767 → 0.780 | 0.300 → 0.308 | 0.169 → 0.159 | 0.050 → 0.043 |
+
+Tried without a held-out gain, so not used: more chords in 4K speed mode, 1/4-beat minijacks from 6★ in 4K speed mode (`generator-bench --minijack-stars`; better on training songs only), a larger rhythm model (64 hidden units, 6 passes: held-out 0.862, the same as 32 units), a 7K LoRA trained on twice the hard 7K maps (worse than plain V32 on every measure), and fewer shape repeats for repeated rhythms (`--repeat-scale 0.3` matches the ranked maps' repetition but moved the pattern mix away on most 7K songs).
 
 On songs neither model saw (every third song held out), from the balanced style with onset rhythm to auto style with learned rhythm:
 

@@ -16,6 +16,7 @@
  *               within 8 beats, as in human maps (pattern consistency)
  * Lower is better except rhythmF1 and repeat (closer to the ranked value is better).
  * --min-stars X benchmarks each song's hardest difficulty instead (songs with one of X stars or more).
+ * --multi benchmarks only maps with tempo changes, generated with all their red lines.
  * --ln X sets the long-note ratio (the app's default is 0.25; 0 if not given).
  * --contrast X sets the loudness contrast strength (see scripts/bench/contour.ts).
  */
@@ -143,7 +144,8 @@ for (const [setIdx, set] of sets.entries()) {
   for (const f of files.filter((x) => x.endsWith('.osu'))) {
     try {
       const m = parseOsu(readFileSync(join(dir, f), 'utf8'));
-      if (!keysFilter.includes(getKeys(m)) || redLines(m).length !== 1) continue;
+      // --multi: only maps with tempo changes (generated with their full timing); otherwise one red line
+      if (!keysFilter.includes(getKeys(m)) || (argv.includes('--multi') ? redLines(m).length < 2 : redLines(m).length !== 1)) continue;
       if (m.notes.filter(isLN).length / Math.max(1, m.notes.length) > 0.2) continue;
       cands.push({ m, s: starRating(m).stars });
     } catch { /* skip */ }
@@ -166,6 +168,7 @@ for (const [setIdx, set] of sets.entries()) {
     ...(argv.includes('--coarse') ? { fineGrid: false } : argv.includes('--fine') ? { fineGrid: true } : {}),
     // --contrast X: loudness contrast strength (default: defaultContrast(stars))
     ...(opt('contrast') !== undefined ? { contrast: Number(opt('contrast')) } : {}),
+    ...(argv.includes('--multi') ? { timingPoints: redLines(ref).map((p) => ({ ...p })) } : {}),
   });
   const ms = performance.now() - t0;
   const row: Row = {

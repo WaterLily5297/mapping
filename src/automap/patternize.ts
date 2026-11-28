@@ -125,8 +125,10 @@ export interface PlaceOptions {
   /** 0..1 how strongly pitch decides the column in free placement */
   pitchFollow: number;
   rand: () => number;
-  /** override the shortest same-column gap in ms */
+  /** override the shortest same-column gap in ms (at `beatLen`; scaled with `beatAt` elsewhere) */
   minJackGap?: number;
+  /** beat length at time t, for songs with tempo changes (default: `beatLen` everywhere) */
+  beatAt?: (t: number) => number;
   /**
    * 0..1 sound direction: rows whose lane target (centroid) is clearly left or right go to that
    * hand, even if that leaves the hands unbalanced for a while (stereo direction uses 1)
@@ -149,9 +151,12 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
   const K = o.keys;
   const { beatLen, rand, style } = o;
   // never a fast jack (<= 1/4 beat or 90 ms) ...
-  const minGap = o.minJackGap ?? Math.max(beatLen / 2 - 3, beatLen / 4 + 3, 91);
+  // (with tempo changes every beat-based length follows the local beat: `lb`, set per beat group)
+  let lb = beatLen;
+  const minGapAt = (b: number) => (o.minJackGap !== undefined ? o.minJackGap * (b / beatLen) : Math.max(b / 2 - 3, b / 4 + 3, 91));
+  let minGap = minGapAt(beatLen);
   // ... except where a jack family (chordjack) asks for one and the style allows it
-  const jackGapOf = (st: StyleDef) => Math.min(minGap, Math.max(60, beatLen * st.minJackBeats - 3));
+  const jackGapOf = (st: StyleDef) => Math.min(minGap, Math.max(60, lb * st.minJackBeats - 3));
   let jackGap = jackGapOf(style);
   const lastHit = new Array<number>(K).fill(-Infinity);
   const useCount = new Array<number>(K).fill(0);
@@ -186,7 +191,7 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
     if (prev.includes(c)) s -= 1.2; // moving is nicer than repeating
     s -= (o.pitchFollow + 3 * lean) * Math.abs(c - row.centroid * (K - 1)) / Math.max(1, K - 1) * 1.5;
     if (picked.some((p) => Math.abs(p - c) === 1) && K > 5) s -= 0.4; // spread chords on many keys
-    s -= Math.min(4, (row.t - lastHit[c]) < beatLen ? (beatLen - (row.t - lastHit[c])) / beatLen : 0); // recently used
+    s -= Math.min(4, (row.t - lastHit[c]) < lb ? (lb - (row.t - lastHit[c])) / lb : 0); // recently used
     return s + rand() * 0.6;
   };
 
@@ -298,10 +303,11 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
     let j = i;
     while (j < rows.length && rows[j].beatIndex === beat) j++;
     const group = rows.slice(i, j);
+    if (o.beatAt) { lb = o.beatAt(group[0].t); minGap = minGapAt(lb); }
     const gaps = group.map((r, k) => (k ? r.t - group[k - 1].t : r.t - prevT));
     const pace = Math.min(...gaps.filter((g) => g > 0), Infinity);
     const chords = group.some((r) => r.size > 1);
-    const cls: 'fastSingle' | 'fastChord' | 'medium' | 'slow' = pace <= beatLen / 3 + 2 ? (chords ? 'fastChord' : 'fastSingle') : pace <= beatLen / 2 + 2 ? 'medium' : 'slow';
+    const cls: 'fastSingle' | 'fastChord' | 'medium' | 'slow' = pace <= lb / 3 + 2 ? (chords ? 'fastChord' : 'fastSingle') : pace <= lb / 2 + 2 ? 'medium' : 'slow';
 
     // repeated rhythm -> repeated (or mirrored) shape
     const sig = `${group.length}:` + group.map((r) => `${Math.round((r.beatFrac) * 48)}/${r.size}`).join(',');
