@@ -120,3 +120,13 @@ describe('ranked chord-size targets', () => {
     expect(chordTarget(5, 6)).toBeNull();
   });
 });
+
+import { measuresOf } from '../src/automap/generate';
+describe('measures of a song with tempo changes', () => {
+  it('lays out 4-beat measures from every red line', () => {
+    const m = measuresOf([{ time: 0, beatLength: 500 }, { time: 4000, beatLength: 250 }], 6000);
+    expect(m.slice(0, 2)).toEqual([{ t0: 0, len: 2000 }, { t0: 2000, len: 2000 }]);
+    expect(m[2]).toEqual({ t0: 4000, len: 1000 });
+    expect(m).toHaveLength(4);
+  });
+});
