@@ -9,6 +9,7 @@ import { STYLES, placeColumns, type Style, type PlannedRow } from '../automap/pa
 import type { StyleChoice } from '../automap/generate';
 import { STEREO_WIDTH_AUTO } from '../automap/analysis';
 import { referenceMappers, mapperName } from '../ai/mappers';
+import { MANIA_DESCRIPTORS } from '../ai/descriptors';
 import { defaultLora, aiDefaultsFor } from '../ai/defaults';
 import { rng } from '../core/rng';
 import { rebirthToOfficial } from '../tools/difficultyfit';
@@ -34,7 +35,7 @@ const SKILL_COLORS: Record<string, string> = {
 };
 const KEY_CHIPS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18];
 
-interface Result { report: Report; req: GenRequest; reached: boolean; notes: Note[]; engine: string; ai: boolean }
+interface Result { report: Report; req: GenRequest; reached: boolean; notes: Note[]; engine: string; ai: boolean; /** asked-for style tags and whether the chart shows them */ tagCheck?: { tag: string; matched: boolean }[] }
 
 type Engine = 'builtin' | 'ai' | 'mug';
 
@@ -247,6 +248,56 @@ export function initStudio(deps: StudioDeps) {
   // per-key defaults (model + reference mapper) until the player picks something by hand
   let touchedModel = false, touchedMapper = false;
   $('st-model').addEventListener('change', () => { touchedModel = true; });
+
+  // ------------------------------------------------------------ AI style tags (the model's descriptors, as in Mapperatorinator)
+  const TAGS_KEY = 'maniamap.studio.tags.v1';
+  const tagState = new Map<string, 'want' | 'avoid'>();
+  try {
+    for (const [t, v] of Object.entries(JSON.parse(localStorage.getItem(TAGS_KEY) ?? '{}') as Record<string, string>)) {
+      if ((v === 'want' || v === 'avoid') && MANIA_DESCRIPTORS.some((d) => d.tag === t)) tagState.set(t, v);
+    }
+  } catch { /* storage unavailable */ }
+  const tagsOf = (v: 'want' | 'avoid') => [...tagState].filter(([, x]) => x === v).map(([t]) => t);
+  const tagSummary = () => {
+    const w = tagsOf('want').length, a = tagsOf('avoid').length;
+    $('st-tags-sum').textContent = w || a ? [w ? `${w} asked` : '', a ? `${a} avoided` : ''].filter(Boolean).join(', ') : 'none';
+  };
+  const saveTags = () => { try { localStorage.setItem(TAGS_KEY, JSON.stringify(Object.fromEntries(tagState))); } catch { /* storage unavailable */ } tagSummary(); };
+  const GROUP_NAMES: Record<string, string> = { Rice: 'Rice patterns', Skillset: 'Skillsets', Streams: 'Streams', Tech: 'Tech', LN: 'Long-note patterns', Hybrid: 'Hybrid', SV: 'Scroll speed (SV)', Expression: 'Expression', Other: 'Other' };
+  {
+    const host = $('st-tags');
+    for (const g of [...new Set(MANIA_DESCRIPTORS.map((d) => d.group))]) {
+      const box = document.createElement('div');
+      box.className = 'tag-group';
+      const label = document.createElement('b');
+      label.textContent = GROUP_NAMES[g] ?? g;
+      const chips = document.createElement('div');
+      chips.className = 'tag-chips';
+      for (const d of MANIA_DESCRIPTORS.filter((x) => x.group === g)) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'tag-chip';
+        b.textContent = d.tag.split('/')[1];
+        b.title = `${d.tag}: ${d.about}`;
+        const show = () => { const st = tagState.get(d.tag) ?? 'off'; b.dataset.state = st; b.setAttribute('aria-label', `${d.tag}, ${st === 'want' ? 'asked for' : st === 'avoid' ? 'avoided' : 'off'}`); };
+        b.addEventListener('click', () => {
+          const st = tagState.get(d.tag);
+          if (!st) tagState.set(d.tag, 'want'); else if (st === 'want') tagState.set(d.tag, 'avoid'); else tagState.delete(d.tag);
+          show(); saveTags();
+        });
+        show();
+        chips.append(b);
+      }
+      box.append(label, chips);
+      host.append(box);
+    }
+    $('st-tags-clear').addEventListener('click', () => {
+      tagState.clear();
+      host.querySelectorAll<HTMLElement>('.tag-chip').forEach((b) => { b.dataset.state = 'off'; });
+      saveTags();
+    });
+    tagSummary();
+  }
   mapperSel.addEventListener('change', () => { touchedMapper = true; });
   $('st-direction').addEventListener('change', () => renderDirectionHint());
   const applyKeyDefaults = () => {
@@ -509,13 +560,16 @@ export function initStudio(deps: StudioDeps) {
     const tmap = createBeatmap({ keys: req.keys, bpm: req.bpm, offset: req.offset, audioFilename: state.songName });
     if (req.timing?.length) tmap.timingPoints = req.timing.map((p) => ({ ...p }));
     const timing = writeOsu(tmap);
-    const tags = { stream: ['skillset/streams'], jumpstream: ['style/jumpstream'], chordjack: ['style/chordjack'], tech: ['skillset/tech'], ln: ['style/LN mixed'], balanced: [] as string[], auto: [] as string[] }[req.style];
+    const styleTags = { stream: ['skillset/streams'], jumpstream: ['style/jumpstream'], chordjack: ['style/chordjack'], tech: ['skillset/tech'], ln: ['style/LN mixed'], balanced: [] as string[], auto: [] as string[] }[req.style];
+    // the style card's tag plus the ones asked for in Style tags; avoided tags go to the model as negative descriptors
+    const tags = [...new Set([...styleTags, ...tagsOf('want')])];
+    const avoid = tagsOf('avoid').filter((t) => !tags.includes(t));
     const r = await fetch('api/ai/jobs', {
       method: 'POST', headers: API_HEADERS,
       body: JSON.stringify({
         audioBase64: toBase64(audio.bytes!), audioName: state.songName, keys: req.keys, stars: req.stars, fit: true,
         // hold-note ratio the model is asked for: rice maps are mostly 0-10% LN
-        ln: req.style === 'ln' ? 0.5 : 0.05, sv: 0, tags, cfg: tags.length ? 1.5 : 1, seed: req.seed, mapperId,
+        ln: req.style === 'ln' || tags.some((t) => /LN|hybrid/.test(t)) ? 0.5 : 0.05, sv: tags.some((t) => t.startsWith('sliders/')) ? 0.5 : 0, tags, avoid, cfg: tags.length || avoid.length ? 1.5 : 1, seed: req.seed, mapperId,
         model: $<HTMLSelectElement>('st-model').value,
         // best of N: the model runs N times and the server keeps the chart with the best quality score
         candidates: mug ? 1 : Number($<HTMLSelectElement>('st-candidates').value) || 1,
@@ -540,7 +594,8 @@ export function initStudio(deps: StudioDeps) {
       const secs = Math.round((performance.now() - t0) / 1000);
       const lora = mug ? undefined : defaultLora(req.keys, installedLoras);
       const engine = mug ? `AI · MuG Diffusion v1 (4K, non-commercial) · ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s` : `AI · Mapperatorinator ${$<HTMLSelectElement>('st-model').value === 'v32-mini' ? 'V32-mini' : 'V32'} mania model${lora ? ` + LoRA ${lora}` : ''}${mapperId ? ` · style of ${mapperName(mapperId)}` : ''}${s.candidates ? ` · best of ${s.candidates.scores.length}` : ''} · ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s`;
-      return { report: rep.report, req, reached: Math.abs(rep.report.stars - req.stars) <= 0.15, notes: m.notes, engine, ai: true };
+      const tagCheck = Array.isArray(s.styleCheck) ? (s.styleCheck as { tag: string; matched: boolean }[]).map((c) => ({ tag: c.tag.trim(), matched: !!c.matched })) : undefined;
+      return { report: rep.report, req, reached: Math.abs(rep.report.stars - req.stars) <= 0.15, notes: m.notes, engine, ai: true, tagCheck };
     }
   };
 
@@ -587,6 +642,42 @@ export function initStudio(deps: StudioDeps) {
     const total = mix.reduce((s, [, v]) => s + v, 0) || 1;
     $('r-mix').innerHTML = `<div class="mix-bar">${mix.map(([k, v]) => `<span style="flex:${v};background:${SKILL_COLORS[k] ?? '#888'}" title="${k} ${Math.round((v / total) * 100)}%"></span>`).join('')}</div>`
       + `<div class="mix-legend">${mix.map(([k, v]) => `<span><i style="background:${SKILL_COLORS[k] ?? '#888'}"></i>${k}<b>${Math.round((v / total) * 100)}%</b></span>`).join('')}</div>`;
+    // every pattern type, precisely named (the groups above are their sums)
+    const pats = $('r-patterns');
+    pats.replaceChildren(...rep.patterns.map((p) => {
+      const row = document.createElement('div');
+      row.className = 'pat-row';
+      row.title = p.description;
+      const name = document.createElement('span');
+      name.className = 'pat-name';
+      const sw = document.createElement('i');
+      sw.style.background = p.color;
+      name.append(sw, document.createTextNode(p.name));
+      const share = document.createElement('span');
+      share.className = 'pat-share';
+      share.textContent = `${Math.round(p.time * 100)}%`;
+      const meta = document.createElement('span');
+      meta.className = 'pat-meta';
+      const len = p.longestMs < 10000 ? `${(p.longestMs / 1000).toFixed(1)} s` : fmt(p.longestMs);
+      meta.textContent = [p.group !== p.name ? `${p.group} group` : '', p.speed, `${p.sections} ${p.sections === 1 ? 'section' : 'sections'}`, `longest ${len}`, `peak ${p.peakNps.toFixed(1)} nps`, `${Math.round(p.noteShare * 100)}% of notes`, ...p.details].filter(Boolean).join(' · ');
+      row.append(name, share, meta);
+      return row;
+    }));
+    // asked-for style tags: does the chart show them? (the AI's own reading of the tags varies)
+    if (res.tagCheck?.length) {
+      const box = document.createElement('div');
+      box.className = 'pat-tags';
+      const head = document.createElement('b');
+      head.textContent = 'Asked-for style tags';
+      box.append(head);
+      for (const c of res.tagCheck) {
+        const line = document.createElement('div');
+        line.className = `pat-tag ${c.matched ? 'ok' : 'miss'}`;
+        line.textContent = `${c.tag} · ${c.matched ? 'found in the chart' : 'not clearly found: try Best of 2-3 or another seed'}`;
+        box.append(line);
+      }
+      pats.append(box);
+    }
     const d = rep.dirt;
     const check = (ok: boolean, label: string, value: string) => `<div class="check ${ok ? 'ok' : 'warn'}"><svg><use href="#i-${ok ? 'check' : 'alert'}"/></svg><span>${label}</span><b>${value}</b></div>`;
     $('r-clean').innerHTML = [
@@ -606,7 +697,7 @@ export function initStudio(deps: StudioDeps) {
       const seg = document.createElement('span');
       seg.style.left = `${((sec.start - t0) / (t1 - t0)) * 100}%`;
       seg.style.width = `${Math.max(0.3, ((sec.end - sec.start) / (t1 - t0)) * 100)}%`;
-      seg.style.background = SKILL_COLORS[sec.group] ?? '#888';
+      seg.style.background = sec.color ?? SKILL_COLORS[sec.group] ?? '#888';
       seg.title = `${sec.name} · ${fmt(sec.start)}–${fmt(sec.end)}`;
       tl.append(seg);
     }
