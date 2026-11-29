@@ -36,7 +36,7 @@ import { fitDifficulty } from '../../src/tools/difficultyfit';
 import { loudnessForMap } from '../../src/automap/generate';
 let exampleDb: ExampleMeasure[] | undefined;
 import { _setLnLengthBias } from '../../src/automap/longnotes';
-import { _setContrastSource, _setMinijackStarsLowKeys, _setChordTargets, _setExpression, _setFitChordsToKeys, _setChordByEnergy, _setGridTargets, _setChordsFrom7KAt } from '../../src/automap/generate';
+import { _setContrastSource, _setMinijackStarsLowKeys, _setChordTargets, _setExpression, _setFitChordsToKeys, _setChordByEnergy, _setGridTargets, _setChordsFrom7KAt, _setRhythmPrior } from '../../src/automap/generate';
 import { starRating } from '../../src/analysis/difficulty';
 import { classifyPatterns } from '../../src/analysis/patterns';
 import { dirt } from '../../src/tools/cleanliness';
@@ -52,6 +52,8 @@ if (argv.includes('--no-fit-chords')) _setFitChordsToKeys(false);
 if (argv.includes('--chord-by-energy')) _setChordByEnergy(true);
 if (argv.includes('--grid-targets')) _setGridTargets(true);
 if (opt('chords-from-7k-at')) _setChordsFrom7KAt(Number(opt('chords-from-7k-at')));
+// --rhythm-prior BETA [--prior-k K] --db FILES: rhythm prior from ranked example measures (training songs)
+if (opt('rhythm-prior')) _setRhythmPrior((opt('db') ?? '').split(',').filter(Boolean).flatMap((f) => JSON.parse(readFileSync(f, 'utf8')) as ExampleMeasure[]), Number(opt('rhythm-prior')), Number(opt('prior-k') ?? 8));
 if (argv.includes('--energy-after')) _setEnergyChordsAfterSearch(true);
 _setExpression(Number(opt('chord-energy') ?? 0), Number(opt('ln-calm') ?? 0), process.argv.includes('--calm-only'));
 if (opt('repeat-scale')) _setRepeatScale(Number(opt('repeat-scale')));
@@ -144,6 +146,8 @@ interface Row { bpm?: number; refBpm?: number; song: string; keys: number; targe
 
 const rows: Row[] = [];
 const sets = readdirSync(dataDir).filter((d) => existsSync(join(dataDir, d))).sort();
+// --reverse: songs from the other end of the list (a tuning slice disjoint from the usual one)
+if (argv.includes('--reverse')) sets.reverse();
 const holdout = Number(opt('holdout') ?? 0);
 for (const [setIdx, set] of sets.entries()) {
   if (rows.length >= max) break;

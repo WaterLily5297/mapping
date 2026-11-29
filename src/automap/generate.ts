@@ -17,6 +17,7 @@ import { gridTicksFor, gridDivisors, rhythmContext, tickFeatures, rhythmScore } 
 import { RHYTHM_MODEL, RHYTHM_MODELS_BY_KEYS } from './rhythmmodel';
 import { chordTarget, chordTargetByEnergy, chordSizeAt } from './chordtargets';
 import { gridTarget, tickClass } from './gridtargets';
+import { rhythmPrior, type ExampleMeasure } from './retrieval';
 import { lnConvert } from '../tools/lnconvert';
 import { placeLongNotes } from './longnotes';
 import { energyCurve } from './energy';
@@ -554,6 +555,21 @@ export function learnedRhythm(a: Analysis, map: Beatmap, divisors: number | numb
     const strength = 0.5 * p0 + 0.5 * Math.min(1, x[6]);
     return { g: { time: tk.t, frame: f, snapped: tk.t, beatIndex: tk.beatIndex, beatFrac: tk.beatFrac, strength, centroid: a.centroid[f] ?? 0.5 } as GridOnset, p };
   });
+  // research: rhythm prior from similar-sounding ranked measures (retrieval.ts rhythmPrior)
+  if (PRIOR.db && scored.length) {
+    const red = map.timingPoints.find((p) => p.uninherited && p.beatLength > 0);
+    if (red) {
+      const pr = rhythmPrior(a, PRIOR.db, { keys: getKeys(map), stars, bpm: 60000 / red.beatLength, offset: red.time, k: PRIOR.k });
+      const q = scored.map((x) => pr.at(x.g.snapped));
+      const sum = new Map<number, [number, number]>();
+      scored.forEach((x, i) => { const m = pr.measureOf(x.g.snapped); const v = sum.get(m) ?? [0, 0]; v[0] += q[i]; v[1]++; sum.set(m, v); });
+      scored.forEach((x, i) => {
+        const v = sum.get(pr.measureOf(x.g.snapped))!, mean = v[0] / v[1];
+        const lo = Math.log(Math.max(1e-6, x.p) / Math.max(1e-6, 1 - x.p)) + PRIOR.beta * (q[i] - mean);
+        x.p = 1 / (1 + Math.exp(-lo));
+      });
+    }
+  }
   const keep = Math.max(1, Math.min(scored.length, count));
   // grid targets: keep the best ticks of each grid class (1/2, 1/4, finer) in the ranked maps'
   // proportions at these stars, instead of the best N overall (which favours strong 1/4 onsets)
@@ -604,6 +620,9 @@ export function songStyleProbs(a: Analysis, keys: number, stars: number, bpm?: n
 let CHORD_ENERGY = 0, LN_CALM = 0, CHORD_CALM_ONLY = false;
 let FIT_CHORDS_TO_KEYS = true, CHORD_BY_ENERGY = false, GRID_TARGETS_ON = false;
 export function _setGridTargets(on: boolean) { GRID_TARGETS_ON = on; }
+const PRIOR: { db: ExampleMeasure[] | null; beta: number; k: number } = { db: null, beta: 0, k: 8 };
+/** research: rhythm prior from ranked example measures (off without a database) */
+export function _setRhythmPrior(db: ExampleMeasure[] | null, beta = 2, k = 8) { PRIOR.db = db; PRIOR.beta = beta; PRIOR.k = k; }
 export function _setChordByEnergy(on: boolean) { CHORD_BY_ENERGY = on; }
 export function _setFitChordsToKeys(on: boolean) { FIT_CHORDS_TO_KEYS = on; }
 /** benchmarks only */

@@ -111,7 +111,11 @@ The onset feature takes the strongest onset within ±35 ms of the tick, but 1/6 
 
 **But the rhythm model does not turn it into better placement (rejected).** Percussive onsets as two more rhythm features (`percAlign`, `percTight`; `src/automap/percussive.ts`, about 12 s per song), retrained on the same 352 songs with ablations: held-out precision 0.851 (no new features) / 0.852 (alignment) / 0.853 (alignment + percussive), within noise. Within each grid class the new model ranks ticks *worse* (AUC 1/2 0.885 → 0.882, 1/4 only 0.757 → 0.739, finer 0.661 → 0.578): trained on all ticks at once, the grid class dominates the loss and the fine-tick signal is not used. In the generator (60 held-out songs, 7K): rhythm F1 0.817 → 0.808 (40 songs worse); with the ranked grid-class mix 0.750 (vs 0.744 with the old model). The shipped model stays; percussive onsets are only computed by the benchmarks (`--percussive`).
 
-**What this says about the rule-based path.** Quick rules picks rows tick by tick and keeps the best N; where a ranked mapper writes a burst or thins out to 1/2 is a decision about the phrase, not about one tick. The AI engine (the default when installed) models the sequence and scores 0.92 rhythm F1 on its sections. For rhythm structure, the next step is a phrase-level choice (per measure or half measure: which rhythm figure, from ranked examples, as in map-by-example), not more per-tick features.
+**What this says about the rule-based path.** Quick rules picks rows tick by tick and keeps the best N; where a ranked mapper writes a burst or thins out to 1/2 is a decision about the phrase, not about one tick. The AI engine (the default when installed) models the sequence and scores 0.92 rhythm F1 on its sections. For rhythm structure, the next step looked like a phrase-level choice.
+
+**Rejected: a rhythm prior from similar-sounding ranked measures.** `rhythmPrior` (`retrieval.ts`): for each measure the 8 nearest ranked training measures by sound; each tick's log-odds gets β × (share of those neighbours with a row there − the measure's mean) (`_setRhythmPrior`, `generator-bench --rhythm-prior`). Tuned on 30 held-out 7K songs from the other end of the list (`--reverse`, disjoint from the 60-song benchmark): rhythm F1 0.812 → 0.813 (β 1), 0.812 (β 2), 0.809 (β 4); pattern mix 0.240 → 0.241 / 0.253 / 0.254. Other songs' timing does not predict this song's ranked rhythm better than the model does.
+
+**Where this leaves rhythm.** Four ways to change which rows Quick rules plays (grid-class quotas, rescaled onset windows, percussive features, an example prior) all failed the rhythm match. The per-tick rhythm model (0.855 held-out precision, 0.817 rhythm F1 in the generator) looks saturated on these audio features. The AI engine, which models the sequence, is the path for rhythm structure; Quick rules keeps its rhythm.
 
 ### 5. Map by example (vector search)
 `src/automap/retrieval.ts`: each measure as a 66-dimensional sound vector (onset strength and low/mid/high energy on a 1/4-beat grid, loudness, brightness, all relative to the song); 71,683 measures from 298 training songs (7K).
@@ -182,7 +186,7 @@ At the same star rating, more keys change the layout, not how much of the music 
 - Architectures that need a GPU (hierarchical / key-conditioned Transformers, discrete diffusion, VQ-VAE): not trainable here.
 
 ## Next steps
-1. Phrase-level rhythm for Quick rules: choose each measure's rhythm figure (bursts, 1/2 passages, triplets) from ranked examples with similar sound (map-by-example timing, scored by the rhythm model), then retry the energy-group chords on top of it.
+1. Expression where rhythm is not the limit: the AI engine's character profile per energy group (it already has the rhythm), and Quick rules' energy-group chords as an option for players who prefer the ranked character over the closest rhythm match.
 1b. Character profile of the AI engine per energy group (the default engine), on full songs when a faster machine is available.
 2. Confirm the 7K AI boost (0.4) on more songs before a release (verified on 6).
 3. Ship the hybrid engine (examples choose columns) if the full evaluation suite agrees.

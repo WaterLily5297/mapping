@@ -213,3 +213,40 @@ export function transferColumns(base: Beatmap, example: Beatmap, beatAt: (t: num
   const m = { ...base, notes: sortNotes(out) } as Beatmap;
   return m;
 }
+
+/**
+ * Rhythm prior from ranked examples: for each measure of the song, the k nearest ranked measures
+ * (same key count, similar stars and tempo) by sound. `at(t)` is the share of them with a row at
+ * that position of the measure (within 1/32 beat), `mean(t)` the measure's average over its ticks
+ * (set by the caller). Where a ranked mapper writes a burst or thins out to 1/2 is a decision about
+ * the phrase; similar-sounding ranked measures carry it (the rhythm model scores ticks one by one).
+ */
+export function rhythmPrior(a: Analysis, db: ExampleMeasure[], o: { keys: number; stars: number; bpm: number; offset: number; k?: number }): { measureOf: (t: number) => number; at: (t: number) => number } {
+  const K = o.keys, beat = 60000 / o.bpm, len = beat * 4, k = o.k ?? 8;
+  const durMs = a.rms.length * a.frameDur * 1000;
+  let off = o.offset % len; if (off < 0) off += len;
+  const starts: number[] = [];
+  for (let t = off; t < durMs; t += len) starts.push(t);
+  const vs = measureVectors(a, starts, starts.map(() => beat));
+  let pool: ExampleMeasure[] = [];
+  for (let w = 0.75; w <= 4 && pool.length < 2000; w *= 1.6) pool = db.filter((e) => e.keys === K && Math.abs(e.stars - o.stars) <= w && Math.abs(Math.log2(e.bpm / o.bpm)) <= 0.35);
+  if (!pool.length) pool = db.filter((e) => e.keys === K);
+  // per measure: sorted row positions (beats) of each of its k neighbours
+  const rows: number[][][] = vs.map((q) => {
+    const top: { e: ExampleMeasure; d: number }[] = [];
+    for (const e of pool) {
+      let d = 0; for (let j = 0; j < q.length; j++) { const x = q[j] - e.v[j]; d += x * x; }
+      if (top.length < k || d < top[top.length - 1].d) { top.push({ e, d }); top.sort((x, y) => x.d - y.d); if (top.length > k) top.pop(); }
+    }
+    return top.map(({ e }) => [...new Set(e.notes.map((n) => n[0]))].sort((x, y) => x - y));
+  });
+  const measureOf = (t: number) => Math.max(0, Math.min(starts.length - 1, Math.floor((t - off) / len)));
+  const at = (t: number) => {
+    const m = measureOf(t), pos = (t - starts[m]) / beat;
+    const ns = rows[m]; if (!ns?.length) return 0;
+    let c = 0;
+    for (const r of ns) { let lo = 0, hi = r.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (r[mid] < pos - 1 / 32) lo = mid + 1; else hi = mid; } if (lo < r.length && r[lo] <= pos + 1 / 32) c++; }
+    return c / ns.length;
+  };
+  return { measureOf, at };
+}
