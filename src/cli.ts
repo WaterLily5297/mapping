@@ -32,7 +32,7 @@ import { MANIA_DESCRIPTORS } from './ai/descriptors';
 import { MAPPERS, referenceMappers, mapperName } from './ai/mappers';
 import { aiDefaultsFor, defaultLora, modelStars } from './ai/defaults';
 import { VERSION, newerVersion } from './version';
-import { MIX_SHAPES, type ShapeMix, type MixShape } from './analysis/shapes';
+import { MIX_SHAPES, SHAPE_INFO, analyzeShapes, shapeMixOf, type ShapeMix, type MixShape } from './analysis/shapes';
 import { rankedShapeDefault } from './ui/shapemix';
 import { layoutsFor, type KeyLayout } from './automap/generate';
 import { checkThisSystem } from './platform-node';
@@ -311,6 +311,11 @@ function printInfo(map: Beatmap) {
   }
   console.log(`columns   ${s.columnCounts.join(' ')}`);
   console.log(`chords    ${s.chordSizes.map((c, i) => `${i + 1}:${c}`).filter((x) => !x.endsWith(':0')).join(' ')}`);
+  if (map.notes.length) {
+    const sh = analyzeShapes(map), mix = shapeMixOf(sh.share), d = sh.dims;
+    console.log(`shapes    ${MIX_SHAPES.filter((k) => mix[k] >= 0.01).sort((x, y) => mix[y] - mix[x]).map((k) => `${SHAPE_INFO[k].name.toLowerCase()} ${Math.round(mix[k] * 100)}%`).join(', ')}`);
+    console.log(`movement  lanes ${Math.round(d.movement * 100)}% | turns ${Math.round(d.turns * 100)}% | both hands ${Math.round(d.twoHands * 100)}% | jacks ${Math.round(d.jacks * 100)}% | symmetric chords ${Math.round(d.symmetricChords * 100)}% | repeated shapes ${Math.round(d.repeatedShapes * 100)}%`);
+  }
   const issues = T.validate(map);
   if (!issues.length) console.log('problems  none');
   else {
@@ -1125,6 +1130,11 @@ async function main() {
         if (!r.reached) console.log(`  ${r.stars < targetStars ? `this song cannot go higher cleanly at ${keys}K (around ${r.stars.toFixed(1)} stars max); try more keys or a rate change` : 'could not go lower'}`);
       } else map = generateFromAnalysis(analysisOf(), genOpts);
       printInfo(map);
+      if (genOpts.shapeMix) {
+        const t = genOpts.shapeMix, tot = MIX_SHAPES.reduce((x, k) => x + Math.max(0, t[k] ?? 0), 0) || 1, got = shapeMixOf(analyzeShapes(map).share);
+        const dist = MIX_SHAPES.reduce((x, k) => x + Math.abs(got[k] - Math.max(0, t[k] ?? 0) / tot), 0) / 2;
+        console.log(`mix       ${MIX_SHAPES.filter((k) => (t[k] ?? 0) > 0 || got[k] >= 0.01).map((k) => `${SHAPE_INFO[k].name.toLowerCase()} ${Math.round(got[k] * 100)}%/${Math.round(Math.max(0, t[k] ?? 0) / tot * 100)}%`).join(', ')}  (chart/target, distance ${Math.round(dist * 100)}%)`);
+      }
       const out = (a.o as string) ?? join(dirname(input), `${basename(input, extname(input))}.${keys}k.osz`);
       if (out.endsWith('.osz')) {
         const zip = zipSync({
