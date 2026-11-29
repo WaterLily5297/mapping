@@ -4,19 +4,24 @@
  * songs whose beatmap set id % 3 != 0 and tested on the rest (an id split, so a song that sits in
  * several data folders cannot be on both sides). Writes src/automap/tempomodel.ts.
  *
- *   npx tsx scripts/bench/train-tempo-model.ts DATA_DIR [DATA_DIR...] [--cache f.json] [--dry]
+ *   npx tsx scripts/bench/train-tempo-model.ts DATA_DIR [DATA_DIR...] [--cache a.json[,b.json...]] [--dry]
+ *
+ * Caches are incremental: songs already in any of them are not analysed again; new ones go to the
+ * first (so several extraction runs can work in parallel, each with its own first cache).
  */
 import { readdirSync, readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseOsu, type Beatmap } from '../../src/core/beatmap';
 import { redLines } from '../../src/core/timing';
-import { analyze, tempoCandidates, tempoDerived, TEMPO_FEATURES } from '../../src/automap/analysis';
+import { analyze, tempoCandidates, tempoDerived, TEMPO_FEATURES, tempoScore } from '../../src/automap/analysis';
+import { TEMPO_MODEL } from '../../src/automap/tempomodel';
 
 const argv = process.argv.slice(2);
 const opt = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
 const dirs = argv.filter((a, i) => !a.startsWith('--') && !(i > 0 && argv[i - 1] === '--cache'));
-const cache = opt('cache');
+const caches = (opt('cache') ?? '').split(',').filter(Boolean);
+const cache = caches[0];
 const F = TEMPO_FEATURES.length;
 
 function decode(path: string): Float32Array {
@@ -27,9 +32,11 @@ function decode(path: string): Float32Array {
 
 interface Song { id: number; name: string; ref: number; heuristic: number; cands: { bpm: number; x: number[]; y: number }[] }
 let songs: Song[] = [];
-if (cache && existsSync(cache)) songs = JSON.parse(readFileSync(cache, 'utf8'));
-else {
-  const seen = new Set<number>();
+const seen = new Set<number>();
+for (const c of caches) if (existsSync(c)) for (const s of JSON.parse(readFileSync(c, 'utf8')) as Song[]) if (!seen.has(s.id)) { seen.add(s.id); songs.push(s); }
+const own: Song[] = cache && existsSync(cache) ? JSON.parse(readFileSync(cache, 'utf8')) : [];
+const fresh: Song[] = [];
+{
   for (const dir of dirs) for (const set of readdirSync(dir).sort()) {
     const p = join(dir, set);
     if (!statSync(p).isDirectory()) continue;
@@ -48,11 +55,12 @@ else {
     try {
       const a = analyze(decode(join(p, audio)), 22050);
       const { heuristic, cands } = tempoCandidates(a);
-      songs.push({ id, name: set.slice(0, 40), ref, heuristic: heuristic.bpm, cands: cands.map((c) => ({ bpm: c.bpm, x: c.x, y: Math.abs(c.bpm / ref - 1) < 0.005 ? 1 : 0 })) });
-      if (songs.length % 25 === 0) console.log(`${songs.length} songs analysed...`);
+      fresh.push({ id, name: set.slice(0, 40), ref, heuristic: heuristic.bpm, cands: cands.map((c) => ({ bpm: c.bpm, x: c.x, y: Math.abs(c.bpm / ref - 1) < 0.005 ? 1 : 0 })) });
+      if (fresh.length % 25 === 0) console.log(`${fresh.length} new songs analysed...`);
     } catch (e) { console.log(`skipped ${set}: ${(e as Error).message}`); }
   }
-  if (cache) writeFileSync(cache, JSON.stringify(songs));
+  songs.push(...fresh);
+  if (cache && fresh.length) writeFileSync(cache, JSON.stringify([...own, ...fresh]));
 }
 
 // synthetic songs (kick/snare/hat, half-time and 2/3-trap melodies, at tempos and offsets the
@@ -135,6 +143,7 @@ const report = (name: string, set: Song[]) => {
 report('train (ranked)', train.filter((s) => s.id >= 0));
 report('train (synthetic)', train.filter((s) => s.id < 0));
 report('test (held out)', test);
+if (TEMPO_MODEL) { const sh = (x: Song) => x.cands.reduce((a, b) => (tempoScore(TEMPO_MODEL!, b.x) > tempoScore(TEMPO_MODEL!, a.x) ? b : a)); const k = (f: string) => test.filter((x) => kind(sh(x).bpm, x.ref) === f).length; console.log(`  shipped   exact ${k('exact')} (${(100 * k('exact') / test.length).toFixed(0)}%)  octave ${k('octave')}  3:2 ${k('3:2')}  other ${k('other')}`); }
 console.log('weights:', TEMPO_FEATURES.map((n, j) => `${n} ${w[j].toFixed(2)}`).join(', '));
 
 if (!argv.includes('--dry')) {

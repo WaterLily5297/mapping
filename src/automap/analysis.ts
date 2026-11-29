@@ -31,6 +31,7 @@ export let LATENCY_FRAC = 0.72;
 export function _setLatencyFrac(v: number) { LATENCY_FRAC = v; }
 
 import { TEMPO_MODEL, PHASE_MODEL, type TempoModel } from './tempomodel';
+import { TEMPO_FAMILY_MODEL } from './tempofamily';
 
 // ---------------------------------------------------------------- FFT
 
@@ -409,11 +410,19 @@ export function tempoScore(m: TempoModel, x: number[]): number {
  * Estimate one constant BPM and its offset: the learned tempo model picks among the heuristic's
  * candidates (when it is trained), then the beat phase is found for that BPM.
  */
-export function estimateTempo(a: Analysis, minBpm = 70, maxBpm = 250, model: TempoModel | null = TEMPO_MODEL): TempoEstimate {
+export function estimateTempo(a: Analysis, minBpm = 70, maxBpm = 250, model: TempoModel | null = TEMPO_MODEL, family: TempoModel | null = TEMPO_FAMILY_MODEL): TempoEstimate {
   if (!model) return estimateTempoHeuristic(a, minBpm, maxBpm);
   const { heuristic, cands } = tempoCandidates(a);
   if (!cands.length) return heuristic;
-  const best = cands.reduce((x, y) => (tempoScore(model, y.x) > tempoScore(model, x.x) ? y : x));
+  // first the octave family (a doubled or halved tempo keeps notes on the right times, a 3:2 one does
+  // not), then the BPM within it. Held-out: tempo errors other than an octave 11 -> 6 of 617 songs.
+  let pool = cands;
+  if (family) {
+    const top = cands.reduce((x, y) => (tempoScore(family, y.x) > tempoScore(family, x.x) ? y : x));
+    const inFamily = cands.filter((c) => [0.25, 0.5, 1, 2, 4].some((r) => Math.abs(c.bpm / top.bpm / r - 1) < 0.005));
+    if (inFamily.length) pool = inFamily;
+  }
+  const best = pool.reduce((x, y) => (tempoScore(model, y.x) > tempoScore(model, x.x) ? y : x));
   if (Math.abs(best.bpm / heuristic.bpm - 1) < 0.01) return heuristic;
   const rounded = Math.round(best.bpm);
   const bpm = Math.abs(rounded - best.bpm) < 0.15 ? rounded : Math.round(best.bpm * 100) / 100;
