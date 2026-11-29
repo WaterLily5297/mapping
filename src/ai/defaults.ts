@@ -38,7 +38,8 @@ export const AI_DEFAULTS: Record<number, AiDefault> = {
     // notes by rule. 6.9-10.3 stars: +0.07, no boost. Full boost up to 4 stars, none from 5.5.
     // A boost of 0.85 overshot (6 songs at 2.3-4.3 stars: raw bias -0.81 -> +0.73, and with the extra
     // notes rhythm F1 0.92 -> 0.89, skill-mix distance 0.31 -> 0.44); the response is ~1.8 stars per
-    // unit, so 0.4 aims at no bias. Not verified with an AI run yet (docs/research.md).
+    // unit, so 0.4: on the same 6 sections raw bias -0.81 -> -0.07 (mean error 0.81 -> 0.29), rhythm
+    // F1 0.924 -> 0.924, skill-mix distance 0.31 -> 0.32, dirt 20 -> 32 (docs/research.md).
     starBoostAt: (s) => 0.4 * Math.max(0, Math.min(1, (5.5 - s) / 1.5)),
     basis: '7K, 6 held-out songs at 6.9-10.3 stars: without a reference mapper rhythm F1 0.83 -> 0.89, skill-mix distance 0.14 -> 0.08, fast jacks 30 -> 11',
   },

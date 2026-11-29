@@ -35,7 +35,8 @@ Not covered yet: blind evaluation by players; long-term replay appeal; a combine
 - **Mid 7K (2.3–4.3 stars): the raw AI output was 0.84 stars under the target on every section, and the adjustment added 29% of the notes by rule.** So almost a third of those charts was not the model's. Fix: a 7K difficulty boost on the model input below 5.5 stars (`starBoostAt` in `src/ai/defaults.ts`).
 - First try, boost 0.85 (6 songs at 2.3–4.3 stars, the same sections): **it overshot**. Raw bias −0.81 → +0.73 stars (notes 318 → 476 per section); with the extra notes rhythm F1 0.924 → 0.890, skill-mix distance 0.309 → 0.444, dirt 20 → 50. Only one song (Lime – Pixel Planet) got better.
 - The response is about 1.8 stars per unit of boost, so it is now 0.4, which should leave no bias. Not verified yet: next AI run.
-- A rerun meant for 0.4 reproduced the 0.85 run exactly (`compare-ai.ts` runs the built CLI, which had not been rebuilt). So the AI path is deterministic for a fixed seed; the 0.4 run is going again after a rebuild.
+- A rerun meant for 0.4 reproduced the 0.85 run exactly (`compare-ai.ts` runs the built CLI, which had not been rebuilt). So the AI path is deterministic for a fixed seed.
+- **Boost 0.4, verified** (same 6 sections): raw bias −0.81 → **−0.07** (mean error 0.81 → 0.29), notes 318 → 383 per section, so the star fit adds far fewer notes by rule; rhythm F1 0.924 → 0.924, skill-mix distance 0.309 → 0.315, dirt 20 → 32 (0.85 gave 50). Only 6 songs: a larger AI run should confirm it before a release.
 
 ### 2. Sections from the audio
 `src/automap/sections.ts`: self-similarity of measure vectors, a checkerboard-kernel novelty curve, peaks as boundaries, repeat labels by section similarity. On 50 held-out songs:
@@ -106,6 +107,8 @@ The rhythm model scores every tick alone and the generator keeps the best N, so 
 
 The onset feature takes the strongest onset within ±35 ms of the tick, but 1/6 and 1/8 ticks are 7–20 ms apart, so one burst note lights up its neighbours too. (A first AUC run without averaged ranks for ties showed the onset feature inverted, 0.15; that was an artefact of the many ticks with no onset, a tied 0.) Two features on the finest grid's scale (nearest onset in half fine-grid steps, strongest onset within half a step; `onsetAlign`, `osTight` in `rhythm.ts`) did **not** help: retrained on the same ticks (~860 songs) with and without them, held-out precision at the ranked note count is 0.851 / 0.852 vs 0.851 / 0.851 (MLP, MLP per key) and 0.844 vs 0.843 (linear). The shipped model, trained on more songs (0.855), stays; it ignores the extra features. Telling bursts apart needs a better audio front end (percussive separation, finer transient detection), not a rescaled window.
 
+**Percussive separation finds some of it.** `scripts/bench/percussive-auc.ts`: HPSS (median filters along time and frequency, soft masks) on a 5 ms STFT, onsets from the percussive part's spectral flux. AUC of the strongest onset within half a fine-grid step (15 held-out 7K songs, 5+ stars): 1/2 grid 0.704 → **0.775**, 1/4 only 0.551 → 0.566, finer 0.510 → **0.612**. The first audio signal with information about bursts; next: percussive onset features in the rhythm model, retrained and checked with the same ablation.
+
 ### 5. Map by example (vector search)
 `src/automap/retrieval.ts`: each measure as a 66-dimensional sound vector (onset strength and low/mid/high energy on a 1/4-beat grid, loudness, brightness, all relative to the song); 71,683 measures from 298 training songs (7K).
 - Copying the nearest ranked measures: pattern mix much closer to ranked maps (7K ~6★ skill distance 0.276 → 0.232), but rhythm F1 0.817 → 0.734: the copied timing belongs to another song.
@@ -175,8 +178,8 @@ At the same star rating, more keys change the layout, not how much of the music 
 - Architectures that need a GPU (hierarchical / key-conditioned Transformers, discrete diffusion, VQ-VAE): not trainable here.
 
 ## Next steps
-1. Rhythm vocabulary (grid-class targets, then bursts and 1/2 passages where the music has them), then retry the energy-group chords on top of it.
-2. Verify the lowered 7K AI difficulty boost (0.4) with an AI run (running).
+1. Percussive (HPSS) onset features in the rhythm model, so bursts and 1/2 passages follow the music; then retry the grid-class mix and the energy-group chords on top of it.
+2. Confirm the 7K AI boost (0.4) on more songs before a release (verified on 6).
 3. Ship the hybrid engine (examples choose columns) if the full evaluation suite agrees.
 4. Jacks and movement per musical state; section repeat labels for consistent patterns in repeated sections.
 5. Research dashboard: sound features over time, emotion curve, density, lane use, latent space (measure embeddings), ranked vs generated.
