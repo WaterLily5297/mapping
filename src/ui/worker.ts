@@ -4,6 +4,8 @@
  * reports run here so the page stays smooth.
  */
 import { analyze, analyzeStereo, estimateTempo, stereoWidth, type Analysis } from '../automap/analysis';
+import type { ShapeMix } from '../analysis/shapes';
+import type { KeyLayout } from '../automap/generate';
 import { generateBestOf } from '../automap/target';
 import { detectTiming, toTimingPoints, TEMPO_CHANGES } from '../automap/tempomap';
 import { type StyleChoice, loudnessForMap } from '../automap/generate';
@@ -23,6 +25,10 @@ export interface GenRequest {
   pitchFollow?: number;
   /** chords follow the music's energy (AutoMapOptions.energyChords) */
   energyChords?: boolean;
+  /** shape mix target (AutoMapOptions.shapeMix) */
+  shapeMix?: Partial<ShapeMix>;
+  /** key layout (AutoMapOptions.layout) */
+  layout?: KeyLayout;
   /** sound direction: lanes follow the stereo position or the pitch (auto: stereo for panned mixes) */
   direction?: 'auto' | 'stereo' | 'pitch';
   /** red lines from a dropped .osz (songs with tempo changes) */
@@ -56,10 +62,10 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
       // best of several seeds by the quality score (cleaner, closer to the star target)
       const res = generateBestOf(analysis, {
         keys: r.keys, targetStars: r.stars, style: r.style, bpm: r.bpm, offset: r.offset, seed: r.seed,
-        lnRatio: r.lnRatio, pitchFollow: r.pitchFollow, energyChords: r.energyChords, direction: r.direction, metadata: r.metadata, timingPoints: r.timing,
+        lnRatio: r.lnRatio, pitchFollow: r.pitchFollow, energyChords: r.energyChords, shapeMix: r.shapeMix, layout: r.layout, direction: r.direction, metadata: r.metadata, timingPoints: r.timing,
       });
       if (r.metadata.version) res.map.metadata.set('Version', r.metadata.version);
-      post({ id: m.id, ok: true, reached: res.reached, report: report(res.map) });
+      post({ id: m.id, ok: true, reached: res.reached, report: report(res.map, { layout: r.layout }) });
     } else if (m.type === 'report') {
       post({ id: m.id, ok: true, report: report(parseOsu(m.osu)) });
     } else if (m.type === 'fit') {

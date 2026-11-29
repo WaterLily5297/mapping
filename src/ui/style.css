@@ -368,3 +368,29 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .pat-tag.ok::before { content: "✓ "; color: var(--ok, #3fb950); font-weight: 700; }
 .pat-tag.miss { color: var(--muted); }
 .pat-tag.miss::before { content: "• "; }
+
+/* pattern mix panel (Generate) */
+.mixpick { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin-top: 10px; }
+.mixpick summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+.mixpick .hint { margin: 6px 0; }
+.mixpick .chk { display: inline-flex; gap: 6px; align-items: center; margin-top: 8px; font-size: 13px; }
+.mix-rows { display: grid; gap: 4px; margin-top: 6px; }
+.mix-row { display: grid; grid-template-columns: 7.5em minmax(0, 1fr) 3em; gap: 8px; align-items: center; font-size: 12.5px; }
+.mix-row output { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.mix-track { position: relative; display: block; min-width: 0; }
+.mix-track input { width: 100%; margin: 0; }
+.mix-tick { position: absolute; top: -3px; width: 2px; height: calc(100% + 6px); background: var(--muted); opacity: .55; pointer-events: none; transform: translateX(-1px); }
+.mix-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.mix-actions .hint { margin: 0; }
+
+/* shapes card (result) */
+.shape-rows { display: grid; gap: 4px; }
+.shape-row { display: grid; grid-template-columns: 7.5em minmax(0, 1fr) 6.5em; gap: 8px; align-items: center; font-size: 12.5px; }
+.shape-bar { position: relative; height: 8px; border-radius: 4px; background: var(--border); overflow: visible; }
+.shape-bar i { position: absolute; inset: 0 auto 0 0; border-radius: 4px; background: var(--accent); }
+.shape-target { position: absolute; top: -3px; width: 2px; height: 14px; background: var(--text, currentColor); transform: translateX(-1px); }
+.shape-val { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.dim-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5em, 1fr)); gap: 8px; margin-top: 12px; border-top: 1px solid var(--border); padding-top: 10px; }
+.dim { display: grid; gap: 1px; min-width: 0; }
+.dim b { font-size: 14px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.dim span { font-size: 11px; color: var(--muted); }

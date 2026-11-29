@@ -10,13 +10,14 @@
 import { type Beatmap, type Note, type TimingPoint, createBeatmap, makeNote, sortNotes, getKeys } from '../core/beatmap';
 import { snapTime, redLineAt } from '../core/timing';
 import { rng } from '../core/rng';
-import { type Style, type StyleDef, STYLES, placeColumns, type PlannedRow } from './patternize';
+import { type Style, type StyleDef, type Family, STYLES, placeColumns, type PlannedRow } from './patternize';
 import { songContext, measureFeatures, predictStyle } from './stylefeatures';
 import { STYLE_MODEL, styleModelFor } from './stylemodel';
 import { gridTicksFor, gridDivisors, rhythmContext, tickFeatures, rhythmScore } from './rhythm';
 import { RHYTHM_MODEL, RHYTHM_MODELS_BY_KEYS } from './rhythmmodel';
 import { chordTarget, chordTargetByEnergy, chordSizeAt } from './chordtargets';
 import { gridTarget, tickClass } from './gridtargets';
+import type { ShapeMix } from '../analysis/shapes';
 import { rhythmPrior, type ExampleMeasure } from './retrieval';
 import { lnConvert } from '../tools/lnconvert';
 import { placeLongNotes } from './longnotes';
@@ -30,6 +31,13 @@ export type { Style } from './patternize';
 export type StyleChoice = Style | 'auto';
 export { STYLES } from './patternize';
 
+export type KeyLayout = 'standard' | 'middle-left' | 'middle-right' | 'scratch' | 'coop';
+
+/** the layouts a key count offers */
+export function layoutsFor(keys: number): KeyLayout[] {
+  return ['standard', ...(keys % 2 === 1 && keys >= 3 ? ['middle-left', 'middle-right'] as const : []), ...(keys === 8 ? ['scratch'] as const : []), ...(keys % 2 === 0 && keys >= 8 ? ['coop'] as const : [])];
+}
+
 export interface AutoMapOptions {
   keys: number;
   /** chords follow the music's energy: calm parts mostly single notes, the climax the most chords, in
@@ -37,6 +45,16 @@ export interface AutoMapOptions {
    *  Held-out 7K: character closer to ranked maps (profile gap 0.087 -> 0.073) but rhythm match
    *  0.817 -> 0.803 (docs/research.md, finding 4). Off by default. */
   energyChords?: boolean;
+  /** shape mix target (analysis/shapes.ts MIX_SHAPES, any scale): the pattern families are chosen
+   *  with these weights and played as coherent figures; generateBestOf corrects the weights until
+   *  the chart's measured shapes come close (shapeWeights holds the corrected ones) */
+  shapeMix?: Partial<ShapeMix>;
+  shapeWeights?: Partial<ShapeMix>;
+  /** key layout: 'standard'; odd key counts: the middle column played by the left or right hand
+   *  ('middle-left' / 'middle-right'; standard: by neither, shared); 8K: 'scratch' (N+1: column 1 is
+   *  a scratch lane with its own sparse notes, the rest a 7K chart; SpecialStyle 1); even key counts
+   *  from 8K: 'coop' (two half-width charts side by side, one per player, each at the target stars) */
+  layout?: KeyLayout;
   difficulty?: Difficulty;
   /** pattern style: auto (default in the app), balanced, stream, jumpstream, chordjack, tech, ln */
   style?: StyleChoice;
@@ -157,6 +175,7 @@ export function densityFilter(onsets: GridOnset[], density: number): GridOnset[]
 
 /** Generate a beatmap from a pre-computed analysis. */
 export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap {
+  if (opts.layout === 'scratch' && opts.keys === 8) return withScratch(a, generateFromAnalysis(a, { ...opts, keys: 7, layout: 'standard' }));
   const keys = opts.keys;
   if (!(keys >= 1 && keys <= 18)) throw new Error('keys must be 1..18');
   const diff = opts.difficulty ?? 'hard';
@@ -350,8 +369,13 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   }
 
   // ---- column assignment: the pattern engine
+  const famTrace: string[] | undefined = PLACE_TRACE ? [] : undefined;
+  const mixW = opts.shapeWeights ?? opts.shapeMix;
   const placed = placeColumns(plan, {
+    trace: famTrace,
+    ...(mixW ? { coherent: true, shapeMix: shapeFamilyWeights(mixW) } : {}),
     keys, beatLen, style, rand, pitchFollow: opts.pitchFollow ?? (dir === 'stereo' ? 0.8 : 0.5), beatAt,
+    ...(opts.layout === 'middle-left' ? { middleHand: 0 as const } : opts.layout === 'middle-right' ? { middleHand: 1 as const } : {}),
     // top-end speed (7.5+ stars): 1/4-beat minijacks, as in the hardest ranked streams; without them
     // dense 1/8 runs in 4K have no free column. Everything else: no jack under 1/2 beat.
     minJackGap: jackLimit,
@@ -360,6 +384,7 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   // the pattern engine keeps the hands balanced, which overrides the stereo lean; mirror whole
   // measures (pattern shapes stay intact) so the hand on the sound's side plays it
   if (dir === 'stereo') mirrorToDirection(plan, placed, keys, beatLen * 4, offset, jackLimit);
+  if (PLACE_TRACE && famTrace) { PLACE_TRACE.length = 0; plan.forEach((r, i) => PLACE_TRACE!.push({ t: r.t, family: famTrace[i] ?? 'slow' })); }
   const notes: Note[] = [];
   plan.forEach((r, i) => { for (const c of placed[i]) notes.push(makeNote(r.t, c)); });
 
@@ -625,6 +650,9 @@ export function songStyleProbs(a: Analysis, keys: number, stars: number, bpm?: n
 let CHORD_ENERGY = 0, LN_CALM = 0, CHORD_CALM_ONLY = false;
 let FIT_CHORDS_TO_KEYS = true, CHORD_BY_ENERGY = false, GRID_TARGETS_ON = false;
 export function _setGridTargets(on: boolean) { GRID_TARGETS_ON = on; }
+let PLACE_TRACE: { t: number; family: string }[] | null = null;
+/** research: receives the pattern family behind each planned row of the last generated chart */
+export function _setPlaceTrace(out: { t: number; family: string }[] | null) { PLACE_TRACE = out; }
 const PRIOR: { db: ExampleMeasure[] | null; beta: number; k: number } = { db: null, beta: 0, k: 8 };
 /** research: rhythm prior from ranked example measures (off without a database) */
 export function _setRhythmPrior(db: ExampleMeasure[] | null, beta = 2, k = 8) { PRIOR.db = db; PRIOR.beta = beta; PRIOR.k = k; }
@@ -758,3 +786,38 @@ export function autoMap(samples: Float32Array, sampleRate: number, opts: AutoMap
 }
 
 export { PRESETS };
+
+/** shape mix (what the player sees) -> pattern-engine family weights (what the engine chooses) */
+export function shapeFamilyWeights(m: Partial<ShapeMix>): Partial<Record<Family, number>> {
+  const v = (k: keyof ShapeMix) => Math.max(0, m[k] ?? 0);
+  return {
+    stream: v('stream'), jumpstream: v('chordstream'), roll: v('roll'), chordroll: v('chordroll'),
+    trill: v('trill') * 0.6, minitrill: v('trill') * 0.4, jumptrill: v('jumptrill'), splittrill: v('splittrill'),
+    bracket: v('bracket'), anchor: v('anchor'), chordjack: v('chordjack'),
+  };
+}
+
+/**
+ * 8K N+1: a 7K chart moved to columns 2-8, and a scratch lane in column 1 with its own sparse notes:
+ * the strongest low-band hits (kicks, bass) on rows the chart already has, on a beat or half beat,
+ * at least a beat apart. SpecialStyle 1 tells osu! the first column is the scratch.
+ */
+export function withScratch(a: Analysis, inner: Beatmap): Beatmap {
+  const map = { ...inner, general: new Map(inner.general), difficulty: new Map(inner.difficulty), notes: inner.notes.map((n) => ({ ...n, column: n.column + 1 })) };
+  map.difficulty.set('CircleSize', '8');
+  map.general.set('SpecialStyle', '1');
+  const times = [...new Set(inner.notes.map((n) => n.time))].sort((x, y) => x - y);
+  const low = a.bands[0];
+  const lowAt = (t: number) => { const f = Math.round(t / 1000 / a.frameDur); let m = 0; for (let j = f - 2; j <= f + 2; j++) if (j >= 0 && j < low.length && low[j] > m) m = low[j]; return m; };
+  const strengths = times.map(lowAt);
+  const sorted = [...strengths].sort((x, y) => x - y), thr = sorted[Math.floor(sorted.length * 0.85)] ?? Infinity;
+  let last = -Infinity;
+  times.forEach((t, i) => {
+    const red = redLineAt(map, t), beat = red?.beatLength ?? 500;
+    const b = red ? (t - red.time) / beat : 0, frac = b - Math.floor(b + 1e-6);
+    const onHalf = Math.abs(frac * 2 - Math.round(frac * 2)) * beat / 2 < 3;
+    if (strengths[i] >= thr && strengths[i] > 0 && onHalf && t - last >= beat - 2) { map.notes.push(makeNote(t, 0)); last = t; }
+  });
+  map.notes = sortNotes(map.notes);
+  return map;
+}

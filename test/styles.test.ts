@@ -236,3 +236,32 @@ describe('energy chords option', () => {
     expect(sig(on)).not.toBe(sig(off));
   });
 });
+
+describe('key layouts and shape mix', () => {
+  it('8K N+1 puts sparse notes in a scratch lane and marks SpecialStyle; co-op makes two halves', async () => {
+    const { generateForStars } = await import('../src/automap/target');
+    const base = { targetStars: 3.5, style: 'auto' as const, seed: 5, lnRatio: 0, bpm: 165, offset: 0 };
+    const s = generateForStars(a, { ...base, keys: 8, layout: 'scratch' }).map;
+    expect(getKeys(s)).toBe(8);
+    expect(s.general.get('SpecialStyle')).toBe('1');
+    const scratch = s.notes.filter((n) => n.column === 0).sort((x, y) => x.time - y.time);
+    expect(scratch.length).toBeGreaterThan(0);
+    expect(scratch.length / s.notes.length).toBeLessThan(0.15);
+    for (let i = 1; i < scratch.length; i++) expect(scratch[i].time - scratch[i - 1].time).toBeGreaterThan(60000 / 165 - 5);
+    const c = generateForStars(a, { ...base, keys: 12, layout: 'coop' }).map;
+    expect(getKeys(c)).toBe(12);
+    expect(c.notes.some((n) => n.column < 6) && c.notes.some((n) => n.column >= 6)).toBe(true);
+    expect(validate(c).filter((i) => i.severity === 'error')).toEqual([]);
+  });
+  it('a shape mix moves the chart toward it', async () => {
+    const { generateForStars, calibrateShapeMix } = await import('../src/automap/target');
+    const { analyzeShapes, shapeMixOf, MIX_SHAPES } = await import('../src/analysis/shapes');
+    const base = { keys: 7, targetStars: 4.5, style: 'auto' as const, seed: 5, lnRatio: 0, bpm: 165, offset: 0 };
+    const target = { stream: 0.1, chordstream: 0.1, jumptrill: 0.5, anchor: 0.1, chordjack: 0.2 };
+    const dist = (m: ReturnType<typeof shapeMixOf>) => MIX_SHAPES.reduce((s, k) => s + Math.abs(m[k] - ((target as Record<string, number>)[k] ?? 0)), 0) / 2;
+    const plain = dist(shapeMixOf(analyzeShapes(generateForStars(a, base).map).share));
+    const c = calibrateShapeMix(a, { ...base, shapeMix: target });
+    expect(c.distance).toBeLessThan(plain);
+    expect(c.mix.jumptrill).toBeGreaterThan(0.25);
+  });
+});

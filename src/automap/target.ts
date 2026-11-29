@@ -7,14 +7,15 @@
  *   3. bisect the density filter inside the tier
  *   4. polish with fitDifficulty (clean note removal / addition) to get within the tolerance
  */
-import type { Beatmap } from '../core/beatmap';
+import { type Beatmap, sortNotes } from '../core/beatmap';
 import type { Analysis } from './analysis';
-import { type AutoMapOptions, type Difficulty, generateFromAnalysis, songStyleProbs, loudnessForMap, _setChordByEnergy } from './generate';
+import { type AutoMapOptions, type Difficulty, generateFromAnalysis, songStyleProbs, loudnessForMap, _setChordByEnergy, withScratch } from './generate';
 import { STYLE_MODEL } from './stylemodel';
 import { starRating } from '../analysis/difficulty';
 import { fitDifficulty } from '../tools/difficultyfit';
 import { chartQuality } from './quality';
 import { detectOnsets } from './analysis';
+import { analyzeShapes, shapeMixOf, MIX_SHAPES, type ShapeMix } from '../analysis/shapes';
 
 const TIERS: Difficulty[] = ['easy', 'normal', 'hard', 'insane', 'expert'];
 
@@ -56,6 +57,29 @@ export function generateForStars(
   opts: AutoMapOptions & { targetStars: number; tolerance?: number; fit?: boolean },
 ): TargetResult {
   const target = opts.targetStars;
+  // 8K N+1: the star search runs on the 7K part (so the difficulty fit never touches the scratch
+  // lane); the scratch notes are added after, and the stars reported are the full chart's
+  if (opts.layout === 'scratch' && opts.keys === 8) {
+    let r = generateForStars(a, { ...opts, keys: 7, layout: 'standard' });
+    let map = withScratch(a, r.map), stars = starRating(map).stars;
+    // the scratch lane adds a little: search once more with the 7K part's target lowered by that much
+    if (Math.abs(stars - target) > (opts.tolerance ?? 0.1)) {
+      const r2 = generateForStars(a, { ...opts, keys: 7, layout: 'standard', targetStars: Math.max(0.5, target - (stars - r.stars)) });
+      const map2 = withScratch(a, r2.map), stars2 = starRating(map2).stars;
+      if (Math.abs(stars2 - target) < Math.abs(stars - target)) { r = r2; map = map2; stars = stars2; }
+    }
+    return { ...r, map, stars, target, reached: Math.abs(stars - target) <= (opts.tolerance ?? 0.1) };
+  }
+  // co-op: two half-width charts side by side, one per player, each at the target stars
+  if (opts.layout === 'coop' && opts.keys % 2 === 0 && opts.keys >= 8) {
+    const half = opts.keys / 2;
+    const p1 = generateForStars(a, { ...opts, keys: half, layout: 'standard' });
+    const p2 = generateForStars(a, { ...opts, keys: half, layout: 'standard', seed: (opts.seed ?? 7) + 101 });
+    const map = { ...p1.map, difficulty: new Map(p1.map.difficulty), notes: sortNotes([...p1.map.notes, ...p2.map.notes.map((n) => ({ ...n, column: n.column + half }))]) };
+    map.difficulty.set('CircleSize', String(opts.keys));
+    const stars = (p1.stars + p2.stars) / 2;
+    return { ...p1, map, stars, reached: p1.reached && p2.reached, tries: p1.tries + p2.tries };
+  }
   // (speedBias undefined = not decided yet; 0 = decided against speed)
   if (opts.style === 'auto' && opts.speedBias === undefined && !opts.jackBias && target >= SPEED_FIRST_STARS) {
     const probs = songStyleProbs(a, opts.keys, target, opts.bpm, opts.offset);
@@ -148,11 +172,52 @@ export function generateBestOf(
 ): TargetResult & { quality: number; candidates: number } {
   const onsets = detectOnsets(a, 0.6);
   const base = opts.seed ?? 7;
+  // a shape mix: correct the family weights on the first seed, then use them for every candidate
+  if (opts.shapeMix && !opts.shapeWeights) opts = { ...opts, shapeWeights: calibrateShapeMix(a, opts, 3).weights };
+  const mixTarget = opts.shapeMix ? MIX_SHAPES.map((s) => Math.max(0, opts.shapeMix?.[s] ?? 0)) : null;
+  const mixDistance = (map: Beatmap) => {
+    if (!mixTarget) return 0;
+    const t = mixTarget.reduce((x, y) => x + y, 0) || 1, got = shapeMixOf(analyzeShapes(map).share);
+    return MIX_SHAPES.reduce((acc, s, i) => acc + Math.abs(got[s] - mixTarget[i] / t), 0) / 2;
+  };
   let best: (TargetResult & { quality: number }) | null = null;
   for (let k = 0; k < Math.max(1, n); k++) {
     const r = generateForStars(a, { ...opts, seed: base + k * 7919 });
-    const q = chartQuality(r.map, a, opts.targetStars, { onsets }).total;
+    // with a shape mix the candidate closest to it counts too (distance 0..1)
+    const q = chartQuality(r.map, a, opts.targetStars, { onsets }).total - (mixTarget ? mixDistance(r.map) : 0);
     if (!best || q > best.quality) best = { ...r, quality: q };
   }
   return { ...best!, candidates: Math.max(1, n) };
+}
+
+/**
+ * The family weights that give a chart close to `opts.shapeMix`: generate, measure the shapes
+ * (analysis/shapes.ts), scale each weight by wanted / measured, up to `rounds` corrections.
+ * The shares that come out depend on the music (how much of it is fast, chordy, sparse), so the
+ * weights cannot be set once for all songs.
+ */
+export function calibrateShapeMix(
+  a: Analysis,
+  opts: AutoMapOptions & { targetStars: number; tolerance?: number; fit?: boolean },
+  rounds = 2,
+): { weights: Partial<ShapeMix>; mix: ShapeMix; distance: number } {
+  const want = MIX_SHAPES.map((s) => Math.max(0, opts.shapeMix?.[s] ?? 0));
+  const tw = want.reduce((x, y) => x + y, 0) || 1;
+  const target = want.map((v) => v / tw);
+  let w = [...target];
+  let best: { weights: Partial<ShapeMix>; mix: ShapeMix; distance: number } | null = null;
+  for (let r = 0; r <= rounds; r++) {
+    const weights = Object.fromEntries(MIX_SHAPES.map((s, i) => [s, w[i]])) as Partial<ShapeMix>;
+    const res = generateForStars(a, { ...opts, shapeWeights: weights });
+    const mix = shapeMixOf(analyzeShapes(res.map).share);
+    const got = MIX_SHAPES.map((s) => mix[s]);
+    const distance = got.reduce((acc, v, i) => acc + Math.abs(v - target[i]), 0) / 2;
+    if (!best || distance < best.distance) best = { weights, mix, distance };
+    if (distance < 0.05) break;
+    // multiplicative correction (damped); shapes asked for but never made get a push
+    w = w.map((v, i) => (target[i] > 0 ? Math.max(1e-3, v) * Math.pow(target[i] / Math.max(got[i], 0.02), 0.7) : 0));
+    const s = w.reduce((x, y) => x + y, 0) || 1;
+    w = w.map((v) => v / s);
+  }
+  return best!;
 }

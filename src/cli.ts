@@ -32,6 +32,9 @@ import { MANIA_DESCRIPTORS } from './ai/descriptors';
 import { MAPPERS, referenceMappers, mapperName } from './ai/mappers';
 import { aiDefaultsFor, defaultLora, modelStars } from './ai/defaults';
 import { VERSION, newerVersion } from './version';
+import { MIX_SHAPES, type ShapeMix, type MixShape } from './analysis/shapes';
+import { rankedShapeDefault } from './ui/shapemix';
+import { layoutsFor, type KeyLayout } from './automap/generate';
 import { checkThisSystem } from './platform-node';
 import { runChecks, formatChecks } from './doctor';
 import { saveConfig } from './config';
@@ -87,6 +90,12 @@ auto-mapper:
            chart has X stars (Star Rating Rebirth) [--tolerance 0.1]
            [--bpm 180 --offset 123] [--divisor 4] [--density 0..1] [--ln 0..1]
            [--max-chord N] [--pitch 0..1] [--seed S]
+           [--layout standard|middle-left|middle-right|scratch|coop]  odd keys: the middle column's hand;
+                              8K: scratch = N+1 (column 1 a scratch lane); even keys from 8K: coop = one
+                              half-width chart per player
+           [--mix stream=20,jumptrill=30,...|ranked]  pattern mix (shapes: stream chordstream roll chordroll
+                              trill jumptrill splittrill bracket anchor chordjack); 'ranked' = ranked charts'
+                              mix for these keys and stars. Quick rules measures the shapes and corrects
            [--energy-chords]  chords follow the song's energy (calm: single notes, climax: chords, as
                               ranked maps; 7K and 8K+, auto style; timing matches ranked maps a bit less)
            [--candidates 3]  quick rules: make N charts, keep the best by the quality score
@@ -1088,6 +1097,8 @@ async function main() {
         keys, difficulty: diff, style, timingPoints,
         bpm: num(a, 'bpm'), offset: num(a, 'offset'), divisor: num(a, 'divisor'),
         density: num(a, 'density'), lnRatio: num(a, 'ln'), maxChord: num(a, 'max-chord'), energyChords: a['energy-chords'] === true || a['energy-chords'] === 'true' ? true : undefined,
+        layout: typeof a.layout === 'string' ? (layoutsFor(keys).includes(a.layout as KeyLayout) ? (a.layout as KeyLayout) : die(`--layout ${a.layout} is not available for ${keys}K (${layoutsFor(keys).join(', ')})`)) : undefined,
+        shapeMix: typeof a.mix === 'string' ? (a.mix === 'ranked' ? rankedShapeDefault(keys, targetStars ?? 3.5)?.mix : parseMix(a.mix)) : undefined,
         pitchFollow: num(a, 'pitch'), direction, seed: num(a, 'seed'),
         metadata: {
           title: (a.title as string) ?? basename(input, extname(input)),
@@ -1221,3 +1232,14 @@ Then:   maniamap lora-import ${name}-lora.zip --name ${name}`);
 }
 
 main().catch((e) => die((e as Error).message));
+
+/** --mix "stream=20,jumptrill=30" (any scale; "ranked" is resolved where keys and stars are known) */
+function parseMix(v: string): Partial<ShapeMix> {
+  const out: Partial<ShapeMix> = {};
+  for (const part of v.split(',')) {
+    const [k, n] = part.split('=').map((x) => x.trim());
+    if (!(MIX_SHAPES as readonly string[]).includes(k) || !Number.isFinite(Number(n))) die(`bad --mix entry "${part}": use shape=number with shapes ${MIX_SHAPES.join(', ')}`);
+    out[k as MixShape] = Number(n);
+  }
+  return out;
+}

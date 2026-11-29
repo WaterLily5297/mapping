@@ -10,6 +10,9 @@ import type { StyleChoice } from '../automap/generate';
 import { STEREO_WIDTH_AUTO } from '../automap/analysis';
 import { referenceMappers, mapperName } from '../ai/mappers';
 import { MANIA_DESCRIPTORS } from '../ai/descriptors';
+import { MIX_SHAPES, SHAPE_INFO, type MixShape, type ShapeMix } from '../analysis/shapes';
+import { rankedShapeDefault, normalizeMix, mixToAiTags } from './shapemix';
+import { layoutsFor, type KeyLayout } from '../automap/generate';
 import { defaultLora, aiDefaultsFor } from '../ai/defaults';
 import { rng } from '../core/rng';
 import { rebirthToOfficial } from '../tools/difficultyfit';
@@ -298,6 +301,107 @@ export function initStudio(deps: StudioDeps) {
     });
     tagSummary();
   }
+
+  // ------------------------------------------------------------ pattern mix (shapes; Quick rules follows it, the AI gets the closest tags)
+  const MIX_KEY = 'maniamap.studio.mix.v1';
+  const mixState: { on: boolean; pristine: boolean; values: Record<MixShape, number> } = { on: false, pristine: true, values: Object.fromEntries(MIX_SHAPES.map((k) => [k, 0])) as Record<MixShape, number> };
+  try {
+    const saved = JSON.parse(localStorage.getItem(MIX_KEY) ?? 'null');
+    if (saved && typeof saved === 'object') {
+      mixState.on = !!saved.on; mixState.pristine = saved.pristine !== false;
+      for (const k of MIX_SHAPES) if (Number.isFinite(saved.values?.[k])) mixState.values[k] = Math.max(0, Math.min(60, Number(saved.values[k])));
+    }
+  } catch { /* storage unavailable */ }
+  const saveMix = () => { try { localStorage.setItem(MIX_KEY, JSON.stringify(mixState)); } catch { /* storage unavailable */ } };
+  const mixRows = new Map<MixShape, { input: HTMLInputElement; out: HTMLOutputElement; tick: HTMLElement }>();
+  {
+    const host = $('st-mix');
+    for (const k of MIX_SHAPES) {
+      const row = document.createElement('label');
+      row.className = 'mix-row';
+      row.title = SHAPE_INFO[k].about;
+      const name = document.createElement('span');
+      name.textContent = SHAPE_INFO[k].name;
+      const track = document.createElement('span');
+      track.className = 'mix-track';
+      const input = document.createElement('input');
+      input.type = 'range'; input.min = '0'; input.max = '60'; input.step = '1'; input.id = `st-mix-${k}`;
+      input.setAttribute('aria-label', `${SHAPE_INFO[k].name} share`);
+      const tick = document.createElement('i');
+      tick.className = 'mix-tick';
+      track.append(input, tick);
+      const out = document.createElement('output');
+      input.addEventListener('input', () => { mixState.values[k] = Number(input.value); mixState.pristine = false; renderMix(); saveMix(); });
+      row.append(name, track, out);
+      host.append(row);
+      mixRows.set(k, { input, out, tick });
+    }
+  }
+  const mixDefault = () => rankedShapeDefault(state.keys, state.stars);
+  const resetMix = () => {
+    const d = mixDefault();
+    if (d) for (const k of MIX_SHAPES) mixState.values[k] = Math.round(d.mix[k] * 100);
+    mixState.pristine = true;
+  };
+  const renderMix = () => {
+    const d = mixDefault();
+    if (mixState.pristine) resetMix();
+    const share = normalizeMix(mixState.values);
+    for (const k of MIX_SHAPES) {
+      const r = mixRows.get(k)!;
+      r.input.value = String(mixState.values[k]);
+      r.out.textContent = `${Math.round(share[k] * 100)}%`;
+      // ranked charts' share, as a mark on the track
+      r.tick.style.left = `${Math.min(100, ((d?.mix[k] ?? 0) * 100 / 60) * 100)}%`;
+      r.tick.hidden = !d;
+    }
+    $<HTMLInputElement>('st-mix-on').checked = mixState.on;
+    $('st-mix-src').textContent = d
+      ? `Marks: ranked ${d.fromKeys}K charts at ${d.range}${d.transferred ? ` (no ranked ${state.keys}K charts were measured; the nearest key count is shown)` : ''}. ${mixState.pristine ? 'Following the key count and stars.' : 'Edited.'}`
+      : '';
+    $('st-mix-sum').textContent = mixState.on ? (mixState.pristine ? `on · ranked ${state.keys}K mix` : 'on · custom') : 'off';
+    const ai = state.engine === 'ai' && mixState.on && d ? mixToAiTags(mixState.values, d.mix, state.keys) : null;
+    $('st-mix-ai').textContent = state.engine === 'ai'
+      ? (ai && (ai.want.length || ai.avoid.length) ? `AI: sent as tags (${[...ai.want.map((t) => `+${t.split('/')[1]}`), ...ai.avoid.map((t) => `−${t.split('/')[1]}`)].join(', ')}); the AI follows them loosely` : 'AI: follows a mix only loosely, through style tags')
+      : 'Quick rules makes the chart, measures its shapes and corrects until they match';
+  };
+  $<HTMLInputElement>('st-mix-on').addEventListener('change', (e) => { mixState.on = (e.target as HTMLInputElement).checked; renderMix(); saveMix(); });
+  $('st-mix-reset').addEventListener('click', () => { resetMix(); renderMix(); saveMix(); });
+  $('st-mix-wrap').addEventListener('toggle', renderMix);
+  keyBox.addEventListener('click', () => renderMix());
+  $('st-engine').addEventListener('click', () => setTimeout(renderMix, 0));
+  slider.addEventListener('input', () => { if (mixState.pristine) renderMix(); });
+  renderMix();
+  // ------------------------------------------------------------ key layout (per key count)
+  const LAYOUT_LABEL: Record<KeyLayout, string> = {
+    standard: 'Standard', 'middle-left': 'Middle column: left hand', 'middle-right': 'Middle column: right hand',
+    scratch: 'N+1: scratch lane in column 1', coop: 'Co-op: one half per player',
+  };
+  const LAYOUT_HINT: Record<KeyLayout, string> = {
+    standard: '',
+    'middle-left': 'The middle column counts as the left hand when hands are balanced and chords are split.',
+    'middle-right': 'The middle column counts as the right hand when hands are balanced and chords are split.',
+    scratch: 'Column 1 gets sparse notes on strong low hits (kicks, bass), a beat or more apart; the other 7 columns are a 7K chart. Saved with SpecialStyle 1.',
+    coop: 'Two charts side by side, one per player, each at the chosen stars. osu!lazer shows 12K and up as two stages.',
+  };
+  const layoutSel = $<HTMLSelectElement>('st-layout');
+  const renderLayout = () => {
+    const opts = layoutsFor(state.keys);
+    const cur = (layoutSel.value || 'standard') as KeyLayout;
+    layoutSel.replaceChildren(...opts.map((l) => new Option(LAYOUT_LABEL[l], l)));
+    layoutSel.value = opts.includes(cur) ? cur : 'standard';
+    $('st-layout-hint').textContent = LAYOUT_HINT[layoutSel.value as KeyLayout] + (state.engine !== 'builtin' && layoutSel.value !== 'standard' ? ' (Quick rules only: the AI ignores it.)' : '');
+  };
+  layoutSel.addEventListener('change', renderLayout);
+  keyBox.addEventListener('click', () => renderLayout());
+  $('st-engine').addEventListener('click', () => setTimeout(renderLayout, 0));
+  renderLayout();
+
+  const mixForRequest = (): Partial<ShapeMix> | undefined => {
+    if (!mixState.on) return undefined;
+    if (mixState.pristine) resetMix();
+    return normalizeMix(mixState.values);
+  };
   mapperSel.addEventListener('change', () => { touchedMapper = true; });
   $('st-direction').addEventListener('change', () => renderDirectionHint());
   const applyKeyDefaults = () => {
@@ -543,6 +647,8 @@ export function initStudio(deps: StudioDeps) {
       keys: state.keys, stars, style: state.style, bpm: state.tempo!.bpm, offset: state.tempo!.offset, seed, timing: state.timing ?? undefined,
       lnRatio: Number($<HTMLInputElement>('st-ln').value), pitchFollow: Number($<HTMLInputElement>('st-pitch').value),
       energyChords: $<HTMLInputElement>('st-energy').checked,
+      shapeMix: mixForRequest(),
+      layout: layoutSel.value && layoutSel.value !== 'standard' ? (layoutSel.value as KeyLayout) : undefined,
       direction: $<HTMLSelectElement>('st-direction').value as GenRequest['direction'],
       metadata: { title, artist, creator: $<HTMLInputElement>('st-creator').value.trim() || 'maniamap', version: versionName(stars), audioFilename: state.songName },
     };
@@ -563,8 +669,11 @@ export function initStudio(deps: StudioDeps) {
     const timing = writeOsu(tmap);
     const styleTags = { stream: ['skillset/streams'], jumpstream: ['style/jumpstream'], chordjack: ['style/chordjack'], tech: ['skillset/tech'], ln: ['style/LN mixed'], balanced: [] as string[], auto: [] as string[] }[req.style];
     // the style card's tag plus the ones asked for in Style tags; avoided tags go to the model as negative descriptors
-    const tags = [...new Set([...styleTags, ...tagsOf('want')])];
-    const avoid = tagsOf('avoid').filter((t) => !tags.includes(t));
+    // a pattern mix, when on, adds its closest tags (the AI has no shape controls of its own)
+    const d0 = rankedShapeDefault(req.keys, req.stars);
+    const mixTags = req.shapeMix && d0 ? mixToAiTags(req.shapeMix, d0.mix, req.keys) : { want: [], avoid: [] };
+    const tags = [...new Set([...styleTags, ...tagsOf('want'), ...mixTags.want])];
+    const avoid = [...new Set([...tagsOf('avoid'), ...mixTags.avoid])].filter((t) => !tags.includes(t));
     const r = await fetch('api/ai/jobs', {
       method: 'POST', headers: API_HEADERS,
       body: JSON.stringify({
@@ -632,7 +741,9 @@ export function initStudio(deps: StudioDeps) {
     const eng = $('r-engine');
     eng.textContent = res.engine;
     eng.className = `r-engine ${res.ai ? 'ai' : 'rules'}`;
-    $('r-sub').textContent = `${res.req.metadata.artist} — ${res.req.metadata.title} · ≈ ${rep.osuStars.toFixed(2)}★ in osu!`;
+    $('r-sub').textContent = `${res.req.metadata.artist} — ${res.req.metadata.title} · ≈ ${rep.osuStars.toFixed(2)}★ in osu!`
+      + (rep.stages ? ` · co-op: player 1 ${rep.stages[0].stars.toFixed(2)}★, player 2 ${rep.stages[1].stars.toFixed(2)}★ (${rep.stages[0].keys}K each; the rating above is both together)` : '')
+      + (rep.layout === 'scratch' ? ' · N+1 (scratch lane in column 1)' : '');
     const stat = (v: string, l: string) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
     $('r-stats').innerHTML = [
       stat(String(rep.notes), 'notes'), stat(rep.nps.toFixed(1), 'avg NPS'), stat(String(rep.peakNps), 'peak NPS'),
@@ -664,6 +775,56 @@ export function initStudio(deps: StudioDeps) {
       row.append(name, share, meta);
       return row;
     }));
+    // shapes: how the notes move, against the asked-for mix when there was one
+    {
+      const sh = rep.shapes;
+      const target = res.req.shapeMix ? normalizeMix(res.req.shapeMix) : null;
+      $('r-shapes-sub').textContent = target ? `target vs this chart (distance ${Math.round(MIX_SHAPES.reduce((acc, k) => acc + Math.abs(sh.mix[k] - target[k]), 0) * 50)}%)` : '';
+      const order = [...MIX_SHAPES].sort((a, b) => Math.max(sh.mix[b], target?.[b] ?? 0) - Math.max(sh.mix[a], target?.[a] ?? 0));
+      $('r-shapes').replaceChildren(...order.filter((k) => sh.mix[k] >= 0.005 || (target?.[k] ?? 0) >= 0.005).map((k) => {
+        const row = document.createElement('div');
+        row.className = 'shape-row';
+        row.title = SHAPE_INFO[k].about;
+        const name = document.createElement('span');
+        name.textContent = SHAPE_INFO[k].name;
+        const bar = document.createElement('span');
+        bar.className = 'shape-bar';
+        const fill = document.createElement('i');
+        fill.style.width = `${Math.min(100, sh.mix[k] * 200)}%`;
+        bar.append(fill);
+        if (target) { const t = document.createElement('b'); t.className = 'shape-target'; t.style.left = `${Math.min(100, target[k] * 200)}%`; t.title = `target ${Math.round(target[k] * 100)}%`; bar.append(t); }
+        const val = document.createElement('span');
+        val.className = 'shape-val';
+        val.textContent = target ? `${Math.round(sh.mix[k] * 100)}% / ${Math.round(target[k] * 100)}%` : `${Math.round(sh.mix[k] * 100)}%`;
+        row.append(name, bar, val);
+        return row;
+      }));
+      const pc = (v: number) => `${Math.round(v * 100)}%`;
+      const dm = sh.dims;
+      const cells: [string, string, string][] = [
+        ['Lane movement', pc(dm.movement), 'Mean distance between consecutive rows, as a share of the lane range'],
+        ['Direction changes', pc(dm.turns), 'Share of moves that turn back'],
+        ['Both hands', pc(dm.twoHands), 'Rows with notes under both hands'],
+        ['Hand alternation', pc(dm.handAlternation), 'One-hand rows that switch hands from the row before'],
+        ['Adjacent chords', pc(dm.adjacentChords), 'Chords whose columns sit next to each other'],
+        ['Symmetric chords', pc(dm.symmetricChords), 'Chords that are their own mirror image'],
+        ['Jacks', pc(dm.jacks), 'Rows that repeat a column of the row before'],
+        ['Column balance', pc(dm.columnBalance), '100% = every column used equally'],
+        ['Repeated shapes', pc(dm.repeatedShapes), 'Rows whose shape appeared in the 16 rows before'],
+        ['Grace notes', pc(dm.graces), 'Rows within 1/16 beat of another'],
+        ['Notes per row', dm.notesPerRow.toFixed(2), 'Mean chord size'],
+        ['Snaps', Object.entries(dm.snaps).filter(([, v]) => v >= 0.02).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${pc(v)}`).join(' · '), 'Share of rows per snap'],
+      ];
+      $('r-dims').replaceChildren(...cells.map(([l, v, about]) => {
+        const c = document.createElement('div');
+        c.className = 'dim';
+        c.title = about;
+        const b = document.createElement('b'); b.textContent = v;
+        const span = document.createElement('span'); span.textContent = l;
+        c.append(b, span);
+        return c;
+      }));
+    }
     // asked-for style tags: does the chart show them? (the AI's own reading of the tags varies)
     if (res.tagCheck?.length) {
       const box = document.createElement('div');

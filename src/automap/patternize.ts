@@ -22,6 +22,11 @@ import { handOf } from '../analysis/patterns';
  */
 let REPEAT_SCALE = 1;
 export function _setRepeatScale(v: number) { REPEAT_SCALE = v; }
+/** coherent figures: inside a trill-type figure every row plays its whole group, a chord roll keeps
+ *  its size, brackets are interleaved pairs; otherwise rows only borrow the figure's columns at the
+ *  size the rhythm stage planned, which reads as a loose chordstream (docs/research.md) */
+let COHERENT_FIGURES = false;
+export function _setCoherentFigures(on: boolean) { COHERENT_FIGURES = on; }
 
 export type Style = 'balanced' | 'stream' | 'jumpstream' | 'chordjack' | 'tech' | 'ln';
 
@@ -134,6 +139,14 @@ export interface PlaceOptions {
    * hand, even if that leaves the hands unbalanced for a while (stereo direction uses 1)
    */
   lean?: number;
+  /** which hand plays the middle column of an odd key count (-1: neither, the default; 0 left; 1 right) */
+  middleHand?: -1 | 0 | 1;
+  /** coherent figures (see _setCoherentFigures); default: the module switch */
+  coherent?: boolean;
+  /** family weights that replace the style's (families that fit each passage only; shape mix panel) */
+  shapeMix?: Partial<Record<Family, number>>;
+  /** research: receives the pattern family behind each row as 'family#instance' ('slow' outside one), row order */
+  trace?: string[];
 }
 
 interface FamilyState {
@@ -144,11 +157,17 @@ interface FamilyState {
   flip: boolean;
   anchor: number;
   rows: number;
+  /** chord size the figure keeps (coherent figures) */
+  size: number;
 }
 
 /** Place every row; returns the chosen columns per row (same order as `rows`). */
 export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
+  const coherent = o.coherent ?? COHERENT_FIGURES;
   const K = o.keys;
+  // the middle column of an odd key count: shared (neither hand, the default) or one hand's
+  const midCol = K % 2 === 1 ? (K - 1) / 2 : -1;
+  const handOfK = (c: number): -1 | 0 | 1 => (c === midCol && o.middleHand !== undefined ? o.middleHand : handOf(c, K));
   const { beatLen, rand, style } = o;
   // never a fast jack (<= 1/4 beat or 90 ms) ...
   // (with tempo changes every beat-based length follows the local beat: `lb`, set per beat group)
@@ -168,39 +187,42 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
   let prev: number[] = [];
   let prevT = -Infinity;
 
-  const leftCols = [...Array(K).keys()].filter((c) => handOf(c, K) === 0);
-  const rightCols = [...Array(K).keys()].filter((c) => handOf(c, K) === 1);
+  const leftCols = [...Array(K).keys()].filter((c) => handOfK(c) === 0);
+  const rightCols = [...Array(K).keys()].filter((c) => handOfK(c) === 1);
 
   const allowed = (c: number, t: number, jackOk: boolean) => t - lastHit[c] >= (jackOk ? jackGap : minGap) - 0.5;
 
   /** how strongly this row leans to one hand (0 = no lean) */
   const leanOf = (row: PlannedRow) => (o.lean ?? 0) * Math.max(0, Math.min(1, (Math.abs(row.centroid - 0.5) - 0.1) / 0.25));
   /** general desirability of column c for this row (higher is better) */
+  // under a shape mix, jacks outside the chordjack figure cost more the less chordjack is asked for
+  const mixTotal = o.shapeMix ? Object.values(o.shapeMix).reduce((x, y) => x + (y ?? 0), 0) : 0;
+  const jackCost = o.shapeMix && mixTotal > 0 ? 1.2 + 4 * Math.max(0, 1 - ((o.shapeMix.chordjack ?? 0) / mixTotal) / 0.25) : 1.2;
   const score = (c: number, row: PlannedRow, picked: number[]) => {
     let s = 0;
     const lean = leanOf(row);
     const total = useCount.reduce((x, y) => x + y, 0) + K;
     s -= ((useCount[c] + 1) / total - 1 / K) * K * 1.5 * (1 - 0.7 * lean); // column balance
-    const h = handOf(c, K);
+    const h = handOfK(c);
     if (h !== -1) {
       const hr = handRecent[h] / Math.max(1, handRecent[0] + handRecent[1]);
       s -= (hr - 0.5) * 2 * (1 - lean); // hand balance (sound direction may override it)
-      const sameHand = picked.filter((p) => handOf(p, K) === h).length;
+      const sameHand = picked.filter((p) => handOfK(p) === h).length;
       if (sameHand >= Math.ceil(row.size / 2)) s -= 3 * (1 - lean); // split chords over both hands
     }
-    if (prev.includes(c)) s -= 1.2; // moving is nicer than repeating
+    if (prev.includes(c)) s -= jackCost; // moving is nicer than repeating
     s -= (o.pitchFollow + 3 * lean) * Math.abs(c - row.centroid * (K - 1)) / Math.max(1, K - 1) * 1.5;
     if (picked.some((p) => Math.abs(p - c) === 1) && K > 5) s -= 0.4; // spread chords on many keys
     s -= Math.min(4, (row.t - lastHit[c]) < lb ? (lb - (row.t - lastHit[c])) / lb : 0); // recently used
     return s + rand() * 0.6;
   };
 
-  const pick = (row: PlannedRow, preferred: number[], jackOk: boolean): number[] => {
+  const pick = (row: PlannedRow, preferred: number[], jackOk: boolean, avoid: number[] = []): number[] => {
     const picked: number[] = [];
     // a clear lean: the pattern's columns on the other hand give way to the score
     if (leanOf(row) >= 0.5) {
       const side = row.centroid < 0.5 ? 0 : 1;
-      preferred = preferred.filter((c) => handOf(c, K) !== 1 - side);
+      preferred = preferred.filter((c) => handOfK(c) !== 1 - side);
     }
     for (const c of preferred) {
       if (picked.length >= row.size) break;
@@ -210,7 +232,7 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
     while (picked.length < row.size) {
       let best = -1, bs = -Infinity;
       for (let c = 0; c < K; c++) {
-        if (picked.includes(c) || !allowed(c, row.t, false)) continue;
+        if (picked.includes(c) || avoid.includes(c) || !allowed(c, row.t, false)) continue;
         const s = score(c, row, picked);
         if (s > bs) { bs = s; best = c; }
       }
@@ -229,8 +251,8 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
   };
 
   const newState = (family: Family, size: number): FamilyState => {
-    const st: FamilyState = { family, pos: Math.floor(rand() * K), dir: rand() < 0.5 ? 1 : -1, pair: [[], []], flip: false, anchor: Math.floor(rand() * K), rows: 0 };
     const sz = Math.max(1, Math.min(Math.floor(K / 2) || 1, size));
+    const st: FamilyState = { family, pos: Math.floor(rand() * K), dir: rand() < 0.5 ? 1 : -1, pair: [[], []], flip: false, anchor: Math.floor(rand() * K), rows: 0, size: sz };
     if (family === 'trill' || family === 'minitrill') {
       // a pair on different hands (trill) or neighbours on one hand (minitrill)
       if (family === 'trill' && leftCols.length && rightCols.length) {
@@ -244,26 +266,47 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
       const a = cols.slice(0, sz).sort((x, y) => x - y);
       const b = cols.filter((c) => !a.includes(c)).slice(0, sz).sort((x, y) => x - y);
       // classic jumptrill: one hand-pair against the other
-      if (K === 4) { st.pair = rand() < 0.5 ? [[0, 1], [2, 3]] : [[0, 2], [1, 3]]; } else st.pair = [a, b];
+      if (K === 4) { st.pair = rand() < 0.5 ? [[0, 1], [2, 3]] : [[0, 2], [1, 3]]; }
+      else if (coherent && leftCols.length && rightCols.length) {
+        // a block under each hand, against each other
+        const n = Math.max(1, Math.min(sz, leftCols.length, rightCols.length));
+        const lo = Math.floor(rand() * (leftCols.length - n + 1)), ro = Math.floor(rand() * (rightCols.length - n + 1));
+        st.pair = [leftCols.slice(lo, lo + n), rightCols.slice(ro, ro + n)];
+      } else st.pair = [a, b];
     } else if (family === 'splittrill') {
       // outer pair against the pair inside it (4K: [1,4] / [2,3]); shifted inwards sometimes on many keys
       const d = K >= 6 && rand() < 0.5 ? 1 : 0;
       st.pair = [[d, K - 1 - d], [d + 1, K - 2 - d]];
     } else if (family === 'bracket') {
-      st.pair = [[...Array(K).keys()].filter((c) => c % 2 === 0), [...Array(K).keys()].filter((c) => c % 2 === 1)];
+      if (coherent && K >= 4) {
+        // interleaved pairs: [1,3] / [2,4] (or triples on wide keys), placed anywhere that fits
+        const n = Math.max(2, Math.min(sz, Math.floor(K / 2)));
+        const start = Math.floor(rand() * Math.max(1, K - 2 * n + 1));
+        st.pair = [[...Array(n).keys()].map((k) => start + 2 * k), [...Array(n).keys()].map((k) => start + 2 * k + 1)];
+      } else st.pair = [[...Array(K).keys()].filter((c) => c % 2 === 0), [...Array(K).keys()].filter((c) => c % 2 === 1)];
     }
     return st;
   };
 
-  const preferredFor = (st: FamilyState, row: PlannedRow): { cols: number[]; jackOk: boolean } => {
+  const preferredFor = (st: FamilyState, row: PlannedRow): { cols: number[]; jackOk: boolean; avoid?: number[] } => {
     st.rows++;
     switch (st.family) {
       case 'roll': case 'chordroll': {
+        if (coherent && st.family === 'chordroll') {
+          // stairs: a block of adjacent columns moving by its own width, turning at the edges
+          // at least 3 positions, or it only swaps between two blocks (a jumptrill)
+          const n = Math.max(2, Math.min(st.size, Math.floor(K / 3)));
+          let p = st.rows === 1 ? Math.min(st.pos, K - n) : st.pos + st.dir * n;
+          if (p < 0 || p > K - n) { st.dir = -st.dir; p = st.pos + st.dir * n; }
+          st.pos = Math.max(0, Math.min(K - n, p));
+          return { cols: [...Array(n).keys()].map((k) => st.pos + k), jackOk: false };
+        }
         let p = st.pos + st.dir;
         if (p < 0 || p >= K) { st.dir = -st.dir; p = st.pos + st.dir; }
         st.pos = Math.max(0, Math.min(K - 1, p));
         const cols = [st.pos];
-        for (let i = 1; i < row.size; i++) cols.push(st.pos + i * 2 * (st.dir > 0 ? -1 : 1));
+        const n = coherent ? (st.family === 'roll' ? 1 : Math.max(2, st.size)) : row.size;
+        for (let i = 1; i < n; i++) cols.push(st.pos + i * 2 * (st.dir > 0 ? -1 : 1));
         return { cols, jackOk: false };
       }
       case 'trill': case 'minitrill': case 'jumptrill': case 'splittrill': case 'bracket': {
@@ -282,13 +325,14 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
       case 'anchor': {
         // one column on every other row, the others move around it
         const useAnchor = st.rows % 2 === 1;
-        return { cols: useAnchor ? [st.anchor] : [], jackOk: false };
+        // (coherent: the rows between keep off the anchor column, so it reads as an anchor, not jacks)
+        return { cols: useAnchor ? [st.anchor] : [], jackOk: coherent && useAnchor, avoid: coherent && !useAnchor ? [st.anchor] : undefined };
       }
       case 'stream': case 'jumpstream': {
         // least recently used columns, other hand first
-        const lastHand = prev.length ? handOf(prev[0], K) : -1;
+        const lastHand = prev.length ? handOfK(prev[0]) : -1;
         const order = [...Array(K).keys()].filter((c) => !prev.includes(c))
-          .sort((a, b) => (lastHit[a] - lastHit[b]) + (handOf(a, K) === lastHand ? 40 : 0) - (handOf(b, K) === lastHand ? 40 : 0) + (rand() - 0.5) * 30);
+          .sort((a, b) => (lastHit[a] - lastHit[b]) + (handOfK(a) === lastHand ? 40 : 0) - (handOfK(b) === lastHand ? 40 : 0) + (rand() - 0.5) * 30);
         return { cols: order, jackOk: false };
       }
       default:
@@ -297,7 +341,7 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
   };
 
   // group rows per beat
-  let i = 0;
+  let i = 0, stateId = 0;
   while (i < rows.length) {
     const beat = rows[i].beatIndex;
     let j = i;
@@ -318,9 +362,11 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
     const mirror = replay && rand() < 0.4;
 
     if (cls === 'slow') state = null;
-    else if (!state || rand() > 0.6 || !fits(state.family, cls) || gs !== lastStyle) {
-      const w = gs[cls];
+    else if (!state || rand() > 0.6 || !(o.shapeMix ? fitsMix(state.family, cls) : fits(state.family, cls)) || gs !== lastStyle) {
+      const mixW = o.shapeMix ? (Object.fromEntries(Object.entries(o.shapeMix).filter(([f, v]) => (v ?? 0) > 0 && fitsMix(f as Family, cls))) as Weights) : null;
+      const w = mixW && Object.keys(mixW).length ? mixW : gs[cls];
       state = newState(weighted(w), Math.max(...group.map((r) => r.size)));
+      stateId++;
     }
 
     const shapes: number[][] = [];
@@ -338,12 +384,20 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
       }
       if (!cols) {
         const pref = state ? preferredFor(state, row) : { cols: [], jackOk: false };
-        cols = pick(row, pref.cols, pref.jackOk);
+        let r = row;
+        if (coherent && state) {
+          const f = state.family;
+          // the figure decides the row's size: a trill side is played whole, a roll keeps its size
+          if (f === 'trill' || f === 'minitrill' || f === 'jumptrill' || f === 'splittrill' || f === 'bracket') r = { ...row, size: pref.cols.length };
+          else if (f === 'chordroll') r = { ...row, size: Math.max(2, state.size) };
+          else if (f === 'roll') r = { ...row, size: 1 };
+        }
+        cols = pick(r, pref.cols, pref.jackOk, pref.avoid);
       }
       for (const c of cols) {
         lastHit[c] = row.t;
         useCount[c]++;
-        const h = handOf(c, K);
+        const h = handOfK(c);
         if (h !== -1) handRecent[h]++;
       }
       // forget old hand history slowly
@@ -352,6 +406,7 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
       prevT = row.t;
       shapes.push(cols);
       out.push(cols);
+      o.trace?.push(state ? `${state.family}#${stateId}` : 'slow');
     });
     history.set(sig, { beat, shapes });
     lastStyle = gs;
@@ -368,6 +423,12 @@ function minKeys(f: Family): number {
     case 'chordroll': return 5;
     default: return 1;
   }
+}
+
+/** under a shape mix anchors may go anywhere (ranked anchors sit mostly in fast passages: a column
+ *  every other note of a stream or jumpstream) */
+function fitsMix(f: Family, cls: string): boolean {
+  return f === 'anchor' ? cls !== 'slow' : fits(f, cls);
 }
 
 function fits(f: Family, cls: string): boolean {

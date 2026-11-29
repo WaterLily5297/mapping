@@ -28,7 +28,10 @@ import { parseOsu, getKeys, isLN, type Beatmap } from '../../src/core/beatmap';
 import { redLines } from '../../src/core/timing';
 import { analyze } from '../../src/automap/analysis';
 import { percussiveOnsets } from '../../src/automap/percussive';
-import { generateForStars, _setEnergyChordsAfterSearch } from '../../src/automap/target';
+import { _setCoherentFigures } from '../../src/automap/patternize';
+import { analyzeShapes, shapeMixOf, MIX_SHAPES } from '../../src/analysis/shapes';
+import { rankedShapeDefault } from '../../src/ui/shapemix';
+import { generateForStars, calibrateShapeMix, _setEnergyChordsAfterSearch } from '../../src/automap/target';
 import { _setRepeatScale } from '../../src/automap/patternize';
 import { generateByRetrieval, transferColumns, type ExampleMeasure } from '../../src/automap/retrieval';
 import { breakFastJacks, fixOverlaps } from '../../src/tools/transforms';
@@ -51,6 +54,7 @@ if (argv.includes('--no-chord-targets')) _setChordTargets(false);
 if (argv.includes('--no-fit-chords')) _setFitChordsToKeys(false);
 if (argv.includes('--chord-by-energy')) _setChordByEnergy(true);
 if (argv.includes('--grid-targets')) _setGridTargets(true);
+if (argv.includes('--coherent')) _setCoherentFigures(true);
 if (opt('chords-from-7k-at')) _setChordsFrom7KAt(Number(opt('chords-from-7k-at')));
 // --rhythm-prior BETA [--prior-k K] --db FILES: rhythm prior from ranked example measures (training songs)
 if (opt('rhythm-prior')) _setRhythmPrior((opt('db') ?? '').split(',').filter(Boolean).flatMap((f) => JSON.parse(readFileSync(f, 'utf8')) as ExampleMeasure[]), Number(opt('rhythm-prior')), Number(opt('prior-k') ?? 8));
@@ -142,7 +146,7 @@ function oracleStyle(m: Beatmap): 'stream' | 'jumpstream' | 'chordjack' | 'tech'
   return (best[1] as number) > 0.3 ? best[0] as never : 'balanced';
 }
 
-interface Row { bpm?: number; refBpm?: number; song: string; keys: number; target: number; stars: number; starErr: number; rhythmF1: number; chordTV: number; skillTV: number; dirt: number; refDirt: number; repeat: number; refRepeat: number; ms: number; skills: number[]; refSkills: number[] }
+interface Row { shapeTV?: number; bpm?: number; refBpm?: number; song: string; keys: number; target: number; stars: number; starErr: number; rhythmF1: number; chordTV: number; skillTV: number; dirt: number; refDirt: number; repeat: number; refRepeat: number; ms: number; skills: number[]; refSkills: number[] }
 
 const rows: Row[] = [];
 const sets = readdirSync(dataDir).filter((d) => existsSync(join(dataDir, d))).sort();
@@ -208,8 +212,12 @@ for (const [setIdx, set] of sets.entries()) {
     console.log(`${getKeys(ref)}K ${target.toFixed(2)}* -> ${rr.stars.toFixed(2)}  F1 ${rows[rows.length - 1].rhythmF1.toFixed(2)}  skillTV ${rows[rows.length - 1].skillTV.toFixed(2)}  ${set.slice(0, 40)}`);
     continue;
   }
+  // --ranked-mix: target the ranked charts' shape mix for this key count and stars (mix panel default)
+  const rankedMix = argv.includes('--ranked-mix') ? rankedShapeDefault(getKeys(ref), target)?.mix : undefined;
+  const mixWeights = rankedMix ? calibrateShapeMix(a, { keys: getKeys(ref), targetStars: target, seed: 7, bpm: 60000 / red.beatLength, offset: red.time, lnRatio: Number(opt('ln') ?? 0), style: 'auto', shapeMix: rankedMix }, 3).weights : undefined;
   const r = generateForStars(a, {
     keys: getKeys(ref), targetStars: target, seed: 7,
+    ...(rankedMix ? { shapeMix: rankedMix, shapeWeights: mixWeights } : {}),
     // --detect: the generator finds the tempo itself, as in the app; otherwise the ranked map's timing
     ...(argv.includes('--detect') ? {} : { bpm: 60000 / red.beatLength, offset: red.time }), lnRatio: Number(opt('ln') ?? 0),
     ...(style === 'oracle' ? { style: oracleStyle(ref) } : style ? { style: style as never } : {}),
@@ -224,6 +232,8 @@ for (const [setIdx, set] of sets.entries()) {
     rhythmF1: rhythmF1(r.map, ref), chordTV: tv(chordDist(r.map), chordDist(ref)), skillTV: tv(skillVec(r.map), skillVec(ref)),
     skills: skillVec(r.map), refSkills: skillVec(ref),
     dirt: dirt(r.map).score, refDirt: dirt(ref).score, repeat: repetition(r.map), refRepeat: repetition(ref), ms,
+    // shape distance to this song's ranked chart (analysis/shapes.ts mix, total variation)
+    shapeTV: (() => { const g = shapeMixOf(analyzeShapes(r.map).share), q = shapeMixOf(analyzeShapes(ref).share); return MIX_SHAPES.reduce((acc, k) => acc + Math.abs(g[k] - q[k]), 0) / 2; })(),
     bpm: 60000 / (redLines(r.map)[0]?.beatLength ?? red.beatLength), refBpm: 60000 / red.beatLength,
   };
   (row as Row & { style?: string }).style = style === 'oracle' ? oracleStyle(ref) : style ?? 'balanced';

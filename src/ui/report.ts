@@ -1,10 +1,11 @@
 /** Chart report for the Generate screen (stars, difficulty curve, pattern mix, clean check). */
-import { writeOsu, type Beatmap, isLN } from '../core/beatmap';
+import { writeOsu, type Beatmap, isLN, cloneBeatmap } from '../core/beatmap';
 import { starRating } from '../analysis/difficulty';
 import { classifyPatterns, PATTERN_INFO, type PatternType, type PatternResult } from '../analysis/patterns';
 import { dirt } from '../tools/cleanliness';
 import { stats } from '../tools/transforms';
 import { rebirthToOfficial } from '../tools/difficultyfit';
+import { analyzeShapes, shapeMixOf, type ShapeMix, type ShapeDimensions } from '../analysis/shapes';
 
 export interface Report {
   osu: string;
@@ -24,6 +25,11 @@ export interface Report {
   patterns: PatternRow[];
   category: string;
   dirt: { fastJacks: number; jacks: number; handImbalance: number; tightReleases: number; score: number };
+  /** how the notes move (analysis/shapes.ts): shape mix and movement / hand / chord dimensions */
+  shapes: { mix: ShapeMix; jacks: number; slow: number; dims: ShapeDimensions };
+  /** co-op layout: each player's half and its stars (the whole chart's rating means nothing there) */
+  stages?: { keys: number; stars: number }[];
+  layout?: string;
 }
 
 export interface PatternRow {
@@ -77,7 +83,7 @@ export function patternRows(pr: PatternResult): PatternRow[] {
   return rows.filter((r) => r.time >= 0.005).sort((a, b) => b.time - a.time);
 }
 
-export function report(map: Beatmap): Report {
+export function report(map: Beatmap, opts: { layout?: string } = {}): Report {
   const sr = starRating(map, { curveStep: 250 });
   const s = stats(map);
   const pr = classifyPatterns(map);
@@ -90,6 +96,17 @@ export function report(map: Beatmap): Report {
     timeline: pr.sections.map((sec) => ({ start: sec.start, end: sec.end, group: PATTERN_INFO[sec.type].group, name: PATTERN_INFO[sec.type].name, color: PATTERN_INFO[sec.type].color })),
     patterns: patternRows(pr),
     dirt: { fastJacks: d.fastJacks, jacks: d.jacks, handImbalance: d.handImbalance, tightReleases: d.tightReleases, score: d.score },
+    shapes: (() => { const sh = analyzeShapes(map); return { mix: shapeMixOf(sh.share), jacks: sh.share.jack, slow: sh.share.slow, dims: sh.dims }; })(),
+    layout: opts.layout,
+    stages: opts.layout === 'coop' ? (() => {
+      const K = s.keys, half = K / 2;
+      return [0, 1].map((p) => {
+        const part = cloneBeatmap(map);
+        part.notes = map.notes.filter((n) => (p ? n.column >= half : n.column < half)).map((n) => ({ ...n, column: n.column - p * half }));
+        part.difficulty.set('CircleSize', String(half));
+        return { keys: half, stars: starRating(part).stars };
+      });
+    })() : undefined,
   };
 }
 
