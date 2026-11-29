@@ -249,7 +249,7 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   // every key count for the same stars (3.5-4.5 stars: 6.1-6.7 rows/s from 5K to 12K) with only a
   // little more per row (1.6-1.9 notes); sized by key count, 10K had 3.4 rows/s at 2.5 notes per row
   // and 18K 1.6 at 4 (scripts/bench/keycount-survey.ts, docs/research.md)
-  const chordKeys = keys >= 8 && WIDE_CHORDS_FROM_7K ? 7 : keys;
+  const chordKeys = keys >= CHORDS_FROM_7K_AT && keys !== 7 && WIDE_CHORDS_FROM_7K ? 7 : keys;
   const chordDist = auto && CHORD_TARGETS_ON && CHORD_TARGET_KEYS.includes(chordKeys) ? chordTarget(chordKeys, opts.targetStars ?? TIER_STARS[diff]) : null;
   // ... and, with energy groups, through the distribution of the row's energy group (the song's
   // measures in quartiles of the energy curve: calm, low, high, peak), ranking the row's strength
@@ -612,7 +612,9 @@ export function _setExpression(chordEnergy: number, lnCalm: number, calmOnly = f
 /** auto style sizes chords through the ranked distribution (chordtargets.ts) */
 let CHORD_TARGETS_ON = true;
 const CHORD_TARGET_KEYS = [7];
-let WIDE_CHORDS_FROM_7K = true;
+let WIDE_CHORDS_FROM_7K = true, CHORDS_FROM_7K_AT = 8;
+/** benchmarks only: the smallest key count that takes the 7K chord sizes */
+export function _setChordsFrom7KAt(keys: number) { CHORDS_FROM_7K_AT = keys; }
 /** benchmarks only */
 export function _setWideChordsFrom7K(on: boolean) { WIDE_CHORDS_FROM_7K = on; }
 /** benchmarks only */
