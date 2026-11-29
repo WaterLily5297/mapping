@@ -29,6 +29,11 @@ import { redLines } from '../../src/core/timing';
 import { analyze } from '../../src/automap/analysis';
 import { generateForStars } from '../../src/automap/target';
 import { _setRepeatScale } from '../../src/automap/patternize';
+import { generateByRetrieval, type ExampleMeasure } from '../../src/automap/retrieval';
+import { breakFastJacks, fixOverlaps } from '../../src/tools/transforms';
+import { fitDifficulty } from '../../src/tools/difficultyfit';
+import { loudnessForMap } from '../../src/automap/generate';
+let exampleDb: ExampleMeasure[] | undefined;
 import { _setLnLengthBias } from '../../src/automap/longnotes';
 import { _setContrastSource, _setMinijackStarsLowKeys, _setChordTargets } from '../../src/automap/generate';
 import { starRating } from '../../src/analysis/difficulty';
@@ -163,6 +168,27 @@ for (const [setIdx, set] of sets.entries()) {
   const t0 = performance.now();
   const a = analyze(decode(join(dir, audio), 22050), 22050);
   const red = redLines(ref)[0];
+  // --engine retrieval --db a.json[,b.json]: map by example (src/automap/retrieval.ts), then the
+  // usual clean-up and star adjustment
+  if (opt('engine') === 'retrieval') {
+    const t0r = performance.now();
+    exampleDb ??= (opt('db') ?? '').split(',').filter(Boolean).flatMap((f) => JSON.parse(readFileSync(f, 'utf8')) as ExampleMeasure[]);
+    let m = generateByRetrieval(a, exampleDb, { keys: getKeys(ref), targetStars: target, bpm: 60000 / red.beatLength, offset: red.time,
+      context: Number(opt('context') ?? 0), blend: Number(opt('blend') ?? 0), flowBonus: Number(opt('flow') ?? 0.15) });
+    m = breakFastJacks(fixOverlaps(m), { maxRowSize: 2 }).map;
+    const f = fitDifficulty(m, target, { seed: 7, loudness: loudnessForMap(a, m) });
+    m = f.map;
+    const rr = { map: m, stars: f.stars };
+    const ms2 = performance.now() - t0r;
+    rows.push({
+      song: set.slice(0, 40), keys: getKeys(ref), target, stars: rr.stars, starErr: Math.abs(rr.stars - target),
+      rhythmF1: rhythmF1(rr.map, ref), chordTV: tv(chordDist(rr.map), chordDist(ref)), skillTV: tv(skillVec(rr.map), skillVec(ref)),
+      skills: skillVec(rr.map), refSkills: skillVec(ref),
+      dirt: dirt(rr.map).score, refDirt: dirt(ref).score, repeat: repetition(rr.map), refRepeat: repetition(ref), ms: ms2,
+    });
+    console.log(`${getKeys(ref)}K ${target.toFixed(2)}* -> ${rr.stars.toFixed(2)}  F1 ${rows[rows.length - 1].rhythmF1.toFixed(2)}  skillTV ${rows[rows.length - 1].skillTV.toFixed(2)}  ${set.slice(0, 40)}`);
+    continue;
+  }
   const r = generateForStars(a, {
     keys: getKeys(ref), targetStars: target, seed: 7,
     // --detect: the generator finds the tempo itself, as in the app; otherwise the ranked map's timing

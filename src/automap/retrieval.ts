@@ -94,6 +94,11 @@ export interface RetrievalOptions {
   starWindow?: number;
   /** distance discount for the measure that follows the previous pick (pattern flow) */
   flowBonus?: number;
+  /** weight of the neighbouring measures in the match (stretch matching; 0 = the measure alone) */
+  context?: number;
+  /** blending: keep the best match's rows only where another of the top `blend` matches has a row
+   *  within 1/8 beat (0 = copy the best match as it is) */
+  blend?: number;
 }
 
 export function generateByRetrieval(a: Analysis, db: ExampleMeasure[], o: RetrievalOptions): Beatmap {
@@ -110,6 +115,11 @@ export function generateByRetrieval(a: Analysis, db: ExampleMeasure[], o: Retrie
   }
   if (!pool.length) pool = db.filter((e) => e.keys === K);
   const byKey = new Map(pool.map((e) => [`${e.song}:${e.index}`, e]));
+  const all = new Map(db.map((e) => [`${e.song}:${e.index}:${e.stars}`, e]));
+  const neighbour = (e: ExampleMeasure, d: number) => all.get(`${e.song}:${e.index + d}:${e.stars}`);
+  const dist = (q: number[], v: number[]) => { let d = 0; for (let j = 0; j < q.length; j++) { const x = q[j] - v[j]; d += x * x; } return d; };
+  const ctxW = o.context ?? 0;
+  const blendK = o.blend ?? 0;
   const flow = o.flowBonus ?? 0.15;
   const map = createBeatmap({ keys: K, bpm: o.bpm, offset: off });
   const lastHit = new Array<number>(K).fill(-Infinity);
@@ -120,18 +130,34 @@ export function generateByRetrieval(a: Analysis, db: ExampleMeasure[], o: Retrie
     if (q.slice(0, STEPS * 4).every((x, j) => j % 4 !== 0 || x === 0)) { prev = null; return; }
     let best: ExampleMeasure | null = null, bd = Infinity;
     const next = prev ? byKey.get(`${prev.song}:${prev.index + 1}`) : undefined;
+    const top: { e: ExampleMeasure; d: number }[] = [];
     for (const e of pool) {
-      let d = 0;
-      for (let j = 0; j < q.length; j++) { const x = q[j] - e.v[j]; d += x * x; }
+      let d = dist(q, e.v);
+      // stretch matching: the measures around it should sound like the song's too
+      if (ctxW > 0) for (const k of [-1, 1]) {
+        const qn = vs[i + k], en = neighbour(e, k);
+        if (qn) d += ctxW * (en ? dist(qn, en.v) : dist(qn, e.v) * 1.5);
+      }
       if (e === next) d *= 1 - flow;
       if (d < bd) { bd = d; best = e; }
+      if (blendK > 1) { top.push({ e, d }); if (top.length > blendK * 4) { top.sort((x, y) => x.d - y.d); top.length = blendK; } }
     }
     if (!best) return;
+    let notesOf = best.notes;
+    if (blendK > 1) {
+      // blending: a row of the best match stays when another top match has a row within 1/8 beat
+      top.sort((x, y) => x.d - y.d);
+      const others = top.slice(0, blendK).map((x) => x.e).filter((e) => e !== best);
+      const rowsOf = (e: ExampleMeasure) => [...new Set(e.notes.map((n) => n[0]))];
+      const support = (b: number) => others.some((e) => rowsOf(e).some((r) => Math.abs(r - b) <= 0.125 + 1e-6));
+      const kept = notesOf.filter((n) => support(n[0]));
+      if (kept.length >= notesOf.length * 0.5) notesOf = kept;
+    }
     prev = best;
     // identity or mirror, whichever makes fewer jacks with what came before
-    const jackCost = (mirror: boolean) => best!.notes.reduce((s, [b, c]) => { const col = mirror ? K - 1 - c : c; return s + (t0 + b * beat - lastHit[col] < beat / 2 ? 1 : 0); }, 0);
+    const jackCost = (mirror: boolean) => notesOf.reduce((s, [b, c]) => { const col = mirror ? K - 1 - c : c; return s + (t0 + b * beat - lastHit[col] < beat / 2 ? 1 : 0); }, 0);
     const mirror = jackCost(true) < jackCost(false);
-    for (const [b, c, l] of best.notes) {
+    for (const [b, c, l] of notesOf) {
       const col = mirror ? K - 1 - c : c, t = Math.round(t0 + b * beat);
       const n: Note = makeNote(t, col, l > 0 ? Math.round(t + l * beat) : undefined);
       map.notes.push(n);
