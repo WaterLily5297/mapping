@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 — 2026-11-29
 
 ### Generate
 - **Wide key counts play the music's rhythm.** In ranked charts the number of rows per second at a given star rating barely depends on the key count (3.5–4.5★: 6.1–6.7 rows/s from 5K to 12K, 1.6–1.9 notes per row; 27,180 charts surveyed). Quick rules let chords grow with the key count, so at 4★ 10K played 3.4 rows/s at 2.5 notes per row and 18K 1.6 at 4. From 8K up, chords are now sized like ranked 7K charts: 10K 4.9 rows/s at 1.9 notes per row, 18K 4.3 at 1.9, with high targets still reached cleanly. 4K–7K are unchanged.
