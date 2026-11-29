@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Generate
+- **Wide key counts play the music's rhythm.** In ranked charts the number of rows per second at a given star rating barely depends on the key count (3.5–4.5★: 6.1–6.7 rows/s from 5K to 12K, 1.6–1.9 notes per row; 27,180 charts surveyed). Quick rules let chords grow with the key count, so at 4★ 10K played 3.4 rows/s at 2.5 notes per row and 18K 1.6 at 4. From 8K up, chords are now sized like ranked 7K charts: 10K 4.9 rows/s at 1.9 notes per row, 18K 4.3 at 1.9, with high targets still reached cleanly. 4K–7K are unchanged.
+- **No forced fast jacks in 2K.** Rows closer together than the jack limit can no longer use more notes than there are columns; the biggest chord in the window shrinks. 2K at 4★ had 37 jacks under 120 ms, now 6 (under long notes). 3K and up are unchanged (7K held-out: no measurable difference).
+- **AI 7K below 5.5★ asks the model for a little more.** The model mapped about 0.8★ easier than asked there, and the difficulty fit then added a third of the notes by rule. A smaller difficulty boost than first tried (0.4 instead of 0.85, which overshot by 0.7★) brings the model's own output to −0.07★ of the target on 6 held-out sections, with the same rhythm match.
+
+### Research (benchmarks and notes only)
+- `docs/research.md`: emotion-driven chords (learned per energy group: closest to ranked character, but costs rhythm match, not shipped), column choice vs rhythm (the rhythm is too uniform; the audio features do not locate bursts), percussive separation (first signal on bursts), the 1K–18K census and osu! format notes.
+- New benchmarks: `character-bench`, `chord-gap-bench`, `recolumn-bench`, `rhythm-class-auc`, `percussive-auc`, `keycount-survey`, `chord-targets-energy`, `grid-targets`.
+
 ## 1.3.4 — 2026-11-29
 
 ### Generate
