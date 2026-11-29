@@ -245,7 +245,12 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   // auto style in 7K sizes chords through the ranked maps' chord-size distribution at these stars:
   // on held-out songs chord-size distance 0.244 -> 0.155 at 6+ stars (54 songs better, 6 worse),
   // with rhythm F1 and pattern mix a little better and less dirt; 4K and 6K were not better.
-  const chordDist = auto && CHORD_TARGETS_ON && CHORD_TARGET_KEYS.includes(keys) ? chordTarget(keys, opts.targetStars ?? TIER_STARS[diff]) : null;
+  // 8K and up: the ranked 7K distribution. Ranked charts play about the same rows per second at
+  // every key count for the same stars (3.5-4.5 stars: 6.1-6.7 rows/s from 5K to 12K) with only a
+  // little more per row (1.6-1.9 notes); sized by key count, 10K had 3.4 rows/s at 2.5 notes per row
+  // and 18K 1.6 at 4 (scripts/bench/keycount-survey.ts, docs/research.md)
+  const chordKeys = keys >= 8 && WIDE_CHORDS_FROM_7K ? 7 : keys;
+  const chordDist = auto && CHORD_TARGETS_ON && CHORD_TARGET_KEYS.includes(chordKeys) ? chordTarget(chordKeys, opts.targetStars ?? TIER_STARS[diff]) : null;
   // ... and, with energy groups, through the distribution of the row's energy group (the song's
   // measures in quartiles of the energy curve: calm, low, high, peak), ranking the row's strength
   // only against rows of the same group: ranked mappers let calm parts breathe and open up at the climax
@@ -607,6 +612,9 @@ export function _setExpression(chordEnergy: number, lnCalm: number, calmOnly = f
 /** auto style sizes chords through the ranked distribution (chordtargets.ts) */
 let CHORD_TARGETS_ON = true;
 const CHORD_TARGET_KEYS = [7];
+let WIDE_CHORDS_FROM_7K = true;
+/** benchmarks only */
+export function _setWideChordsFrom7K(on: boolean) { WIDE_CHORDS_FROM_7K = on; }
 /** benchmarks only */
 export function _setChordTargets(on: boolean) { CHORD_TARGETS_ON = on; }
 

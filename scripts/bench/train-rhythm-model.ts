@@ -28,7 +28,7 @@ import { RHYTHM_MODEL } from '../../src/automap/rhythmmodel';
 
 const argv = process.argv.slice(2);
 const opt = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
-const dirs = argv.filter((a, i) => !a.startsWith('--') && !(i > 0 && ['--cache', '--mlp', '--epochs'].includes(argv[i - 1])));
+const dirs = argv.filter((a, i) => !a.startsWith('--') && !(i > 0 && ['--cache', '--mlp', '--epochs', '--drop'].includes(argv[i - 1])));
 // --cache DIR[,DIR...]: all are read, new songs are written to the first (parallel extraction runs
 // each write their own and a training run reads them all)
 const cacheDirs = (opt('cache') ?? '').split(',').filter(Boolean);
@@ -37,6 +37,8 @@ const F = RHYTHM_FEATURES.length;
 const PER_KEY = [4, 6, 7];
 const H = Number(opt('mlp') ?? 0);
 const EPOCHS = Number(opt('epochs') ?? 4);
+// --drop name,name: those features are set to 0 everywhere (ablation on the same ticks)
+const DROP = (opt('drop') ?? '').split(',').filter(Boolean).map((n) => { const i = (RHYTHM_FEATURES as readonly string[]).indexOf(n); if (i < 0) throw new Error(`no feature ${n}`); return i; });
 
 function decode(path: string): Float32Array {
   const r = spawnSync('ffmpeg', ['-v', 'error', '-i', path, '-ac', '1', '-ar', '22050', '-f', 'f32le', '-'], { maxBuffer: 1 << 30 });
@@ -128,6 +130,7 @@ for (const dir of dirs) for (const set of readdirSync(dir).sort()) {
 }
 
 if (argv.includes('--extract-only')) { console.log(`extracted: ${done.size} songs, ${chunks.length} maps`); process.exit(0); }
+if (DROP.length) for (const c of chunks) for (let r = 0; r < c.y.length; r++) for (const j of DROP) c.x[r * F + j] = 0;
 const isTest = (c: Chunk) => c.id % 3 === 0;
 const train = chunks.filter((c) => !isTest(c)), test = chunks.filter(isTest);
 const nOf = (cs: Chunk[]) => cs.reduce((s, c) => s + c.y.length, 0);

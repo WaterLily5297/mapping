@@ -207,3 +207,20 @@ describe('low key counts', () => {
     }
   });
 });
+
+describe('wide key counts', () => {
+  it('8K and up play the rhythm, not ever bigger chords (ranked: 1.6-1.9 notes per row at every key count)', async () => {
+    const { generateForStars } = await import('../src/automap/target');
+    const { _setWideChordsFrom7K } = await import('../src/automap/generate');
+    const perRow = (keys: number) => {
+      const m = generateForStars(a, { keys, targetStars: 3.5, style: 'auto', seed: 5, lnRatio: 0, bpm: 165, offset: 0 }).map;
+      return m.notes.length / new Set(m.notes.map((n) => n.time)).size;
+    };
+    _setWideChordsFrom7K(false);
+    const before = perRow(14);
+    _setWideChordsFrom7K(true);
+    const after = perRow(14);
+    expect(after).toBeLessThan(before);
+    expect(after).toBeLessThan(2.4);
+  });
+});

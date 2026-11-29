@@ -104,7 +104,7 @@ The rhythm model scores every tick alone and the generator keeps the best N, so 
 | 1/4 grid only | 48.3% | 0.757 | 0.551 |
 | finer | 6.2% | 0.661 | **0.510** (chance) |
 
-The onset feature takes the strongest onset within ±35 ms of the tick, but 1/6 and 1/8 ticks are 7–20 ms apart, so one burst note lights up its neighbours too. (A first AUC run without averaged ranks for ties showed the onset feature inverted, 0.15; that was an artefact of the many ticks with no onset, a tied 0.) Being tested: two features on the finest grid's scale (nearest onset in half fine-grid steps, strongest onset within half a step; `onsetAlign`, `osTight` in `rhythm.ts`) and a retrained rhythm model. The shipped model ignores features it was not trained on.
+The onset feature takes the strongest onset within ±35 ms of the tick, but 1/6 and 1/8 ticks are 7–20 ms apart, so one burst note lights up its neighbours too. (A first AUC run without averaged ranks for ties showed the onset feature inverted, 0.15; that was an artefact of the many ticks with no onset, a tied 0.) Two features on the finest grid's scale (nearest onset in half fine-grid steps, strongest onset within half a step; `onsetAlign`, `osTight` in `rhythm.ts`) did **not** help: retrained on the same ticks (~860 songs) with and without them, held-out precision at the ranked note count is 0.851 / 0.852 vs 0.851 / 0.851 (MLP, MLP per key) and 0.844 vs 0.843 (linear). The shipped model, trained on more songs (0.855), stays; it ignores the extra features. Telling bursts apart needs a better audio front end (percussive separation, finer transient detection), not a rescaled window.
 
 ### 5. Map by example (vector search)
 `src/automap/retrieval.ts`: each measure as a 66-dimensional sound vector (onset strength and low/mid/high energy on a 1/4-beat grid, loudness, brightness, all relative to the song); 71,683 measures from 298 training songs (7K).
@@ -119,27 +119,43 @@ The onset feature takes the strongest onset within ±35 ms of the tick, but 1/6 
 ### 7. Key counts 1K–18K
 **File format and clients.** The key count is the `CircleSize` of the `[Difficulty]` section, the total number of columns (1–18). osu!lazer draws at most 10 columns per stage (`ManiaRuleset.MAX_STAGE_KEYS`) and splits a chart of more columns into two equal stages (`ManiaBeatmapConverter`: `TargetColumns /= 2`, `Dual`), so 12/14/16/18K are two 6/7/8/9-column stages, and an odd count above 10 cannot be shown as written. In osu!stable, Co-op doubles 5–9K into 10–18K; the Co-op mod is unranked. lazer's editor check refuses charts under 4K for ranking. `SpecialStyle: 1` is the N+1 layout (a scratch column on the left), not co-op.
 
-**What exists to learn from** (`scripts/bench/keycount-survey.ts`; ranked, approved and loved maps in project-riz/osu-beatmaps; 15 of 74 shards, 5,420 mania maps):
+**What exists to learn from** (`scripts/bench/keycount-survey.ts`; ranked, approved and loved maps in project-riz/osu-beatmaps; all 74 shards, 27,180 mania charts):
 
-| keys | maps | songs | mappers | median stars | 6+ stars |
+| keys | charts | share | songs | median stars | 6+ stars |
 |---|---|---|---|---|---|
-| 1K | 3 | 2 | 2 | 3.85 | 0 |
-| 4K | 3,841 | 1,317 | 583 | 3.10 | 163 |
-| 5K | 144 | 43 | 36 | 2.83 | 2 |
-| 6K | 187 | 59 | 49 | 3.20 | 18 |
-| 7K | 1,009 | 339 | 191 | 3.57 | 202 |
-| 8K | 47 | 15 | 15 | 2.50 | 0 |
-| 9K | 50 | 13 | 12 | 2.17 | 1 |
-| 10K | 106 | 27 | 19 | 2.88 | 5 |
-| 12K | 14 | 4 | 4 | 1.85 | 0 |
-| 16K | 16 | 3 | 3 | 2.09 | 0 |
-| 18K | 3 | 1 | 1 | 1.57 | 0 |
+| 1K | 22 | 0.08% | 4 | 3.80 | 1 |
+| 2K | 5 | 0.02% | 2 | 3.48 | 0 |
+| 4K | 19,408 | 71.4% | 6,173 | 3.12 | 854 |
+| 5K | 679 | 2.5% | 220 | 2.57 | 15 |
+| 6K | 920 | 3.4% | 286 | 3.28 | 92 |
+| 7K | 5,016 | 18.5% | 1,579 | 3.75 | 1,066 |
+| 8K | 289 | 1.1% | 94 | 2.80 | 14 |
+| 9K | 202 | 0.7% | 61 | 2.06 | 8 |
+| 10K | 502 | 1.8% | 106 | 2.83 | 31 |
+| 12K | 48 | 0.18% | 13 | 1.95 | 0 |
+| 14K | 9 | 0.03% | 4 | 1.35 | 0 |
+| 16K | 48 | 0.18% | 11 | 1.87 | 0 |
+| 18K | 32 | 0.12% | 10 | 1.39 | 0 |
 
-No 2K, 3K, 11K, 13K, 14K (one map in another shard), 15K or 17K. Scaled to the whole dataset: a few hundred 8–10K maps, under a hundred each for 12/16/18K, mostly below 3 stars. So 4K and 7K can be learned per key count, 5/6/8/9/10K only with transfer from neighbouring counts, and 1–3K and 11K+ not at all: anything claimed for them is a rule, not a learned result.
+None at 3K, 11K, 13K, 15K or 17K. 4K and 7K can be learned per key count; 5/6/8/9/10K have hundreds of charts, mostly under 3 stars; 1–2K and 12K+ have a handful of songs. Anything claimed for those is a rule or a transfer, not a learned result.
+
+**Ranked charts play the same rhythm at every key count** (per-chart statistics of the rare counts, rice charts, median per star range):
+
+| keys | 1.5–2.5 stars: rows/s, notes/row | 2.5–3.5 | 3.5–4.5 |
+|---|---|---|---|
+| 5K | 3.85, 1.32 | 5.50, 1.50 | 6.67, 1.60 |
+| 6K | 4.05, 1.34 | 5.39, 1.58 | 6.49, 1.66 |
+| 8K | 3.94, 1.34 | 5.22, 1.60 | 6.44, 1.74 |
+| 9K | 4.09, 1.42 | 5.20, 1.70 | 6.35, 1.89 |
+| 10K | 3.96, 1.32 | 5.37, 1.48 | 6.53, 1.66 |
+| 12K | 4.30, 1.36 | 5.29, 1.60 | 6.09, 1.71 |
+| 16K | 4.15, 1.56 | 4.87, 1.68 | (3 charts) |
+
+At the same star rating, more keys change the layout, not how much of the music is played; chords grow a little (1.6 → 1.9 notes per row). Local 4K / 6K / 7K ranked maps at 3.5–4.5 stars: 6.7 / 6.0 / 6.1 rows/s.
 
 **The generator on every count** (Quick rules, one song, 4 stars): every count from 1K to 18K gives a valid chart on target (3.96–4.03 stars) with no overlaps. Two findings:
 - 2K had 37 jacks under 120 ms, all next to a chord: in a 1/4 run two columns cannot hold a chord and its neighbour. Fix (on by default): rows closer than the jack limit may not use more notes together than there are columns; the biggest chord in the window shrinks (`FIT_CHORDS_TO_KEYS`, `generate.ts`). 2K: fast jacks 37 → 6 (the rest under long notes), rows 1,761 → 2,142 at the same stars; on a fast synthetic song 80 → 0 (`test/styles.test.ts`); 3K–18K unchanged. 7K held-out (60 songs, all and 6+ stars): no measurable change (rhythm F1 0.817 → 0.817 and 0.809 → 0.808, at most 10 songs differ on any measure).
-- At equal stars the generator plays fewer rows the more keys there are (4K 1,709 rows, 7K 1,415, 10K 931, 18K 400): the star rating rises with chord size, and wide charts get big chords. Ranked maps at 3.5–4.5 stars play about the same number of rows per second at 4K, 6K and 7K (6.7 / 6.0 / 6.1) with 1.65–1.8 notes per row; the generator's 7K/4K row ratio (0.83) is near the ranked one (0.92). Whether ranked 10K+ charts really thin out as much is being measured (per-chart statistics over the whole dataset).
+- At equal stars the generator played fewer rows the more keys there were, the opposite of ranked charts: at 4 stars 4K 6.2 rows/s with 1.5 notes per row, 7K 5.2 / 1.9, 10K 3.4 / 2.5, 18K 1.6 / 4.0. The chord-size limit grew with the key count. Fix (on by default, `WIDE_CHORDS_FROM_7K`): 8K and up size chords through the ranked 7K distribution, the nearest key count with data. Now 8K 5.2 / 1.9, 10K 4.9 / 1.9, 12K 4.7 / 1.9, 18K 4.3 / 1.9: like the generator's 7K (which, like it, stays below ranked 7K's 6.1 rows/s); 10K and 18K still reach 6.5 stars cleanly. Verified against the ranked statistics above, not on held-out 8K+ songs (none collected locally).
 
 ## Experiments that did not help (kept for the record)
 - Retraining small linear models (rhythm, style, energy, tempo) on 3× the data: ±0.003.
@@ -154,7 +170,8 @@ No 2K, 3K, 11K, 13K, 14K (one map in another shard), 15K or 17K. Scaled to the w
 - Expressing the arc through chords costs rhythm F1 as long as patterns stay this costly per note (finding 4).
 - Symmetry and the deliberate breaking of repetition are not modelled yet.
 - Emotion space beyond energy: valence (mode, harmony), tension (dissonance, rising density), complexity, surprise; needs chroma and harmonic features.
-- Key counts other than 4/6/7: no data collected yet. First step: the key-count distribution in the dataset and the osu! client's support and file format for 1K–18K and co-op.
+- Key counts other than 4/6/7: counted (finding 7) but not collected locally; no held-out benchmark for 5K or 8K+ yet. The ranked statistics say the rhythm should not thin out with more keys; the dual-stage layout of 12K+ (two stages, one per hand or per player) is not modelled.
+- Fast bursts (1/6, 1/8) and triplets: the audio features carry no information about where ranked mappers write them (AUC 0.51).
 - Architectures that need a GPU (hierarchical / key-conditioned Transformers, discrete diffusion, VQ-VAE): not trainable here.
 
 ## Next steps
