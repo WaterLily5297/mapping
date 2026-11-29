@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.3 — 2026-11-29
+
+### Audio
+- **Fewer harmful tempo errors.** A doubled or halved BPM still puts notes on the right times, but a 3:2 one does not. Tempo detection now first picks the octave family with a model trained to treat octaves as equal (1,378 ranked songs), then the BPM within it. On 617 held-out songs, tempo errors other than an octave fell from 11 to 6; on the 360-song audio benchmark the 3:2 errors went from 3 to 0 and exact BPMs from 321 to 323, with the beat offsets unchanged.
+
+### Benchmarks
+- `generator-bench --detect` generates with the detected tempo, as the app does: on held-out songs that costs about 0.01 of rhythm match against the ranked timing (an octave error costs nothing; a wrong tempo costs a lot but is rare). `--multi` tests songs with tempo changes.
+
 ## 1.3.2 — 2026-11-28
 
 ### Generate
