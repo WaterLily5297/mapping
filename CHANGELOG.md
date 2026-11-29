@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Generate
+- **Pattern mix**: choose how much of the chart should be stream, chordstream, roll, chord stair, trill, jumptrill, split trill, bracket, anchor and chordjack (Generate → Pattern mix; `automap --mix stream=20,jumptrill=30,...` or `--mix ranked`). The sliders start at what ranked charts of that key count and difficulty use (marked on each slider). Quick rules generates, measures the chart's shapes and corrects until they match, then shows target against result. With the AI engine a mix is sent as the closest style tags, which the model follows only loosely.
+- **Shapes & movement** on the result screen: the shares of each shape and how the chart moves (lane movement, direction changes, both-hand rows, hand alternation, adjacent and symmetric chords, jacks, column balance, repeated shapes, grace notes, snaps). The old pattern list named most 7K passages only by chord density ("light / dense chordstream"); this looks at how the chords are laid out.
+- **Key layouts** (Generate → Advanced → Key layout; `--layout`): odd key counts can give the middle column to the left or right hand; 8K can be N+1 with a scratch lane in column 1 (sparse notes on strong low hits, saved with SpecialStyle 1); even key counts from 8K can be co-op, one half-width chart per player at the chosen stars, with each player's stars on the result.
+- With a pattern mix the generator plays its figures as real figures: a jumptrill or split trill plays its whole chord on every row, chord stairs move by their own width, anchors keep the rows between clear. Before, rows only borrowed a figure's columns at whatever size the rhythm asked for, so 7K jumptrills and brackets were not recognisable.
+
 ## 1.4.0 — 2026-11-29
 
 ### Generate

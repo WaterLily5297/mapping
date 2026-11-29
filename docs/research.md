@@ -168,6 +168,35 @@ At the same star rating, more keys change the layout, not how much of the music 
 - 2K had 37 jacks under 120 ms, all next to a chord: in a 1/4 run two columns cannot hold a chord and its neighbour. Fix (on by default): rows closer than the jack limit may not use more notes together than there are columns; the biggest chord in the window shrinks (`FIT_CHORDS_TO_KEYS`, `generate.ts`). 2K: fast jacks 37 → 6 (the rest under long notes), rows 1,761 → 2,142 at the same stars; on a fast synthetic song 80 → 0 (`test/styles.test.ts`); 3K–18K unchanged. 7K held-out (60 songs, all and 6+ stars): no measurable change (rhythm F1 0.817 → 0.817 and 0.809 → 0.808, at most 10 songs differ on any measure).
 - At equal stars the generator played fewer rows the more keys there were, the opposite of ranked charts: at 4 stars 4K 6.2 rows/s with 1.5 notes per row, 7K 5.2 / 1.9, 10K 3.4 / 2.5, 18K 1.6 / 4.0. The chord-size limit grew with the key count. Fix (on by default, `WIDE_CHORDS_FROM_7K`): 8K and up size chords through the ranked 7K distribution, the nearest key count with data. Now 8K 5.2 / 1.9, 10K 4.9 / 1.9, 12K 4.7 / 1.9, 18K 4.3 / 1.9: like the generator's 7K (which, like it, stays below ranked 7K's 6.1 rows/s); 10K and 18K still reach 6.5 stars cleanly. Verified against the ranked statistics above, not on held-out 8K+ songs (none collected locally). The same transfer for 6K (held-out, 26 songs) did not help: rhythm F1 0.779 → 0.774, pattern mix 0.330 → 0.344, only dirt lower (56 → 50), so it starts at 8K (`_setChordsFrom7KAt`).
 
+### 8. Shapes: how the notes move, not only how many
+**The old analysis named most of a 7K chart by chord density.** In 120 ranked 7K training charts the pattern classifier (`patterns.ts`) put 52% of the time under "light / dense chordstream" and found almost no jumptrills (0.3%), split trills (0.0%), brackets (1.9%) or chord rolls (0%): it does not look at how chords are laid out. A pattern mix built on it would have been a chord-amount setting.
+
+**Shape analysis** (`src/analysis/shapes.ts`): each row against its neighbours, whatever its size. Two disjoint column groups taking turns (chord sizes may vary) are named by geometry: nested = split trill, interleaved = bracket, otherwise jumptrill, single notes = trill; one side always the same single column = anchor. Also rolls, chord stairs (equal blocks moving one way), jacks / chordjacks, slow rows; and dimensions: lane movement, direction changes, both-hand rows, hand alternation, adjacent and symmetric chords, jacks, column balance, repeated shapes, grace notes, snaps.
+
+**Validated on the generator's own figures** (`scripts/bench/shape-bench.ts validate`, 7K, figures lasting 4+ rows): this exposed that **the generator's figures were not figures**. Each row took the chord size the rhythm stage planned and only borrowed the figure's columns ("bracket" came out as O...O.O / .....O. / O...... / ...O...), so nothing read as a jumptrill or bracket, to the analysis or to a player. With coherent figures (a trill side played whole, stairs moving by their own width and at least 3 positions, brackets as interleaved pairs, jumptrills one hand-block against the other, anchors kept clear): recognised as intended jumptrill 0.05 → **0.76**, split trill 0.00 → **0.79**, bracket 0.01 → **0.79**, trill 0.43 → 0.59, roll 0.38 → 0.54, chordjack 0.93; anchor 0.32 and chord stair 0.28 stay weak (the jack limit breaks them mid-figure).
+
+**Coherent figures are not the default.** Held-out generator suite (60 songs): 7K chord-size distance 0.161 → 0.195, dirt 73 → 98 (52 songs worse), rhythm −0.006; 6+ stars dirt 100 → 150; 4K about the same. The figures' own chord sizes drift from the ranked distribution and some are hard on the hands. They are used when the player sets a pattern mix (an explicit request for figures).
+
+**Ranked vs generated (7K, 40 held-out songs, shares of rows):**
+
+| | ranked | generated |
+|---|---|---|
+| loose stream / chordstream | 0.17 / 0.17 | 0.26 / 0.31 |
+| jumptrill | 0.15 | 0.08 |
+| roll | 0.045 | 0.002 |
+| chordjack | 0.17 | 0.08 |
+| anchor | 0.15 | 0.14 |
+| lane movement | 0.26 | 0.35 |
+| hand alternation | 0.64 | 0.79 |
+| symmetric chords | 0.20 | 0.13 |
+
+The generator's patterns are looser and more restless than a ranked mapper's. Ranked defaults per key count and star range (`scripts/bench/shape-bench.ts defaults` → `shapedefaults.ts`): 7K 5–7★ stream 0.20, chordstream 0.19, jumptrill 0.12, anchor 0.14, chordjack 0.18, chord stair 0.07; 4K 5–7★ anchor 0.25, chordjack 0.28, stream 0.24.
+
+**Pattern mix** (Generate → Pattern mix, `--mix`): the target is a share per shape; the engine's family weights follow it, the chart is measured and the weights corrected (`calibrateShapeMix`, up to 3 rounds; best-of-N also weighs the distance to the mix). One held-out song: ranked 7K mix at 5★ reached within 0.09 (total variation), a jumptrill-heavy mix (40%) within 0.09 (jumptrill 6% → 35%); at 3.5★ 0.11 and 0.20 (sparse rhythms leave little room for fast figures, and a column repeated at 1/2 beat counts as a jack, in ranked charts too). The AI engine has no shape controls: a mix becomes its closest style tags.
+
+### 9. Key layouts
+`layout` (Generate → Advanced, `--layout`): odd key counts let the middle column count as the left or right hand when hands are balanced and chords split (7K at 4.5★: notes per hand with the middle column 1,187 / 971 for left, 945 / 1,235 for right; the effect is modest). 8K N+1: a 7K chart in columns 2–8 and a scratch lane with sparse notes on the strongest low-band hits, at least a beat apart, `SpecialStyle: 1` (one song: 142 scratch notes, 6%; stars on target after one correction for what the lane adds). Even key counts from 8K: co-op, one half-width chart per player at the target stars (12K at 4.5★: players 4.55 / 4.52; the whole chart rates 8.82, so the result shows each player's stars).
+
 ## Experiments that did not help (kept for the record)
 - Retraining small linear models (rhythm, style, energy, tempo) on 3× the data: ±0.003.
 - Larger rhythm hidden layer (64 units, 6 passes): 0.862, same as 32 units.
