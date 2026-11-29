@@ -4,6 +4,7 @@
 
 ### Generate
 - **Precise pattern list** on the result screen: under the pattern-mix bar, every pattern type in the chart is listed by its precise name (light / dense chordstream, brackets, chord roll, double stream, jumptrill, split trill, minitrill, roll, chordjack, LN coordination, ...) with its share of time and notes, the skill group it counts toward, its most used snap ("1/2 @ 174"), number of sections, longest stretch, peak NPS, and what stands out (anchors, minijacks, jacks in a row, one- or two-handed trills, mixed snaps). Hover for what the pattern is. The timeline under the difficulty graph uses the same colours. Before, 7K charts showed little more than "Chordstream 80%".
+- **Style tags for the AI**, like Mapperatorinator's descriptors: on the Generate screen (AI engine), all 33 mania descriptors the model knows, grouped as rice patterns, skillsets, streams, tech, long-note patterns (coordination, release, density, inverse, mixed), hybrid, scroll speed, expression and other. Click a tag once to ask for it, twice to avoid it (sent as negative descriptors), a third time to clear it; each has a short explanation on hover, and the choice is remembered. Asking for a long-note or hybrid tag raises the long-note amount the model is given, and an SV tag turns scroll-speed changes on. The result then shows whether each asked-for tag is found in the chart.
 
 ## 1.3.3 — 2026-11-29
 

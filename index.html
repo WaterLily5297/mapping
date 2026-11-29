@@ -100,6 +100,12 @@
             <label class="slider-row ai-only" hidden>Style reference
               <select id="st-mapper"><option value="auto">Auto: best ranked mapper for these keys/stars</option><option value="">None</option></select>
             </label>
+            <details class="tagpick ai-only" id="st-tags-wrap" hidden>
+              <summary>Style tags <span class="hint" id="st-tags-sum">none</span></summary>
+              <p class="hint">The AI model's descriptors, as in Mapperatorinator: click a tag once to ask for it, again to avoid it, a third time to clear it.</p>
+              <div id="st-tags"></div>
+              <button class="ghost small" id="st-tags-clear" type="button">Clear all</button>
+            </details>
           </div>
           <div class="field">
             <div class="field-head"><span>Keys</span><span class="hint" id="st-keys-hint">4K</span></div>

@@ -349,3 +349,22 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .setup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .setup-status { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .setup-progress pre { margin: 6px 0 0; max-height: 160px; overflow: auto; font-size: 11px; line-height: 1.45; background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; white-space: pre-wrap; word-break: break-all; color: var(--muted); }
+
+/* AI style tags (Mapperatorinator descriptors): ask / avoid / off */
+.tagpick { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
+.tagpick summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+.tagpick .hint { margin: 6px 0; }
+.tagpick .tag-group { margin-top: 8px; }
+.tagpick .tag-group > b { display: block; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
+.tagpick .tag-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.tagpick .tag-chip { border: 1px solid var(--border); background: var(--surface-2); color: var(--text); border-radius: 999px; padding: 3px 9px; font-size: 12px; cursor: pointer; }
+.tagpick .tag-chip[data-state="want"] { border-color: var(--ok, #3fb950); background: color-mix(in srgb, var(--ok, #3fb950) 22%, transparent); }
+.tagpick .tag-chip[data-state="want"]::before { content: "+ "; font-weight: 700; }
+.tagpick .tag-chip[data-state="avoid"] { border-color: var(--bad, #f85149); background: color-mix(in srgb, var(--bad, #f85149) 18%, transparent); text-decoration: line-through; }
+.tagpick .tag-chip[data-state="avoid"]::before { content: "− "; font-weight: 700; text-decoration: none; display: inline-block; }
+.tagpick .tag-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pat-tags { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); display: grid; gap: 3px; font-size: 12px; }
+.pat-tags b { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.pat-tag.ok::before { content: "✓ "; color: var(--ok, #3fb950); font-weight: 700; }
+.pat-tag.miss { color: var(--muted); }
+.pat-tag.miss::before { content: "• "; }
