@@ -73,7 +73,13 @@ Ranked mappers let calm parts breathe (single notes, holds, one hand) and open u
 - Held-out (40 songs), chord energy 0.3: the inversion is gone (chord rows calm → peak 0.44 → 0.68, ranked 0.51 → 0.75; rows with both hands 0.28 → 0.45, ranked 0.33 → 0.53), profile gap 0.087 → 0.080.
 - **But the main suite got worse** (60 held-out songs): rhythm F1 0.817 → 0.795 (40 songs lower, 19 higher), at 6+ stars 0.809 → 0.792 and pattern mix 0.253 → 0.286. Cause: bigger chords in dense parts raise the star rating, so the star search lowers density, and the rows it drops are rows the ranked maps play.
 - Calm-only variant (energy only shrinks chords in calm, never grows them in loud parts), 0.6: rhythm −0.006, pattern mix 0.276 → 0.265 overall but 0.253 → 0.269 at 6+ stars with more dirt; calm parts now have too few chords (0.36 vs 0.51).
-- Next: learn it instead of setting it: ranked chord-size distributions per star range **and energy group** (`scripts/bench/chord-targets-energy.ts`), each row ranked only against rows of its own group.
+
+**Learned from ranked maps (not shipped).** `scripts/bench/chord-targets-energy.ts` measures the ranked chord-size distribution per star range **and energy group** (298 training songs, 7K): at 5 stars single notes are 57% of calm rows and 36% of peak rows, and every star range shows the same rise. With `_setChordByEnergy(true)` each row is sized from its group's distribution, ranked only against rows of the same group (`CHORD_TARGETS_BY_ENERGY`).
+- Character, 40 held-out songs: **profile gap 0.087 → 0.073**, the closest of all variants; density per group now matches the ranked maps (rows per 1/4 beat 0.52 / 0.75 / 0.88 / 0.97 vs 0.54 / 0.76 / 0.88 / 0.94); chords rise from calm to peak (0.59 → 0.65) but less than ranked (0.51 → 0.75).
+- Main suite, 60 held-out songs, against the same code without it: rhythm F1 0.817 → 0.803 (39 songs worse, 17 better), 6+ stars 0.808 → 0.795; pattern mix 0.276 → 0.284 and 0.252 → 0.267; dirt lower (73 → 70).
+- Sizing chords by energy only after the star search, so the search keeps its density: worse again (rhythm F1 lower on 48 of 60 songs, star error 0.029 → 0.044) and the star fit flattens the chords (0.60 in every group).
+
+**What this says.** At the same star rating the generator cannot afford the ranked maps' chords where the music peaks without dropping rows. The character table points at why: in every energy group the generator moves across lanes more than ranked maps (0.33 vs 0.25 of the lane range between rows) and repeats a column far less (jacks 0.05–0.08 vs 0.13–0.20). Its patterns are likely harder per note, which spends the star budget. Next hypothesis: column placement (anchors, jacks, less lane travel at the climax) frees that budget; chord size is not the lever.
 
 ### 5. Map by example (vector search)
 `src/automap/retrieval.ts`: each measure as a 66-dimensional sound vector (onset strength and low/mid/high energy on a 1/4-beat grid, loudness, brightness, all relative to the song); 71,683 measures from 298 training songs (7K).
@@ -107,7 +113,7 @@ Ranked mappers let calm parts breathe (single notes, holds, one hand) and open u
 No 2K, 3K, 11K, 13K, 14K (one map in another shard), 15K or 17K. Scaled to the whole dataset: a few hundred 8–10K maps, under a hundred each for 12/16/18K, mostly below 3 stars. So 4K and 7K can be learned per key count, 5/6/8/9/10K only with transfer from neighbouring counts, and 1–3K and 11K+ not at all: anything claimed for them is a rule, not a learned result.
 
 **The generator on every count** (Quick rules, one song, 4 stars): every count from 1K to 18K gives a valid chart on target (3.96–4.03 stars) with no overlaps. Two findings:
-- 2K had 37 jacks under 120 ms, all next to a chord: in a 1/4 run two columns cannot hold a chord and its neighbour. Fix: rows closer than the jack limit may not use more notes together than there are columns; the biggest chord in the window shrinks (`FIT_CHORDS_TO_KEYS`, `generate.ts`). 2K: fast jacks 37 → 6 (the rest under long notes), rows 1,761 → 2,142 at the same stars; 3K–18K unchanged.
+- 2K had 37 jacks under 120 ms, all next to a chord: in a 1/4 run two columns cannot hold a chord and its neighbour. Fix (on by default): rows closer than the jack limit may not use more notes together than there are columns; the biggest chord in the window shrinks (`FIT_CHORDS_TO_KEYS`, `generate.ts`). 2K: fast jacks 37 → 6 (the rest under long notes), rows 1,761 → 2,142 at the same stars; on a fast synthetic song 80 → 0 (`test/styles.test.ts`); 3K–18K unchanged. 7K held-out (60 songs, all and 6+ stars): no measurable change (rhythm F1 0.817 → 0.817 and 0.809 → 0.808, at most 10 songs differ on any measure).
 - At equal stars the generator plays fewer rows the more keys there are (4K 1,709 rows, 7K 1,415, 10K 931, 18K 400): the star rating rises with chord size, and wide charts get big chords. Ranked maps at 3.5–4.5 stars play about the same number of rows per second at 4K, 6K and 7K (6.7 / 6.0 / 6.1) with 1.65–1.8 notes per row; the generator's 7K/4K row ratio (0.83) is near the ranked one (0.92). Whether ranked 10K+ charts really thin out as much is being measured (per-chart statistics over the whole dataset).
 
 ## Experiments that did not help (kept for the record)
@@ -119,16 +125,16 @@ No 2K, 3K, 11K, 13K, 14K (one map in another shard), 15K or 17K. Scaled to the w
 - Per-key style models for 6K/7K: no better than the shared one.
 
 ## Open problems
-- Jacks: ranked 7K maps keep 13–20% jack rows at every energy level; the generator far fewer in active parts.
-- Movement: the generator moves more than ranked maps at the climax.
+- Jacks and movement: ranked 7K maps keep 13–20% jack rows at every energy level and move about 0.25 of the lane range between rows; the generator 5–8% and 0.33. Probably why its notes cost more stars (finding 4).
+- Expressing the arc through chords costs rhythm F1 as long as patterns stay this costly per note (finding 4).
 - Symmetry and the deliberate breaking of repetition are not modelled yet.
 - Emotion space beyond energy: valence (mode, harmony), tension (dissonance, rising density), complexity, surprise; needs chroma and harmonic features.
 - Key counts other than 4/6/7: no data collected yet. First step: the key-count distribution in the dataset and the osu! client's support and file format for 1K–18K and co-op.
 - Architectures that need a GPU (hierarchical / key-conditioned Transformers, discrete diffusion, VQ-VAE): not trainable here.
 
 ## Next steps
-1. Tune and ship the chord-energy and calm-LN expression rules if held-out rhythm and patterns hold.
-2. Verify the 7K AI difficulty boost with an AI run.
+1. Column placement per musical state (anchors, jacks, less lane travel at the climax), measured by star cost per note, then retry the energy-group chords on top of it.
+2. Verify the lowered 7K AI difficulty boost (0.4) with an AI run (running).
 3. Ship the hybrid engine (examples choose columns) if the full evaluation suite agrees.
 4. Jacks and movement per musical state; section repeat labels for consistent patterns in repeated sections.
 5. Research dashboard: sound features over time, emotion curve, density, lane use, latent space (measure embeddings), ranked vs generated.

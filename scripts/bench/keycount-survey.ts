@@ -62,13 +62,18 @@ for (const shard of shards) {
   } catch (e) { console.log(`shard ${shard}: stream broke (${(e as Error).message}); counted what arrived`); }
   conn.close();
   if (mapsOut) writeFileSync(mapsOut, JSON.stringify(perMap));
+  if (out) writeFileSync(out, JSON.stringify({ shards: shards.slice(0, shards.indexOf(shard) + 1), scanned, mania, rows: summary() }, null, 2));
   console.log(`shard ${shard}: ${scanned} maps scanned, ${mania} mania`);
 }
+function summary() {
 const med = (x: number[]) => { const s = [...x].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : 0; };
 const rows = [...by.entries()].sort((a, b) => a[0] - b[0]).map(([k, r]) => ({
   keys: k, maps: r.maps, sets: r.sets.size, mappers: r.mappers.size, status: r.status,
   starsMedian: +med(r.stars).toFixed(2), stars6plus: r.stars.filter((s) => s >= 6).length, lnMedian: +med(r.ln).toFixed(2),
 }));
+return rows;
+}
+const rows = summary();
 console.log('keys   maps   sets  mappers  6*+  stars(med)  LN(med)  status');
 for (const r of rows) console.log(`${String(r.keys).padStart(3)}K ${String(r.maps).padStart(6)} ${String(r.sets).padStart(6)} ${String(r.mappers).padStart(8)} ${String(r.stars6plus).padStart(4)} ${String(r.starsMedian).padStart(11)} ${String(r.lnMedian).padStart(8)}  ${JSON.stringify(r.status)}`);
 if (out) writeFileSync(out, JSON.stringify({ shards, scanned, mania, rows }, null, 2));

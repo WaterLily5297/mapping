@@ -9,7 +9,7 @@
  */
 import type { Beatmap } from '../core/beatmap';
 import type { Analysis } from './analysis';
-import { type AutoMapOptions, type Difficulty, generateFromAnalysis, songStyleProbs, loudnessForMap } from './generate';
+import { type AutoMapOptions, type Difficulty, generateFromAnalysis, songStyleProbs, loudnessForMap, _setChordByEnergy } from './generate';
 import { STYLE_MODEL } from './stylemodel';
 import { starRating } from '../analysis/difficulty';
 import { fitDifficulty } from '../tools/difficultyfit';
@@ -45,6 +45,11 @@ export const SPEED_FIRST_STARS = 6;
 /** ... songs whose average chordjack probability (style model, at the target) is below this go
  *  speed-first. Chosen on training songs only (scripts/bench, every third song held out). */
 export const CHORDJACK_CUTOFF = 0.39;
+
+/** research switch: find density and tier with the song-wide chord sizes, then size chords by the
+ *  music's energy group at that density, so the star fit trims notes instead of the search dropping rows */
+let ENERGY_CHORDS_AFTER_SEARCH = false;
+export function _setEnergyChordsAfterSearch(on: boolean) { ENERGY_CHORDS_AFTER_SEARCH = on; }
 
 export function generateForStars(
   a: Analysis,
@@ -108,6 +113,10 @@ export function generateForStars(
   }
 
   let { map, stars } = best;
+  if (ENERGY_CHORDS_AFTER_SEARCH) {
+    _setChordByEnergy(true);
+    try { const r = gen(best.difficulty, best.density, best.intensity); map = r.map; stars = r.stars; } finally { _setChordByEnergy(false); }
+  }
   if (opts.fit !== false && Math.abs(stars - target) > tol) {
     const f = fitDifficulty(map, target, { tolerance: tol, seed: opts.seed, loudness: loudnessForMap(a, map) });
     if (Math.abs(f.stars - target) < Math.abs(stars - target)) { map = f.map; stars = f.stars; }

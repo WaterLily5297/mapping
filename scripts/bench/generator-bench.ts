@@ -27,7 +27,7 @@ import { spawnSync } from 'node:child_process';
 import { parseOsu, getKeys, isLN, type Beatmap } from '../../src/core/beatmap';
 import { redLines } from '../../src/core/timing';
 import { analyze } from '../../src/automap/analysis';
-import { generateForStars } from '../../src/automap/target';
+import { generateForStars, _setEnergyChordsAfterSearch } from '../../src/automap/target';
 import { _setRepeatScale } from '../../src/automap/patternize';
 import { generateByRetrieval, transferColumns, type ExampleMeasure } from '../../src/automap/retrieval';
 import { breakFastJacks, fixOverlaps } from '../../src/tools/transforms';
@@ -49,6 +49,7 @@ if (opt('minijack-stars')) _setMinijackStarsLowKeys(Number(opt('minijack-stars')
 if (argv.includes('--no-chord-targets')) _setChordTargets(false);
 if (argv.includes('--no-fit-chords')) _setFitChordsToKeys(false);
 if (argv.includes('--chord-by-energy')) _setChordByEnergy(true);
+if (argv.includes('--energy-after')) _setEnergyChordsAfterSearch(true);
 _setExpression(Number(opt('chord-energy') ?? 0), Number(opt('ln-calm') ?? 0), process.argv.includes('--calm-only'));
 if (opt('repeat-scale')) _setRepeatScale(Number(opt('repeat-scale')));
 if (opt('ln-length-bias')) _setLnLengthBias(Number(opt('ln-length-bias')));
