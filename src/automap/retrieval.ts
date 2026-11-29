@@ -167,3 +167,49 @@ export function generateByRetrieval(a: Analysis, db: ExampleMeasure[], o: Retrie
   map.notes = sortNotes(map.notes);
   return map;
 }
+
+/**
+ * Keep `base`'s rhythm (row times, chord sizes, long-note lengths) and take its column shapes from
+ * `example`: each base row uses the columns of the example row at the nearest beat position (within
+ * 1/8 beat), cut to or filled up to its size without new jacks; rows with no example row nearby keep
+ * their own columns where they are free. Columns held by a long note are not used.
+ */
+export function transferColumns(base: Beatmap, example: Beatmap, beatAt: (t: number) => number): Beatmap {
+  const K = getKeys(base);
+  const exRows = new Map<number, number[]>();
+  for (const n of example.notes) (exRows.get(n.time) ?? exRows.set(n.time, []).get(n.time)!).push(n.column);
+  const exTimes = [...exRows.keys()].sort((x, y) => x - y);
+  const rows = new Map<number, Note[]>();
+  for (const n of sortNotes([...base.notes])) (rows.get(n.time) ?? rows.set(n.time, []).get(n.time)!).push(n);
+  const lastHit = new Array<number>(K).fill(-Infinity), busyUntil = new Array<number>(K).fill(-Infinity);
+  const out: Note[] = [];
+  let k = 0;
+  for (const [t, ns] of [...rows].sort((x, y) => x[0] - y[0])) {
+    const beat = beatAt(t), tol = beat / 8 + 2;
+    while (k + 1 < exTimes.length && exTimes[k + 1] <= t) k++;
+    const cand = [exTimes[k], exTimes[k + 1]].filter((x) => x !== undefined && Math.abs(x - t) <= tol).sort((x, y) => Math.abs(x - t) - Math.abs(y - t))[0];
+    const free = (c: number) => busyUntil[c] < t - 1;
+    const jackFree = (c: number) => free(c) && t - lastHit[c] >= beat / 2 - 2;
+    const own = ns.map((n) => n.column);
+    let want = cand !== undefined ? [...new Set(exRows.get(cand)!)] : own;
+    // keep the shape where it can be played: no held column, and prefer no new jack
+    want = want.filter(free);
+    const pick: number[] = [];
+    for (const c of [...want.filter(jackFree), ...want.filter((c) => !jackFree(c))]) if (pick.length < ns.length && !pick.includes(c)) pick.push(c);
+    // fill up: own columns first, then the nearest jack-free ones
+    const rest = [...own, ...Array.from({ length: K }, (_, c) => c).sort((x, y) => Math.abs(x - (pick[0] ?? K / 2)) - Math.abs(y - (pick[0] ?? K / 2)))];
+    for (const c of rest.filter(jackFree)) if (pick.length < ns.length && !pick.includes(c)) pick.push(c);
+    for (const c of rest.filter(free)) if (pick.length < ns.length && !pick.includes(c)) pick.push(c);
+    pick.sort((x, y) => x - y);
+    // long notes keep their lengths, in column order
+    const lens = ns.map((n) => (isLN(n) ? n.endTime! - n.time : 0)).sort((x, y) => y - x);
+    pick.forEach((c, i) => {
+      const n = makeNote(t, c, lens[i] > 0 ? t + lens[i] : undefined);
+      out.push(n);
+      lastHit[c] = t;
+      busyUntil[c] = n.endTime ?? t;
+    });
+  }
+  const m = { ...base, notes: sortNotes(out) } as Beatmap;
+  return m;
+}

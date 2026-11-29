@@ -29,7 +29,7 @@ import { redLines } from '../../src/core/timing';
 import { analyze } from '../../src/automap/analysis';
 import { generateForStars } from '../../src/automap/target';
 import { _setRepeatScale } from '../../src/automap/patternize';
-import { generateByRetrieval, type ExampleMeasure } from '../../src/automap/retrieval';
+import { generateByRetrieval, transferColumns, type ExampleMeasure } from '../../src/automap/retrieval';
 import { breakFastJacks, fixOverlaps } from '../../src/tools/transforms';
 import { fitDifficulty } from '../../src/tools/difficultyfit';
 import { loudnessForMap } from '../../src/automap/generate';
@@ -170,11 +170,17 @@ for (const [setIdx, set] of sets.entries()) {
   const red = redLines(ref)[0];
   // --engine retrieval --db a.json[,b.json]: map by example (src/automap/retrieval.ts), then the
   // usual clean-up and star adjustment
-  if (opt('engine') === 'retrieval') {
+  // --engine hybrid: Quick rules decides when (its rhythm), the examples decide which columns
+  if (opt('engine') === 'retrieval' || opt('engine') === 'hybrid') {
     const t0r = performance.now();
     exampleDb ??= (opt('db') ?? '').split(',').filter(Boolean).flatMap((f) => JSON.parse(readFileSync(f, 'utf8')) as ExampleMeasure[]);
-    let m = generateByRetrieval(a, exampleDb, { keys: getKeys(ref), targetStars: target, bpm: 60000 / red.beatLength, offset: red.time,
+    const ex = generateByRetrieval(a, exampleDb, { keys: getKeys(ref), targetStars: target, bpm: 60000 / red.beatLength, offset: red.time,
       context: Number(opt('context') ?? 0), blend: Number(opt('blend') ?? 0), flowBonus: Number(opt('flow') ?? 0.15) });
+    let m = ex;
+    if (opt('engine') === 'hybrid') {
+      const qr = generateForStars(a, { keys: getKeys(ref), targetStars: target, seed: 7, bpm: 60000 / red.beatLength, offset: red.time, lnRatio: Number(opt('ln') ?? 0), style: 'auto' });
+      m = transferColumns(qr.map, ex, () => red.beatLength);
+    }
     m = breakFastJacks(fixOverlaps(m), { maxRowSize: 2 }).map;
     const f = fitDifficulty(m, target, { seed: 7, loudness: loudnessForMap(a, m) });
     m = f.map;

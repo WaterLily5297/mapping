@@ -31,7 +31,12 @@ describe('AI defaults per key count', () => {
     expect(modelStars(13, 5, false)).toBeCloseTo(5);
     expect(modelStars(13, 5, true)).toBeCloseTo(5 + MAPPER_DIFFICULTY_BOOST);
     for (const [k, d] of Object.entries(AI_DEFAULTS)) {
-      expect(modelStars(Number(k), 5, false)).toBeCloseTo(5 + (d.starBoost ?? 0));
+      expect(modelStars(Number(k), 5, false)).toBeCloseTo(5 + (d.starBoost ?? 0) + (d.starBoostAt?.(5) ?? 0));
     }
+  });
+  it('boosts 7K below 5.5 stars, where the model maps easier than asked, and not above', () => {
+    expect(modelStars(7, 3, false)).toBeCloseTo(3 + 0.85);
+    expect(modelStars(7, 4.75, false)).toBeCloseTo(4.75 + 0.425);
+    expect(modelStars(7, 7, false)).toBeCloseTo(7);
   });
 });

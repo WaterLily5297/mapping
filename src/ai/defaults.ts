@@ -14,6 +14,8 @@ export interface AiDefault {
   lora?: string;
   /** osu! stars added to the model's difficulty input (the model maps easier than asked) */
   starBoost?: number;
+  /** like starBoost, but depending on the target (osu! stars) */
+  starBoostAt?: (officialStars: number) => number;
   /** why: the evaluation behind this default */
   basis?: string;
 }
@@ -31,6 +33,10 @@ export const AI_DEFAULTS: Record<number, AiDefault> = {
   // No starBoost: the raw bias is -0.06 stars at 6-10 stars.
   7: {
     model: 'v32', mapper: 'none',
+    // below ~5.5 stars the model maps easier than asked: on 18 held-out sections at 2.3-4.3 stars
+    // (Rebirth) its raw charts were 0.84 stars under the target, so the star fit added 29% of the
+    // notes by rule. 6.9-10.3 stars: +0.07, no boost. Full boost up to 4 stars, none from 5.5.
+    starBoostAt: (s) => 0.85 * Math.max(0, Math.min(1, (5.5 - s) / 1.5)),
     basis: '7K, 6 held-out songs at 6.9-10.3 stars: without a reference mapper rhythm F1 0.83 -> 0.89, skill-mix distance 0.14 -> 0.08, fast jacks 30 -> 11',
   },
 };
@@ -50,5 +56,6 @@ export function defaultLora(keys: number, installed: string[]): string | undefin
  * aims lower, and some key counts need a measured calibration on top.
  */
 export function modelStars(keys: number, officialStars: number, withMapper: boolean): number {
-  return officialStars + (withMapper ? MAPPER_DIFFICULTY_BOOST : 0) + (aiDefaultsFor(keys).starBoost ?? 0);
+  const d = aiDefaultsFor(keys);
+  return officialStars + (withMapper ? MAPPER_DIFFICULTY_BOOST : 0) + (d.starBoost ?? 0) + (d.starBoostAt?.(officialStars) ?? 0);
 }
