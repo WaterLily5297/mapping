@@ -1,0 +1,143 @@
+/**
+ * Map by example: each measure of a song becomes a vector describing its sound on a 1/4-beat grid
+ * (onset strength and low / mid / high energy per step, loudness and brightness of the measure, all
+ * relative to the song). A database holds the same vectors for the measures of ranked maps, with
+ * their notes. A new chart takes, measure by measure, the notes of the nearest ranked measure (same
+ * key count, similar stars and tempo), preferring the measure that follows the previous pick in the
+ * same ranked map so patterns flow, and mirroring a measure when that avoids a jack at the seam.
+ */
+import { type Beatmap, type Note, createBeatmap, makeNote, getKeys, isLN, sortNotes } from '../core/beatmap';
+import { redLines } from '../core/timing';
+import type { Analysis } from './analysis';
+import { detectOnsets } from './analysis';
+
+export const STEPS = 16; // 1/4-beat steps in a 4-beat measure
+
+/** one ranked measure: its sound and its notes (beat position in the measure, column, LN length in beats) */
+export interface ExampleMeasure {
+  song: number;
+  index: number;
+  keys: number;
+  stars: number;
+  bpm: number;
+  v: number[];
+  notes: [number, number, number][];
+}
+
+const zscore = (xs: number[]) => {
+  const m = xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length);
+  const sd = Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / Math.max(1, xs.length)) || 1;
+  return (x: number) => (x - m) / sd;
+};
+
+/** sound vectors of the measures starting at `starts` (each `beatLen * 4` long) */
+export function measureVectors(a: Analysis, starts: number[], beatLens: number[]): number[][] {
+  const onsets = detectOnsets(a, 0.5);
+  const fr = (t: number) => Math.max(0, Math.min(a.rms.length - 1, Math.round(t / 1000 / a.frameDur)));
+  const maxIn = (arr: Float32Array, f0: number, f1: number) => { let m = 0; for (let f = Math.max(0, f0); f <= Math.min(arr.length - 1, f1); f++) if (arr[f] > m) m = arr[f]; return m; };
+  // song-level normalisers
+  const flat = (arr: Float32Array) => Array.from(arr.filter((_, i) => i % 4 === 0));
+  const zLow = zscore(flat(a.bands[0])), zMid = zscore(flat(a.bands[1])), zHigh = zscore(flat(a.bands[2]));
+  const zRms = zscore(flat(a.rms)), zCen = zscore(flat(a.centroid));
+  const strengths = onsets.map((o) => o.strength), zOn = zscore(strengths.length ? strengths : [0]);
+  let oi = 0;
+  return starts.map((t0, mi) => {
+    const step = beatLens[mi] / 4;
+    const v: number[] = [];
+    for (let s = 0; s < STEPS; s++) {
+      const t = t0 + s * step, f = fr(t), w = Math.max(1, Math.round(step / 2 / 1000 / a.frameDur));
+      while (oi > 0 && onsets[oi - 1].time > t - step / 2) oi--;
+      while (oi < onsets.length && onsets[oi].time < t - step / 2) oi++;
+      let on = 0;
+      for (let j = oi; j < onsets.length && onsets[j].time < t + step / 2; j++) on = Math.max(on, onsets[j].strength);
+      v.push(on > 0 ? zOn(on) + 1.5 : 0, zLow(maxIn(a.bands[0], f - w, f + w)) * 0.5, zMid(maxIn(a.bands[1], f - w, f + w)) * 0.5, zHigh(maxIn(a.bands[2], f - w, f + w)) * 0.5);
+    }
+    const f0 = fr(t0), f1 = fr(t0 + beatLens[mi] * 4);
+    let r = 0, c = 0;
+    for (let f = f0; f < f1; f++) { r += a.rms[f]; c += a.centroid[f]; }
+    const n = Math.max(1, f1 - f0);
+    v.push(zRms(r / n), zCen(c / n));
+    return v;
+  });
+}
+
+/** the measures of a ranked map (one red line) as examples */
+export function examplesOf(a: Analysis, map: Beatmap, song: number, stars: number): ExampleMeasure[] {
+  const red = redLines(map)[0];
+  if (!red || !map.notes.length) return [];
+  const beat = red.beatLength, len = beat * 4, keys = getKeys(map);
+  const last = Math.max(...map.notes.map((n) => n.time));
+  const first = Math.min(...map.notes.map((n) => n.time));
+  const m0 = Math.floor((first - red.time) / len);
+  const starts: number[] = [];
+  for (let m = m0; red.time + m * len <= last; m++) starts.push(red.time + m * len);
+  const vs = measureVectors(a, starts, starts.map(() => beat));
+  const notes = sortNotes([...map.notes]);
+  let k = 0;
+  return starts.map((t0, i) => {
+    while (k < notes.length && notes[k].time < t0 - beat / 48) k++;
+    const ns: [number, number, number][] = [];
+    for (let j = k; j < notes.length && notes[j].time < t0 + len - beat / 48; j++) {
+      const n = notes[j];
+      ns.push([+((n.time - t0) / beat).toFixed(4), n.column, isLN(n) ? +((n.endTime! - n.time) / beat).toFixed(3) : 0]);
+    }
+    return { song, index: i, keys, stars: +stars.toFixed(2), bpm: +(60000 / beat).toFixed(2), v: vs[i].map((x) => +x.toFixed(3)), notes: ns };
+  });
+}
+
+export interface RetrievalOptions {
+  keys: number;
+  targetStars: number;
+  bpm: number;
+  offset: number;
+  /** how far in stars an example may be (widened when too few match) */
+  starWindow?: number;
+  /** distance discount for the measure that follows the previous pick (pattern flow) */
+  flowBonus?: number;
+}
+
+export function generateByRetrieval(a: Analysis, db: ExampleMeasure[], o: RetrievalOptions): Beatmap {
+  const K = o.keys, beat = 60000 / o.bpm, len = beat * 4;
+  const durMs = a.rms.length * a.frameDur * 1000;
+  let off = o.offset % len; if (off < 0) off += len;
+  const starts: number[] = [];
+  for (let t = off; t < durMs - beat; t += len) starts.push(t);
+  const vs = measureVectors(a, starts, starts.map(() => beat));
+  // candidates: same keys, similar stars and tempo (widen the window until there are enough)
+  let pool: ExampleMeasure[] = [];
+  for (let w = o.starWindow ?? 0.75; w <= 4 && pool.length < 2000; w *= 1.6) {
+    pool = db.filter((e) => e.keys === K && Math.abs(e.stars - o.targetStars) <= w && Math.abs(Math.log2(e.bpm / o.bpm)) <= 0.35);
+  }
+  if (!pool.length) pool = db.filter((e) => e.keys === K);
+  const byKey = new Map(pool.map((e) => [`${e.song}:${e.index}`, e]));
+  const flow = o.flowBonus ?? 0.15;
+  const map = createBeatmap({ keys: K, bpm: o.bpm, offset: off });
+  const lastHit = new Array<number>(K).fill(-Infinity);
+  let prev: ExampleMeasure | null = null;
+  starts.forEach((t0, i) => {
+    const q = vs[i];
+    // quiet measure (no onsets): leave it empty
+    if (q.slice(0, STEPS * 4).every((x, j) => j % 4 !== 0 || x === 0)) { prev = null; return; }
+    let best: ExampleMeasure | null = null, bd = Infinity;
+    const next = prev ? byKey.get(`${prev.song}:${prev.index + 1}`) : undefined;
+    for (const e of pool) {
+      let d = 0;
+      for (let j = 0; j < q.length; j++) { const x = q[j] - e.v[j]; d += x * x; }
+      if (e === next) d *= 1 - flow;
+      if (d < bd) { bd = d; best = e; }
+    }
+    if (!best) return;
+    prev = best;
+    // identity or mirror, whichever makes fewer jacks with what came before
+    const jackCost = (mirror: boolean) => best!.notes.reduce((s, [b, c]) => { const col = mirror ? K - 1 - c : c; return s + (t0 + b * beat - lastHit[col] < beat / 2 ? 1 : 0); }, 0);
+    const mirror = jackCost(true) < jackCost(false);
+    for (const [b, c, l] of best.notes) {
+      const col = mirror ? K - 1 - c : c, t = Math.round(t0 + b * beat);
+      const n: Note = makeNote(t, col, l > 0 ? Math.round(t + l * beat) : undefined);
+      map.notes.push(n);
+      lastHit[col] = Math.max(lastHit[col], n.endTime ?? t);
+    }
+  });
+  map.notes = sortNotes(map.notes);
+  return map;
+}
