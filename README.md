@@ -41,6 +41,7 @@ Node.js 20 or newer is needed; Debian 13 ships it. `maniamap doctor` checks ever
 
 1. **Song.** Drop an `.mp3` / `.ogg` (or an `.osz`, which keeps its own timing). maniamap detects the tempo; use **×2 / ÷2** if it feels half or double.
 2. **Keys and stars.** Pick the key count and drag the star slider to the difficulty you want.
+   Optional: **Pattern mix** sets how much stream, jumptrill, anchor, chordjack and so on you want (it starts at what ranked charts of that key count use), and **Advanced → Key layout** offers the middle column's hand (5K/7K/9K), N+1 scratch (8K) and co-op (even key counts from 8K).
 3. **Generate.** The AI takes a few minutes per minute of song on a CPU (much less with an NVIDIA GPU); Quick rules takes a second. Press Space to preview.
 4. **Export.** *Download mapset* gives an `.osz`; drag it onto osu! to play. *Full spread* adds easier difficulties, *Variation* makes another version, and *Open in editor* lets you fix things by hand.
 
@@ -50,6 +51,7 @@ Please say that a map was AI-generated when you share it.
 
 ```bash
 maniamap automap song.mp3 --keys 7 --stars 8 -o song.7k.osz   # AI when set up, else Quick rules
+maniamap automap song.mp3 --keys 7 --stars 5 --engine rules -o out.osu --mix jumptrill=30,anchor=20,chordjack=20,stream=30
 maniamap adjust map.osu --stars 6                              # make a map easier or harder, cleanly
 maniamap convert map.osu --keys 7                              # clean key conversion
 maniamap sr map.osu                                            # star rating and difficulty graph
