@@ -154,7 +154,9 @@ function parseArgs(argv: string[]): Args {
     else if (s.startsWith('--')) {
       const k = s.slice(2);
       const nxt = argv[i + 1];
-      if (nxt === undefined || nxt.startsWith('--')) a[k] = true;
+      // a bare flag before -o (the only short option): '--energy-chords -o x' must not eat '-o'
+      // (values can start with '-' themselves: --offset -12)
+      if (nxt === undefined || nxt.startsWith('--') || nxt === '-o') a[k] = true;
       else { a[k] = nxt; i++; }
     } else a._.push(s);
   }

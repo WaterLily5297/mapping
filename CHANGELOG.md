@@ -9,6 +9,9 @@
 
 - **New option: Chords follow the song's energy** (Generate → Advanced; `automap --energy-chords`; Quick rules, auto style, 7K and 8K+). Ranked mappers keep calm parts sparse (mostly single notes, one hand) and open up at the climax; the generator sized chords by how strong each sound is across the whole song, which put big chords on the few rows of calm parts. With the option, chords are sized per energy group of the music from ranked 7K maps (298 training songs). On 40 held-out 7K songs at 5★+ the chart's character is the closest to ranked maps of everything tried (distance 0.087 → 0.073), and isolated rows drop from 3.7 to 2.5 notes; the timing matches ranked maps a little less (rhythm match 0.817 → 0.803 on 60 songs), which is why it is off by default.
 
+### Command line
+- A flag without a value written just before `-o` (`--energy-chords -o out.osu`, `--allow-jacks -o ...`) took `-o` as its value: the flag was ignored and the chart went to the default file name. It is now read as a flag.
+
 ### Research (benchmarks and notes only)
 - `docs/research.md`: emotion-driven chords (learned per energy group: closest to ranked character, but costs rhythm match, not shipped), column choice vs rhythm (the rhythm is too uniform; the audio features do not locate bursts), percussive separation (first signal on bursts), the 1K–18K census and osu! format notes.
 - New benchmarks: `character-bench`, `chord-gap-bench`, `recolumn-bench`, `rhythm-class-auc`, `percussive-auc`, `keycount-survey`, `chord-targets-energy`, `grid-targets`.
