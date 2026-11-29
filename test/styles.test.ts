@@ -184,3 +184,26 @@ describe('learned rhythm', () => {
     expect(m.notes.length).toBeGreaterThan(50);
   });
 });
+
+describe('low key counts', () => {
+  it('2K and 3K: chords never force a jack in fast rows', async () => {
+    const { _setFitChordsToKeys } = await import('../src/automap/generate');
+    const { generateForStars } = await import('../src/automap/target');
+    const quick = analyze(synth(190, 40), 22050);
+    // same column again within 120 ms
+    const fast = (keys: number) => {
+      const m = generateForStars(quick, { keys, targetStars: 4, style: 'auto', seed: 5, lnRatio: 0, bpm: 190, offset: 0 }).map;
+      const last = new Map<number, number>(); let n = 0;
+      for (const x of [...m.notes].sort((p, q) => p.time - q.time)) { const t = last.get(x.column); if (t !== undefined && x.time - t < 120) n++; last.set(x.column, x.time); }
+      return n;
+    };
+    for (const keys of [2, 3]) {
+      _setFitChordsToKeys(false);
+      const before = fast(keys);
+      _setFitChordsToKeys(true);
+      const after = fast(keys);
+      expect(after, `${keys}K`).toBeLessThanOrEqual(before);
+      expect(after, `${keys}K`).toBeLessThanOrEqual(1);
+    }
+  });
+});

@@ -15,7 +15,7 @@ import { songContext, measureFeatures, predictStyle } from './stylefeatures';
 import { STYLE_MODEL, styleModelFor } from './stylemodel';
 import { gridTicksFor, gridDivisors, rhythmContext, tickFeatures, rhythmScore } from './rhythm';
 import { RHYTHM_MODEL, RHYTHM_MODELS_BY_KEYS } from './rhythmmodel';
-import { chordTarget, chordSizeAt } from './chordtargets';
+import { chordTarget, chordTargetByEnergy, chordSizeAt } from './chordtargets';
 import { lnConvert } from '../tools/lnconvert';
 import { placeLongNotes } from './longnotes';
 import { energyCurve } from './energy';
@@ -232,7 +232,7 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   // maps: chord rows calm 0.51 -> peak 0.75 of rows; sized by strength alone it was 0.81 -> 0.59)
   const energyEnv = CHORD_ENERGY > 0 || LN_CALM > 0 ? energyEnvelope(a, map, onsets) : null;
   const energyAt = (t: number) => (energyEnv ? energyEnv[Math.max(0, Math.min(energyEnv.length - 1, Math.round(t / 1000 / a.frameDur)))] ?? 0 : 0);
-  const chordScore = (g: GridOnset) => g.strength * (0.6 + 0.4 * metricWeight(g)) * Math.max(0.2, 1 + CHORD_ENERGY * energyAt(g.snapped));
+  const chordScore = (g: GridOnset) => g.strength * (0.6 + 0.4 * metricWeight(g)) * Math.max(0.2, 1 + CHORD_ENERGY * (CHORD_CALM_ONLY ? Math.min(0, energyAt(g.snapped)) : energyAt(g.snapped)));
   const strengths = grid.map(chordScore).sort((x, y) => x - y);
   const pct = (v: number) => {
     let lo = 0, hi = strengths.length;
@@ -245,6 +245,34 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   // on held-out songs chord-size distance 0.244 -> 0.155 at 6+ stars (54 songs better, 6 worse),
   // with rhythm F1 and pattern mix a little better and less dirt; 4K and 6K were not better.
   const chordDist = auto && CHORD_TARGETS_ON && CHORD_TARGET_KEYS.includes(keys) ? chordTarget(keys, opts.targetStars ?? TIER_STARS[diff]) : null;
+  // ... and, with energy groups, through the distribution of the row's energy group (the song's
+  // measures in quartiles of the energy curve: calm, low, high, peak), ranking the row's strength
+  // only against rows of the same group: ranked mappers let calm parts breathe and open up at the climax
+  const energyDists = chordDist && CHORD_BY_ENERGY ? chordTargetByEnergy(keys, opts.targetStars ?? TIER_STARS[diff]) : null;
+  let groupAt: ((t: number) => number) | null = null;
+  let pctInGroup: ((grp: number, v: number) => number) | null = null;
+  if (energyDists && grid.length) {
+    const bar = beatLen * 4;
+    const first = offset + Math.floor((grid[0].snapped - offset) / bar) * bar;
+    const { energy } = energyCurve(a, onsets, bar, offset, first, grid[grid.length - 1].snapped);
+    if (energy.length >= 8) {
+      const sorted = [...energy].sort((x, y) => x - y), q = (f: number) => sorted[Math.floor(f * (sorted.length - 1))];
+      const q1 = q(0.25), q2 = q(0.5), q3 = q(0.75);
+      groupAt = (t: number) => { const e = energy[Math.max(0, Math.min(energy.length - 1, Math.floor((t - first) / bar)))]; return e <= q1 ? 0 : e <= q2 ? 1 : e <= q3 ? 2 : 3; };
+      const byGroup: number[][] = [[], [], [], []];
+      for (const g of grid) byGroup[groupAt(g.snapped)].push(chordScore(g));
+      byGroup.forEach((v) => v.sort((x, y) => x - y));
+      pctInGroup = (grp: number, v: number) => {
+        const arr = byGroup[grp];
+        let lo = 0, hi = arr.length;
+        while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] < v) lo = m + 1; else hi = m; }
+        return arr.length ? lo / arr.length : 0;
+      };
+    }
+  }
+  const jackLimit = opts.minJackGap ?? ((opts.speedBias ?? 0) > 0 && (opts.targetStars ?? 0) >= (keys <= 5 ? MINIJACK_STARS_LOW_KEYS : 7.5)
+    ? Math.max(beatLen / 4 - 3, 60)
+    : Math.max(beatLen * P.minJackGapBeats - 3, beatLen / 2 - 3, beatLen / 4 + 3, 91));
   const plan: PlannedRow[] = [];
   let prevTime = -Infinity;
   for (const g of grid) {
@@ -259,7 +287,8 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
     const p = pct(chordScore(g));
     let chordSize = 1;
     if (maxChord > 1 && chordDist) {
-      chordSize = chordSizeAt(chordDist, p);
+      if (groupAt && pctInGroup && energyDists) { const grp = groupAt(t); chordSize = chordSizeAt(energyDists[grp], pctInGroup(grp, chordScore(g))); }
+      else chordSize = chordSizeAt(chordDist, p);
       if (style.chordScale > 1 && chordSize > 1 && rand() < style.chordScale - 1) chordSize++;
       chordSize = Math.min(maxChord, chordSize);
     } else if (maxChord > 1) {
@@ -284,6 +313,23 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
     prevTime = t;
   }
 
+  // rows closer together than the jack limit cannot use more notes than there are columns, or a
+  // fast jack is forced (2K at 4 stars: 37 jacks under 120 ms, all next to a chord): shrink the
+  // biggest chord in the window until it fits
+  if (FIT_CHORDS_TO_KEYS) for (let i = 1; i < plan.length; i++) {
+    let first = i;
+    while (first > 0 && plan[i].t - plan[first - 1].t < jackLimit) first--;
+    if (first === i) continue;
+    let used = 0;
+    for (let j = first; j <= i; j++) used += plan[j].size;
+    while (used > keys) {
+      let big = i;
+      for (let j = first; j <= i; j++) if (plan[j].size > plan[big].size) big = j;
+      if (plan[big].size <= 1) break;
+      plan[big].size--; used--;
+    }
+  }
+
   // ---- sound direction: the lane target of each row
   const dir = resolveDirection(a, opts.direction);
   if (dir === 'stereo') {
@@ -292,9 +338,6 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   }
 
   // ---- column assignment: the pattern engine
-  const jackLimit = opts.minJackGap ?? ((opts.speedBias ?? 0) > 0 && (opts.targetStars ?? 0) >= (keys <= 5 ? MINIJACK_STARS_LOW_KEYS : 7.5)
-    ? Math.max(beatLen / 4 - 3, 60)
-    : Math.max(beatLen * P.minJackGapBeats - 3, beatLen / 2 - 3, beatLen / 4 + 3, 91));
   const placed = placeColumns(plan, {
     keys, beatLen, style, rand, pitchFollow: opts.pitchFollow ?? (dir === 'stereo' ? 0.8 : 0.5), beatAt,
     // top-end speed (7.5+ stars): 1/4-beat minijacks, as in the hardest ranked streams; without them
@@ -530,9 +573,12 @@ export function songStyleProbs(a: Analysis, keys: number, stars: number, bpm?: n
 
 /** Learned style per measure (4 beats), smoothed over neighbours so sections stay coherent. */
 /** how much the music's energy (z) scales a row's chord score; and how much calm favours long notes */
-let CHORD_ENERGY = 0, LN_CALM = 0;
+let CHORD_ENERGY = 0, LN_CALM = 0, CHORD_CALM_ONLY = false;
+let FIT_CHORDS_TO_KEYS = true, CHORD_BY_ENERGY = false;
+export function _setChordByEnergy(on: boolean) { CHORD_BY_ENERGY = on; }
+export function _setFitChordsToKeys(on: boolean) { FIT_CHORDS_TO_KEYS = on; }
 /** benchmarks only */
-export function _setExpression(chordEnergy: number, lnCalm: number) { CHORD_ENERGY = chordEnergy; LN_CALM = lnCalm; }
+export function _setExpression(chordEnergy: number, lnCalm: number, calmOnly = false) { CHORD_ENERGY = chordEnergy; LN_CALM = lnCalm; CHORD_CALM_ONLY = calmOnly; }
 
 /** auto style sizes chords through the ranked distribution (chordtargets.ts) */
 let CHORD_TARGETS_ON = true;

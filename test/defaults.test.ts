@@ -35,8 +35,8 @@ describe('AI defaults per key count', () => {
     }
   });
   it('boosts 7K below 5.5 stars, where the model maps easier than asked, and not above', () => {
-    expect(modelStars(7, 3, false)).toBeCloseTo(3 + 0.85);
-    expect(modelStars(7, 4.75, false)).toBeCloseTo(4.75 + 0.425);
+    expect(modelStars(7, 3, false)).toBeCloseTo(3 + 0.4);
+    expect(modelStars(7, 4.75, false)).toBeCloseTo(4.75 + 0.2);
     expect(modelStars(7, 7, false)).toBeCloseTo(7);
   });
 });

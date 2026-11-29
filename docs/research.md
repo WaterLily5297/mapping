@@ -32,7 +32,9 @@ Not covered yet: blind evaluation by players; long-term replay appeal; a combine
 ### 1. Audit of the AI path (2026-11-29)
 - The V32 mania weights are what the runs load: the 866 MB file was read during the benchmark runs; V32-mini was not used since it was tried on 11-23.
 - Star adjustment after the AI (`fitDifficulty`): at 6+ stars it removes 1–7% of the model's notes and adds up to 2%; the raw output is within ±0.16 stars of the target on average (4K +0.14, 6K −0.16, 7K +0.07).
-- **Mid 7K (2.3–4.3 stars): the raw AI output was 0.84 stars under the target on every section, and the adjustment added 29% of the notes by rule.** So almost a third of those charts was not the model's. Fix in progress: a 7K difficulty boost on the model input below 5.5 stars (`starBoostAt` in `src/ai/defaults.ts`), being checked with an AI run.
+- **Mid 7K (2.3–4.3 stars): the raw AI output was 0.84 stars under the target on every section, and the adjustment added 29% of the notes by rule.** So almost a third of those charts was not the model's. Fix: a 7K difficulty boost on the model input below 5.5 stars (`starBoostAt` in `src/ai/defaults.ts`).
+- First try, boost 0.85 (6 songs at 2.3–4.3 stars, the same sections): **it overshot**. Raw bias −0.81 → +0.73 stars (notes 318 → 476 per section); with the extra notes rhythm F1 0.924 → 0.890, skill-mix distance 0.309 → 0.444, dirt 20 → 50. Only one song (Lime – Pixel Planet) got better.
+- The response is about 1.8 stars per unit of boost, so it is now 0.4, which should leave no bias. Not verified yet: next AI run.
 
 ### 2. Sections from the audio
 `src/automap/sections.ts`: self-similarity of measure vectors, a checkerboard-kernel novelty curve, peaks as boundaries, repeat labels by section similarity. On 50 held-out songs:
@@ -64,7 +66,14 @@ So the missing liveliness is not in how much is played.
 | movement between rows | 0.28 → 0.25 | 0.24 → 0.35 |
 | symmetric chord shapes | 0.16 → 0.19 | 0.16 → 0.13 |
 
-Ranked mappers let calm parts breathe (single notes, holds, one hand) and open up at the climax (chords, both hands). The generator did the reverse: chord size came from each sound's strength across the whole song, so the few rows of a calm part, mostly on strong downbeats, became chords, while dense peaks were mostly single notes. Being tuned: chord score scaled by the music's energy (`CHORD_ENERGY`) and long-note heads favoured in calm (`LN_CALM`), in `generate.ts` / `longnotes.ts`.
+Ranked mappers let calm parts breathe (single notes, holds, one hand) and open up at the climax (chords, both hands). The generator did the reverse: chord size came from each sound's strength across the whole song, so the few rows of a calm part, mostly on strong downbeats, became chords, while dense peaks were mostly single notes.
+
+**Hand-set knobs (not shipped).** The chord score scaled by the music's energy (`CHORD_ENERGY`, `generate.ts`) and long-note heads favoured in calm (`LN_CALM`, `longnotes.ts`); both stay off by default (`_setExpression`).
+- Grid on 40 training songs (7K 5+ stars), profile gap (mean distance of the ten character features per energy group from the ranked maps): baseline 0.091, chord energy 0.3 **0.083**, 0.45 0.095; every long-note setting made it worse (0.3 + LN 0.4: 0.096, + LN 0.8: 0.101). Long notes in calm already overshoot (generated 0.23–0.38 of calm notes are holds, ranked 0.14), so favouring them there only widens the gap.
+- Held-out (40 songs), chord energy 0.3: the inversion is gone (chord rows calm → peak 0.44 → 0.68, ranked 0.51 → 0.75; rows with both hands 0.28 → 0.45, ranked 0.33 → 0.53), profile gap 0.087 → 0.080.
+- **But the main suite got worse** (60 held-out songs): rhythm F1 0.817 → 0.795 (40 songs lower, 19 higher), at 6+ stars 0.809 → 0.792 and pattern mix 0.253 → 0.286. Cause: bigger chords in dense parts raise the star rating, so the star search lowers density, and the rows it drops are rows the ranked maps play.
+- Calm-only variant (energy only shrinks chords in calm, never grows them in loud parts), 0.6: rhythm −0.006, pattern mix 0.276 → 0.265 overall but 0.253 → 0.269 at 6+ stars with more dirt; calm parts now have too few chords (0.36 vs 0.51).
+- Next: learn it instead of setting it: ranked chord-size distributions per star range **and energy group** (`scripts/bench/chord-targets-energy.ts`), each row ranked only against rows of its own group.
 
 ### 5. Map by example (vector search)
 `src/automap/retrieval.ts`: each measure as a 66-dimensional sound vector (onset strength and low/mid/high energy on a 1/4-beat grid, loudness, brightness, all relative to the song); 71,683 measures from 298 training songs (7K).
@@ -75,6 +84,31 @@ Ranked mappers let calm parts breathe (single notes, holds, one hand) and open u
 ### 6. Tempo
 - With the detected tempo instead of the ranked one, rhythm F1 drops by about 0.01; an octave error costs nothing, a 3:2 or wrong tempo costs a lot but is rare.
 - Picking the octave family first (shipped in 1.3.3): errors other than an octave 11 → 6 of 617 held-out songs.
+
+### 7. Key counts 1K–18K
+**File format and clients.** The key count is the `CircleSize` of the `[Difficulty]` section, the total number of columns (1–18). osu!lazer draws at most 10 columns per stage (`ManiaRuleset.MAX_STAGE_KEYS`) and splits a chart of more columns into two equal stages (`ManiaBeatmapConverter`: `TargetColumns /= 2`, `Dual`), so 12/14/16/18K are two 6/7/8/9-column stages, and an odd count above 10 cannot be shown as written. In osu!stable, Co-op doubles 5–9K into 10–18K; the Co-op mod is unranked. lazer's editor check refuses charts under 4K for ranking. `SpecialStyle: 1` is the N+1 layout (a scratch column on the left), not co-op.
+
+**What exists to learn from** (`scripts/bench/keycount-survey.ts`; ranked, approved and loved maps in project-riz/osu-beatmaps; 15 of 74 shards, 5,420 mania maps):
+
+| keys | maps | songs | mappers | median stars | 6+ stars |
+|---|---|---|---|---|---|
+| 1K | 3 | 2 | 2 | 3.85 | 0 |
+| 4K | 3,841 | 1,317 | 583 | 3.10 | 163 |
+| 5K | 144 | 43 | 36 | 2.83 | 2 |
+| 6K | 187 | 59 | 49 | 3.20 | 18 |
+| 7K | 1,009 | 339 | 191 | 3.57 | 202 |
+| 8K | 47 | 15 | 15 | 2.50 | 0 |
+| 9K | 50 | 13 | 12 | 2.17 | 1 |
+| 10K | 106 | 27 | 19 | 2.88 | 5 |
+| 12K | 14 | 4 | 4 | 1.85 | 0 |
+| 16K | 16 | 3 | 3 | 2.09 | 0 |
+| 18K | 3 | 1 | 1 | 1.57 | 0 |
+
+No 2K, 3K, 11K, 13K, 14K (one map in another shard), 15K or 17K. Scaled to the whole dataset: a few hundred 8–10K maps, under a hundred each for 12/16/18K, mostly below 3 stars. So 4K and 7K can be learned per key count, 5/6/8/9/10K only with transfer from neighbouring counts, and 1–3K and 11K+ not at all: anything claimed for them is a rule, not a learned result.
+
+**The generator on every count** (Quick rules, one song, 4 stars): every count from 1K to 18K gives a valid chart on target (3.96–4.03 stars) with no overlaps. Two findings:
+- 2K had 37 jacks under 120 ms, all next to a chord: in a 1/4 run two columns cannot hold a chord and its neighbour. Fix: rows closer than the jack limit may not use more notes together than there are columns; the biggest chord in the window shrinks (`FIT_CHORDS_TO_KEYS`, `generate.ts`). 2K: fast jacks 37 → 6 (the rest under long notes), rows 1,761 → 2,142 at the same stars; 3K–18K unchanged.
+- At equal stars the generator plays fewer rows the more keys there are (4K 1,709 rows, 7K 1,415, 10K 931, 18K 400): the star rating rises with chord size, and wide charts get big chords. Ranked maps at 3.5–4.5 stars play about the same number of rows per second at 4K, 6K and 7K (6.7 / 6.0 / 6.1) with 1.65–1.8 notes per row; the generator's 7K/4K row ratio (0.83) is near the ranked one (0.92). Whether ranked 10K+ charts really thin out as much is being measured (per-chart statistics over the whole dataset).
 
 ## Experiments that did not help (kept for the record)
 - Retraining small linear models (rhythm, style, energy, tempo) on 3× the data: ±0.003.
