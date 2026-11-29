@@ -124,10 +124,10 @@ let LN_LENGTH_BIAS = 0;
 /** benchmarks only */
 export function _setLnLengthBias(v: number) { LN_LENGTH_BIAS = v; }
 
-export function placeLongNotes(map: Beatmap, a: Analysis, share: number, model: LnModel | null = LN_MODEL, lengthBias = LN_LENGTH_BIAS): number {
+export function placeLongNotes(map: Beatmap, a: Analysis, share: number, model: LnModel | null = LN_MODEL, lengthBias = LN_LENGTH_BIAS, headBias?: (t: number) => number): number {
   if (!model || share <= 0 || !map.notes.length) return 0;
   const c = context(a), L = layout(map.notes);
-  const scored = map.notes.filter((n) => !isLN(n)).map((n) => ({ n, s: dot(model.head.w, model.head.mean, model.head.std, headFeatures(c, map, L, n)) }))
+  const scored = map.notes.filter((n) => !isLN(n)).map((n) => ({ n, s: dot(model.head.w, model.head.mean, model.head.std, headFeatures(c, map, L, n)) + (headBias?.(n.time) ?? 0) }))
     .sort((x, y) => y.s - x.s);
   const want = Math.round(share * map.notes.length);
   let made = 0;

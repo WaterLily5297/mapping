@@ -35,7 +35,7 @@ import { fitDifficulty } from '../../src/tools/difficultyfit';
 import { loudnessForMap } from '../../src/automap/generate';
 let exampleDb: ExampleMeasure[] | undefined;
 import { _setLnLengthBias } from '../../src/automap/longnotes';
-import { _setContrastSource, _setMinijackStarsLowKeys, _setChordTargets } from '../../src/automap/generate';
+import { _setContrastSource, _setMinijackStarsLowKeys, _setChordTargets, _setExpression } from '../../src/automap/generate';
 import { starRating } from '../../src/analysis/difficulty';
 import { classifyPatterns } from '../../src/analysis/patterns';
 import { dirt } from '../../src/tools/cleanliness';
@@ -47,6 +47,7 @@ const opt = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? a
 if (opt('contrast-source')) _setContrastSource(opt('contrast-source') as 'auto' | 'energy' | 'loudness');
 if (opt('minijack-stars')) _setMinijackStarsLowKeys(Number(opt('minijack-stars')));
 if (argv.includes('--no-chord-targets')) _setChordTargets(false);
+_setExpression(Number(opt('chord-energy') ?? 0), Number(opt('ln-calm') ?? 0));
 if (opt('repeat-scale')) _setRepeatScale(Number(opt('repeat-scale')));
 if (opt('ln-length-bias')) _setLnLengthBias(Number(opt('ln-length-bias')));
 const max = Number(opt('max') ?? 40);

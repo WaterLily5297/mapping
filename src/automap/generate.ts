@@ -228,7 +228,12 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
 
   // ---- chord sizes
   const maxChordFor = (st: StyleDef) => Math.max(1, Math.min(keys, opts.maxChord ?? Math.max(1, Math.round(keys * Math.min(0.85, (P.chordFrac + 0.25 * extra) * Math.max(1, st.chordScale))))));
-  const strengths = grid.map((g) => g.strength * (0.6 + 0.4 * metricWeight(g))).sort((x, y) => x - y);
+  // the music's energy where the row is: intense parts get the chords, calm parts single notes (ranked
+  // maps: chord rows calm 0.51 -> peak 0.75 of rows; sized by strength alone it was 0.81 -> 0.59)
+  const energyEnv = CHORD_ENERGY > 0 || LN_CALM > 0 ? energyEnvelope(a, map, onsets) : null;
+  const energyAt = (t: number) => (energyEnv ? energyEnv[Math.max(0, Math.min(energyEnv.length - 1, Math.round(t / 1000 / a.frameDur)))] ?? 0 : 0);
+  const chordScore = (g: GridOnset) => g.strength * (0.6 + 0.4 * metricWeight(g)) * Math.max(0.2, 1 + CHORD_ENERGY * energyAt(g.snapped));
+  const strengths = grid.map(chordScore).sort((x, y) => x - y);
   const pct = (v: number) => {
     let lo = 0, hi = strengths.length;
     while (lo < hi) { const m = (lo + hi) >> 1; if (strengths[m] < v) lo = m + 1; else hi = m; }
@@ -251,7 +256,7 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
     // in speed mode intensity buys rows, not chords: the hardest ranked streams are ~80% single notes
     const cx = speed > 0 ? extra * 0.25 : extra;
     const jumpChance = Math.max(style.fastChords, cx);
-    const p = pct(g.strength * (0.6 + 0.4 * metricWeight(g)));
+    const p = pct(chordScore(g));
     let chordSize = 1;
     if (maxChord > 1 && chordDist) {
       chordSize = chordSizeAt(chordDist, p);
@@ -310,7 +315,7 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
     // 6K: fewer but longer holds at the same setting (ranked 6K rice maps hold few notes, for longer).
     // Held-out 6K: rhythm F1 0.765 -> 0.779 (20 songs better, 6 worse) at the same pattern mix
     // (14 better, 11 worse); in 4K and 7K the learned placement as it is matched the ranked maps best.
-    if (LN_MODEL) { map.notes = sortNotes(notes); if (keys === 6) placeLongNotes(map, a, lnRatio * 0.4, undefined, 1); else placeLongNotes(map, a, lnRatio); }
+    if (LN_MODEL) { map.notes = sortNotes(notes); const calm = LN_CALM > 0 ? (t: number) => -LN_CALM * energyAt(t) : undefined; if (keys === 6) placeLongNotes(map, a, lnRatio * 0.4, undefined, 1, calm); else placeLongNotes(map, a, lnRatio, undefined, undefined, calm); }
     else addLongNotes(map, notes, a, beatLen, divisor, lnRatio, rand);
   }
 
@@ -524,6 +529,11 @@ export function songStyleProbs(a: Analysis, keys: number, stars: number, bpm?: n
 }
 
 /** Learned style per measure (4 beats), smoothed over neighbours so sections stay coherent. */
+/** how much the music's energy (z) scales a row's chord score; and how much calm favours long notes */
+let CHORD_ENERGY = 0, LN_CALM = 0;
+/** benchmarks only */
+export function _setExpression(chordEnergy: number, lnCalm: number) { CHORD_ENERGY = chordEnergy; LN_CALM = lnCalm; }
+
 /** auto style sizes chords through the ranked distribution (chordtargets.ts) */
 let CHORD_TARGETS_ON = true;
 const CHORD_TARGET_KEYS = [7];
