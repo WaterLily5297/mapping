@@ -22,6 +22,7 @@ import { spawnSync } from 'node:child_process';
 import { parseOsu, getKeys, isLN, type Beatmap } from '../../src/core/beatmap';
 import { redLines } from '../../src/core/timing';
 import { analyze, detectOnsets } from '../../src/automap/analysis';
+import { percussiveOnsets } from '../../src/automap/percussive';
 import { starRating } from '../../src/analysis/difficulty';
 import { RHYTHM_FEATURES, gridTicksFor, gridDivisors, rhythmContext, tickFeatures, rhythmScore, type RhythmModel } from '../../src/automap/rhythm';
 import { RHYTHM_MODEL } from '../../src/automap/rhythmmodel';
@@ -37,6 +38,8 @@ const F = RHYTHM_FEATURES.length;
 const PER_KEY = [4, 6, 7];
 const H = Number(opt('mlp') ?? 0);
 const EPOCHS = Number(opt('epochs') ?? 4);
+/** --percussive: compute percussive onsets (HPSS) for the percAlign / percTight features */
+const PERCUSSIVE = argv.includes('--percussive');
 // --drop name,name: those features are set to 0 everywhere (ablation on the same ticks)
 const DROP = (opt('drop') ?? '').split(',').filter(Boolean).map((n) => { const i = (RHYTHM_FEATURES as readonly string[]).indexOf(n); if (i < 0) throw new Error(`no feature ${n}`); return i; });
 
@@ -97,7 +100,7 @@ for (const dir of dirs) for (const set of readdirSync(dir).sort()) {
   const lines: string[] = [];
   if (maps.length) {
     let a;
-    try { a = analyze(decode(join(p, audio)), 22050); } catch { continue; }
+    try { const pcm = decode(join(p, audio)); a = analyze(pcm, 22050); if (PERCUSSIVE) a.perc = percussiveOnsets(pcm, 22050); } catch { continue; }
     const ctx = rhythmContext(a, detectOnsets(a, 0.5));
     for (const { m, s: stars } of maps) {
       const beat = redLines(m)[0].beatLength;

@@ -20,6 +20,8 @@ export const RHYTHM_FEATURES = [
   // alignment on the finest grid: 1/6 and 1/8 ticks are 7-20 ms apart, so "an onset within 35 ms"
   // lights up both neighbours of a burst note (held-out AUC on finer ticks 0.51, chance)
   'onsetAlign', 'osTight',
+  // percussive onsets (HPSS, percussive.ts; 0 when not computed): AUC on fine ticks 0.61 vs 0.51
+  'percAlign', 'percTight',
 ] as const;
 
 /**
@@ -68,12 +70,12 @@ export function gridTicksFor(map: Beatmap, divisors: number | number[], from: nu
 
 const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
 
-export interface RhythmContext { a: Analysis; onsets: Onset[]; rmsMean: number; fluxMean: number }
+export interface RhythmContext { a: Analysis; onsets: Onset[]; rmsMean: number; fluxMean: number; perc: Onset[] }
 
 export function rhythmContext(a: Analysis, onsets: Onset[]): RhythmContext {
   let r = 0, f = 0;
   for (let i = 0; i < a.rms.length; i++) { r += a.rms[i]; f += a.flux[i]; }
-  return { a, onsets, rmsMean: r / Math.max(1, a.rms.length), fluxMean: f / Math.max(1, a.flux.length) };
+  return { a, onsets, rmsMean: r / Math.max(1, a.rms.length), fluxMean: f / Math.max(1, a.flux.length), perc: a.perc ?? [] };
 }
 
 /** position classes of a beat fraction */
@@ -121,7 +123,26 @@ export function tickFeatures(ctx: RhythmContext, map: Beatmap, tk: Tick, stars: 
     // how close the nearest onset is, in half fine-grid steps (1 = on the tick, 0 = half a step away)
     nearestOnsetAlign(ctx, tk.t, step / 2),
     strongestOnset(ctx, tk.t - Math.min(35, step / 2), tk.t + Math.min(35, step / 2)),
+    nearestAlign(ctx.perc, tk.t, step / 2),
+    strongestIn(ctx.perc, tk.t - Math.min(35, step / 2), tk.t + Math.min(35, step / 2)),
   ];
+}
+
+function indexIn(list: Onset[], t: number): number {
+  let lo = 0, hi = list.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid].time < t) lo = mid + 1; else hi = mid; }
+  return lo;
+}
+function nearestAlign(list: Onset[], t: number, half: number): number {
+  if (!list.length) return 0;
+  const i = indexIn(list, t);
+  const d = Math.min(Math.abs((list[i]?.time ?? Infinity) - t), Math.abs((list[i - 1]?.time ?? -Infinity) - t));
+  return Math.max(0, 1 - d / Math.max(1, half));
+}
+function strongestIn(list: Onset[], t0: number, t1: number): number {
+  let m = 0;
+  for (let j = indexIn(list, t0); j < list.length && list[j].time <= t1; j++) m = Math.max(m, list[j].strength);
+  return m;
 }
 
 function nearestOnsetAlign(ctx: RhythmContext, t: number, half: number): number {

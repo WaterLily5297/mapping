@@ -27,6 +27,7 @@ import { spawnSync } from 'node:child_process';
 import { parseOsu, getKeys, isLN, type Beatmap } from '../../src/core/beatmap';
 import { redLines } from '../../src/core/timing';
 import { analyze } from '../../src/automap/analysis';
+import { percussiveOnsets } from '../../src/automap/percussive';
 import { generateForStars, _setEnergyChordsAfterSearch } from '../../src/automap/target';
 import { _setRepeatScale } from '../../src/automap/patternize';
 import { generateByRetrieval, transferColumns, type ExampleMeasure } from '../../src/automap/retrieval';
@@ -172,7 +173,9 @@ for (const [setIdx, set] of sets.entries()) {
   } else cands.sort((a, b) => Math.abs(a.s - 3.5) - Math.abs(b.s - 3.5));
   const { m: ref, s: target } = cands[0];
   const t0 = performance.now();
-  const a = analyze(decode(join(dir, audio), 22050), 22050);
+  const pcm = decode(join(dir, audio), 22050);
+  const a = analyze(pcm, 22050);
+  if (argv.includes('--percussive')) a.perc = percussiveOnsets(pcm, 22050);
   const red = redLines(ref)[0];
   // --engine retrieval --db a.json[,b.json]: map by example (src/automap/retrieval.ts), then the
   // usual clean-up and star adjustment

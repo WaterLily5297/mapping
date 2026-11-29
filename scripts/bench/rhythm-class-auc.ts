@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { parseOsu, getKeys, isLN, type Beatmap } from '../../src/core/beatmap';
 import { redLines } from '../../src/core/timing';
 import { analyze, detectOnsets } from '../../src/automap/analysis';
+import { percussiveOnsets } from '../../src/automap/percussive';
 import { gridTicksFor, gridDivisors, rhythmContext, tickFeatures, rhythmScore } from '../../src/automap/rhythm';
 import { RHYTHM_MODEL, RHYTHM_MODELS_BY_KEYS } from '../../src/automap/rhythmmodel';
 import { tickClass } from '../../src/automap/gridtargets';
@@ -35,7 +36,9 @@ for (const set of readdirSync(dir).sort()) {
     .map((m) => ({ m, s: starRating(m).stars })).filter((x) => x.s >= minStars).sort((a, b) => b.s - a.s)[0];
   if (!ref) continue;
   const red = redLines(ref.m)[0];
-  const a = analyze(decode(join(p, audio)), 22050);
+  const pcm = decode(join(p, audio));
+  const a = analyze(pcm, 22050);
+  if (argv.includes('--percussive')) a.perc = percussiveOnsets(pcm, 22050);
   const onsets = detectOnsets(a, 0.5);
   const ctx = rhythmContext(a, onsets);
   const divs = gridDivisors(red.beatLength, Math.max(ref.s, 5.5));

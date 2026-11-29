@@ -22,6 +22,8 @@ export interface Analysis {
   pan?: Float32Array;
   /** spectral flatness per frame, 0 (tonal: a voice, a synth, a chord) .. 1 (noise: hats, cymbals) */
   flatness?: Float32Array;
+  /** percussive onsets (percussive.ts), when computed: they place bursts better than the main detector */
+  perc?: Onset[];
 }
 
 /** FFT window size; 1024 @ 22.05 kHz = 46 ms (good time resolution for rhythm games). */
