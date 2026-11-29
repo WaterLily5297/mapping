@@ -21,6 +21,8 @@ export interface GenRequest {
   lnRatio?: number;
   seed: number;
   pitchFollow?: number;
+  /** chords follow the music's energy (AutoMapOptions.energyChords) */
+  energyChords?: boolean;
   /** sound direction: lanes follow the stereo position or the pitch (auto: stereo for panned mixes) */
   direction?: 'auto' | 'stereo' | 'pitch';
   /** red lines from a dropped .osz (songs with tempo changes) */
@@ -54,7 +56,7 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
       // best of several seeds by the quality score (cleaner, closer to the star target)
       const res = generateBestOf(analysis, {
         keys: r.keys, targetStars: r.stars, style: r.style, bpm: r.bpm, offset: r.offset, seed: r.seed,
-        lnRatio: r.lnRatio, pitchFollow: r.pitchFollow, direction: r.direction, metadata: r.metadata, timingPoints: r.timing,
+        lnRatio: r.lnRatio, pitchFollow: r.pitchFollow, energyChords: r.energyChords, direction: r.direction, metadata: r.metadata, timingPoints: r.timing,
       });
       if (r.metadata.version) res.map.metadata.set('Version', r.metadata.version);
       post({ id: m.id, ok: true, reached: res.reached, report: report(res.map) });

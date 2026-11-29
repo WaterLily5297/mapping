@@ -542,6 +542,7 @@ export function initStudio(deps: StudioDeps) {
     return {
       keys: state.keys, stars, style: state.style, bpm: state.tempo!.bpm, offset: state.tempo!.offset, seed, timing: state.timing ?? undefined,
       lnRatio: Number($<HTMLInputElement>('st-ln').value), pitchFollow: Number($<HTMLInputElement>('st-pitch').value),
+      energyChords: $<HTMLInputElement>('st-energy').checked,
       direction: $<HTMLSelectElement>('st-direction').value as GenRequest['direction'],
       metadata: { title, artist, creator: $<HTMLInputElement>('st-creator').value.trim() || 'maniamap', version: versionName(stars), audioFilename: state.songName },
     };

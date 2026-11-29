@@ -224,3 +224,15 @@ describe('wide key counts', () => {
     expect(after).toBeLessThan(2.4);
   });
 });
+
+describe('energy chords option', () => {
+  it('changes 7K chord sizes only when asked, and the chart stays valid', async () => {
+    const { generateForStars } = await import('../src/automap/target');
+    const gen = (energyChords?: boolean) => generateForStars(a, { keys: 7, targetStars: 4, style: 'auto', seed: 5, lnRatio: 0, bpm: 165, offset: 0, energyChords }).map;
+    const off = gen(), on = gen(true);
+    expect(validate(on).filter((i) => i.severity === 'error')).toEqual([]);
+    const sig = (m: ReturnType<typeof gen>) => m.notes.map((n) => `${n.time}:${n.column}`).join(',');
+    expect(sig(gen(false))).toBe(sig(off));
+    expect(sig(on)).not.toBe(sig(off));
+  });
+});

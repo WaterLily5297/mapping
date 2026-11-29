@@ -32,6 +32,11 @@ export { STYLES } from './patternize';
 
 export interface AutoMapOptions {
   keys: number;
+  /** chords follow the music's energy: calm parts mostly single notes, the climax the most chords, in
+   *  the ranked maps' proportions per energy group (auto style; 7K, and 8K+ through the 7K table).
+   *  Held-out 7K: character closer to ranked maps (profile gap 0.087 -> 0.073) but rhythm match
+   *  0.817 -> 0.803 (docs/research.md, finding 4). Off by default. */
+  energyChords?: boolean;
   difficulty?: Difficulty;
   /** pattern style: auto (default in the app), balanced, stream, jumpstream, chordjack, tech, ln */
   style?: StyleChoice;
@@ -255,7 +260,7 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   // ... and, with energy groups, through the distribution of the row's energy group (the song's
   // measures in quartiles of the energy curve: calm, low, high, peak), ranking the row's strength
   // only against rows of the same group: ranked mappers let calm parts breathe and open up at the climax
-  const energyDists = chordDist && CHORD_BY_ENERGY ? chordTargetByEnergy(keys, opts.targetStars ?? TIER_STARS[diff]) : null;
+  const energyDists = chordDist && (opts.energyChords ?? CHORD_BY_ENERGY) ? chordTargetByEnergy(chordKeys, opts.targetStars ?? TIER_STARS[diff]) : null;
   let groupAt: ((t: number) => number) | null = null;
   let pctInGroup: ((grp: number, v: number) => number) | null = null;
   if (energyDists && grid.length) {

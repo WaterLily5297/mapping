@@ -87,6 +87,8 @@ auto-mapper:
            chart has X stars (Star Rating Rebirth) [--tolerance 0.1]
            [--bpm 180 --offset 123] [--divisor 4] [--density 0..1] [--ln 0..1]
            [--max-chord N] [--pitch 0..1] [--seed S]
+           [--energy-chords]  chords follow the song's energy (calm: single notes, climax: chords, as
+                              ranked maps; 7K and 8K+, auto style; timing matches ranked maps a bit less)
            [--candidates 3]  quick rules: make N charts, keep the best by the quality score
            [--direction auto|stereo|pitch]  lanes follow the stereo position of the sound or its
                                     pitch (auto: stereo for clearly panned mixes); quick rules only
@@ -1083,7 +1085,7 @@ async function main() {
       const genOpts = {
         keys, difficulty: diff, style, timingPoints,
         bpm: num(a, 'bpm'), offset: num(a, 'offset'), divisor: num(a, 'divisor'),
-        density: num(a, 'density'), lnRatio: num(a, 'ln'), maxChord: num(a, 'max-chord'),
+        density: num(a, 'density'), lnRatio: num(a, 'ln'), maxChord: num(a, 'max-chord'), energyChords: a['energy-chords'] === true || a['energy-chords'] === 'true' ? true : undefined,
         pitchFollow: num(a, 'pitch'), direction, seed: num(a, 'seed'),
         metadata: {
           title: (a.title as string) ?? basename(input, extname(input)),
