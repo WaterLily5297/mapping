@@ -587,6 +587,27 @@ export function initStudio(deps: StudioDeps) {
     const total = mix.reduce((s, [, v]) => s + v, 0) || 1;
     $('r-mix').innerHTML = `<div class="mix-bar">${mix.map(([k, v]) => `<span style="flex:${v};background:${SKILL_COLORS[k] ?? '#888'}" title="${k} ${Math.round((v / total) * 100)}%"></span>`).join('')}</div>`
       + `<div class="mix-legend">${mix.map(([k, v]) => `<span><i style="background:${SKILL_COLORS[k] ?? '#888'}"></i>${k}<b>${Math.round((v / total) * 100)}%</b></span>`).join('')}</div>`;
+    // every pattern type, precisely named (the groups above are their sums)
+    const pats = $('r-patterns');
+    pats.replaceChildren(...rep.patterns.map((p) => {
+      const row = document.createElement('div');
+      row.className = 'pat-row';
+      row.title = p.description;
+      const name = document.createElement('span');
+      name.className = 'pat-name';
+      const sw = document.createElement('i');
+      sw.style.background = p.color;
+      name.append(sw, document.createTextNode(p.name));
+      const share = document.createElement('span');
+      share.className = 'pat-share';
+      share.textContent = `${Math.round(p.time * 100)}%`;
+      const meta = document.createElement('span');
+      meta.className = 'pat-meta';
+      const len = p.longestMs < 10000 ? `${(p.longestMs / 1000).toFixed(1)} s` : fmt(p.longestMs);
+      meta.textContent = [p.group !== p.name ? `${p.group} group` : '', p.speed, `${p.sections} ${p.sections === 1 ? 'section' : 'sections'}`, `longest ${len}`, `peak ${p.peakNps.toFixed(1)} nps`, `${Math.round(p.noteShare * 100)}% of notes`, ...p.details].filter(Boolean).join(' · ');
+      row.append(name, share, meta);
+      return row;
+    }));
     const d = rep.dirt;
     const check = (ok: boolean, label: string, value: string) => `<div class="check ${ok ? 'ok' : 'warn'}"><svg><use href="#i-${ok ? 'check' : 'alert'}"/></svg><span>${label}</span><b>${value}</b></div>`;
     $('r-clean').innerHTML = [
@@ -606,7 +627,7 @@ export function initStudio(deps: StudioDeps) {
       const seg = document.createElement('span');
       seg.style.left = `${((sec.start - t0) / (t1 - t0)) * 100}%`;
       seg.style.width = `${Math.max(0.3, ((sec.end - sec.start) / (t1 - t0)) * 100)}%`;
-      seg.style.background = SKILL_COLORS[sec.group] ?? '#888';
+      seg.style.background = sec.color ?? SKILL_COLORS[sec.group] ?? '#888';
       seg.title = `${sec.name} · ${fmt(sec.start)}–${fmt(sec.end)}`;
       tl.append(seg);
     }

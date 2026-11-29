@@ -1,7 +1,7 @@
 /** Chart report for the Generate screen (stars, difficulty curve, pattern mix, clean check). */
 import { writeOsu, type Beatmap, isLN } from '../core/beatmap';
 import { starRating } from '../analysis/difficulty';
-import { classifyPatterns, PATTERN_INFO } from '../analysis/patterns';
+import { classifyPatterns, PATTERN_INFO, type PatternType, type PatternResult } from '../analysis/patterns';
 import { dirt } from '../tools/cleanliness';
 import { stats } from '../tools/transforms';
 import { rebirthToOfficial } from '../tools/difficultyfit';
@@ -19,9 +19,62 @@ export interface Report {
   keys: number;
   mix: Record<string, number>;
   /** pattern sections over time: skill group per stretch of the chart */
-  timeline: { start: number; end: number; group: string; name: string }[];
+  timeline: { start: number; end: number; group: string; name: string; color: string }[];
+  /** every pattern type in the chart, most time first: the precise names behind the skill groups */
+  patterns: PatternRow[];
   category: string;
   dirt: { fastJacks: number; jacks: number; handImbalance: number; tightReleases: number; score: number };
+}
+
+export interface PatternRow {
+  type: PatternType;
+  name: string;
+  /** the skill group it counts toward in the pattern mix (Chordstream, Jumpstream, ...) */
+  group: string;
+  color: string;
+  description: string;
+  /** share of the chart's time and of its notes */
+  time: number;
+  noteShare: number;
+  sections: number;
+  /** longest single stretch, ms */
+  longestMs: number;
+  peakNps: number;
+  /** the most used snap, e.g. "1/4 @ 180" */
+  speed: string;
+  /** anchors, minijacks, longest jack, hands, complex snaps: what stands out, as short phrases */
+  details: string[];
+}
+
+/** per pattern type: how much of the chart it is and how it is played */
+export function patternRows(pr: PatternResult): PatternRow[] {
+  const by = new Map<PatternType, PatternResult['sections']>();
+  for (const sec of pr.sections) (by.get(sec.type) ?? by.set(sec.type, []).get(sec.type)!).push(sec);
+  const rows: PatternRow[] = [];
+  for (const [type, secs] of by) {
+    const info = PATTERN_INFO[type];
+    const dur = (x: (typeof secs)[number]) => Math.max(0, x.end - x.start);
+    const speedTime = new Map<string, number>();
+    for (const x of secs) speedTime.set(x.speed, (speedTime.get(x.speed) ?? 0) + dur(x));
+    const speed = [...speedTime.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
+    const anchored = secs.filter((x) => x.tags.anchors.length).length;
+    const minijacks = secs.reduce((n, x) => n + x.tags.minijacks, 0);
+    const longestJack = Math.max(0, ...secs.map((x) => x.tags.longestJack));
+    const hands = new Set(secs.map((x) => x.tags.hands).filter(Boolean));
+    const complex = secs.filter((x) => x.tags.complexSnap).length;
+    const details: string[] = [];
+    if (anchored) details.push(`anchored in ${anchored} of ${secs.length}`);
+    if (minijacks && !['jack', 'longjack', 'chordjack'].includes(type) && info.core !== 'LN') details.push(`${minijacks} ${minijacks === 1 ? 'minijack' : 'minijacks'}`);
+    if (['jack', 'longjack', 'chordjack'].includes(type) && longestJack >= 3) details.push(`jacks up to ${longestJack} in a row`);
+    if (hands.size) details.push([...hands].join(' / '));
+    if (complex) details.push(`${complex} with mixed snaps`);
+    rows.push({
+      type, name: info.name, group: info.group, color: info.color, description: info.description,
+      time: pr.byTime[type] ?? 0, noteShare: pr.byNotes[type] ?? 0, sections: secs.length,
+      longestMs: Math.max(...secs.map(dur)), peakNps: Math.max(...secs.map((x) => x.nps)), speed, details,
+    });
+  }
+  return rows.filter((r) => r.time >= 0.005).sort((a, b) => b.time - a.time);
 }
 
 export function report(map: Beatmap): Report {
@@ -34,7 +87,8 @@ export function report(map: Beatmap): Report {
     osu: writeOsu(map), stars: sr.stars, osuStars: rebirthToOfficial(sr.stars, ln), curve: [...sr.curve],
     notes: s.notes, lns: s.lns, nps: s.avgNps, peakNps: s.peakNps, lengthMs: s.lastTime, keys: s.keys,
     mix: pr.byGroup as Record<string, number>, category: pr.category,
-    timeline: pr.sections.map((sec) => ({ start: sec.start, end: sec.end, group: PATTERN_INFO[sec.type].group, name: PATTERN_INFO[sec.type].name })),
+    timeline: pr.sections.map((sec) => ({ start: sec.start, end: sec.end, group: PATTERN_INFO[sec.type].group, name: PATTERN_INFO[sec.type].name, color: PATTERN_INFO[sec.type].color })),
+    patterns: patternRows(pr),
     dirt: { fastJacks: d.fastJacks, jacks: d.jacks, handImbalance: d.handImbalance, tightReleases: d.tightReleases, score: d.score },
   };
 }

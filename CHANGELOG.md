@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.4 — 2026-11-29
+
+### Generate
+- **Precise pattern list** on the result screen: under the pattern-mix bar, every pattern type in the chart is listed by its precise name (light / dense chordstream, brackets, chord roll, double stream, jumptrill, split trill, minitrill, roll, chordjack, LN coordination, ...) with its share of time and notes, the skill group it counts toward, its most used snap ("1/2 @ 174"), number of sections, longest stretch, peak NPS, and what stands out (anchors, minijacks, jacks in a row, one- or two-handed trills, mixed snaps). Hover for what the pattern is. The timeline under the difficulty graph uses the same colours. Before, 7K charts showed little more than "Chordstream 80%".
+
 ## 1.3.3 — 2026-11-29
 
 ### Audio

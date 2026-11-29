@@ -183,3 +183,17 @@ describe('breaking fast jacks', () => {
     expect(breakFastJacks(m, { maxRowSize: 2 }).moved).toBe(0);
   });
 });
+
+import { patternRows } from '../src/ui/report';
+import { classifyPatterns } from '../src/analysis/patterns';
+describe('precise pattern list', () => {
+  it('lists each pattern type with its share, sections and snap, most time first', () => {
+    const a = analyze(synth(170, 40), 22050);
+    const g = generateForStars(a, { keys: 7, targetStars: 4, seed: 3, style: 'auto' });
+    const rows = patternRows(classifyPatterns(g.map));
+    expect(rows.length).toBeGreaterThan(0);
+    for (let i = 1; i < rows.length; i++) expect(rows[i - 1].time).toBeGreaterThanOrEqual(rows[i].time);
+    expect(rows.reduce((s, r) => s + r.time, 0)).toBeLessThanOrEqual(1.0001);
+    for (const r of rows) { expect(r.sections).toBeGreaterThan(0); expect(r.speed).toMatch(/1\/|@/); expect(r.name.length).toBeGreaterThan(0); }
+  });
+});
