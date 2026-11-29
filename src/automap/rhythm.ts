@@ -17,6 +17,9 @@ export const RHYTHM_FEATURES = [
   'stars', 'bpm', 'starsXhalf', 'starsXquarter', 'starsXeighth', 'starsXtriplet', 'stepMs', 'bias',
   // context: the sounds around the tick (after bias, so a model trained before them gives them no weight)
   'osPrev', 'osNext', 'osShareOfBeat', 'onsetsNearby', 'loudVsBeats',
+  // alignment on the finest grid: 1/6 and 1/8 ticks are 7-20 ms apart, so "an onset within 35 ms"
+  // lights up both neighbours of a burst note (held-out AUC on finer ticks 0.51, chance)
+  'onsetAlign', 'osTight',
 ] as const;
 
 /**
@@ -115,7 +118,16 @@ export function tickFeatures(ctx: RhythmContext, map: Beatmap, tk: Tick, stars: 
     os / Math.max(0.05, strongestOnset(ctx, tk.t - beat / 2, tk.t + beat / 2)),
     onsetCount(ctx, tk.t - beat, tk.t + beat) / 8,
     loudVs(a, f, Math.round(beat * 4 / 1000 / a.frameDur)),
+    // how close the nearest onset is, in half fine-grid steps (1 = on the tick, 0 = half a step away)
+    nearestOnsetAlign(ctx, tk.t, step / 2),
+    strongestOnset(ctx, tk.t - Math.min(35, step / 2), tk.t + Math.min(35, step / 2)),
   ];
+}
+
+function nearestOnsetAlign(ctx: RhythmContext, t: number, half: number): number {
+  const i = onsetIndex(ctx, t);
+  const d = Math.min(Math.abs((ctx.onsets[i]?.time ?? Infinity) - t), Math.abs((ctx.onsets[i - 1]?.time ?? -Infinity) - t));
+  return Math.max(0, 1 - d / Math.max(1, half));
 }
 
 /** first onset index at or after time t (onsets are in time order) */

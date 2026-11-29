@@ -23,13 +23,14 @@ import { redLines } from '../../src/core/timing';
 import { analyze, detectOnsets } from '../../src/automap/analysis';
 import { energyCurve } from '../../src/automap/energy';
 import { generateForStars, _setEnergyChordsAfterSearch } from '../../src/automap/target';
-import { _setExpression, _setChordByEnergy, _setFitChordsToKeys } from '../../src/automap/generate';
+import { _setExpression, _setChordByEnergy, _setFitChordsToKeys, _setGridTargets } from '../../src/automap/generate';
 import { starRating } from '../../src/analysis/difficulty';
 
 const argv = process.argv.slice(2);
 const opt = (k: string, d?: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
 const dataDir = argv[0], K = Number(opt('keys', '7')), max = Number(opt('max', '40')), minStars = Number(opt('min-stars', '0'));
 if (argv.includes('--chord-by-energy')) _setChordByEnergy(true);
+if (argv.includes('--grid-targets')) _setGridTargets(true);
 if (argv.includes('--energy-after')) _setEnergyChordsAfterSearch(true);
 if (argv.includes('--no-fit-chords')) _setFitChordsToKeys(false);
 _setExpression(Number(opt('chord-energy', '0')), Number(opt('ln-calm', '0')), process.argv.includes('--calm-only'));

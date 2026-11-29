@@ -16,6 +16,7 @@ import { STYLE_MODEL, styleModelFor } from './stylemodel';
 import { gridTicksFor, gridDivisors, rhythmContext, tickFeatures, rhythmScore } from './rhythm';
 import { RHYTHM_MODEL, RHYTHM_MODELS_BY_KEYS } from './rhythmmodel';
 import { chordTarget, chordTargetByEnergy, chordSizeAt } from './chordtargets';
+import { gridTarget, tickClass } from './gridtargets';
 import { lnConvert } from '../tools/lnconvert';
 import { placeLongNotes } from './longnotes';
 import { energyCurve } from './energy';
@@ -549,6 +550,28 @@ export function learnedRhythm(a: Analysis, map: Beatmap, divisors: number | numb
     return { g: { time: tk.t, frame: f, snapped: tk.t, beatIndex: tk.beatIndex, beatFrac: tk.beatFrac, strength, centroid: a.centroid[f] ?? 0.5 } as GridOnset, p };
   });
   const keep = Math.max(1, Math.min(scored.length, count));
+  // grid targets: keep the best ticks of each grid class (1/2, 1/4, finer) in the ranked maps'
+  // proportions at these stars, instead of the best N overall (which favours strong 1/4 onsets)
+  const shares = GRID_TARGETS_ON ? gridTarget(getKeys(map), stars) : null;
+  if (shares) {
+    const byClass: (typeof scored)[] = [[], [], []];
+    for (const x of scored) byClass[tickClass(x.g.beatFrac)].push(x);
+    const present = shares.map((v, c) => (byClass[c].length ? v : 0));
+    const tot = present.reduce((a, b) => a + b, 0);
+    if (tot > 0) {
+      const chosen = new Set<(typeof scored)[number]>();
+      let left = keep;
+      // classes in order of how much room they have; a class short of ticks passes its share on
+      const order = [0, 1, 2].filter((c) => present[c] > 0).sort((c1, c2) => byClass[c1].length / present[c1] - byClass[c2].length / present[c2]);
+      let shareLeft = tot;
+      for (const c of order) {
+        const want = Math.min(byClass[c].length, Math.round(left * present[c] / shareLeft));
+        for (const x of [...byClass[c]].sort((u, v) => v.p - u.p).slice(0, want)) chosen.add(x);
+        left -= want; shareLeft -= present[c];
+      }
+      return scored.filter((x) => chosen.has(x)).map((x) => x.g);
+    }
+  }
   const thr = [...scored].sort((x, y) => y.p - x.p)[keep - 1]?.p ?? 0;
   return scored.filter((x) => x.p >= thr).map((x) => x.g);
 }
@@ -574,7 +597,8 @@ export function songStyleProbs(a: Analysis, keys: number, stars: number, bpm?: n
 /** Learned style per measure (4 beats), smoothed over neighbours so sections stay coherent. */
 /** how much the music's energy (z) scales a row's chord score; and how much calm favours long notes */
 let CHORD_ENERGY = 0, LN_CALM = 0, CHORD_CALM_ONLY = false;
-let FIT_CHORDS_TO_KEYS = true, CHORD_BY_ENERGY = false;
+let FIT_CHORDS_TO_KEYS = true, CHORD_BY_ENERGY = false, GRID_TARGETS_ON = false;
+export function _setGridTargets(on: boolean) { GRID_TARGETS_ON = on; }
 export function _setChordByEnergy(on: boolean) { CHORD_BY_ENERGY = on; }
 export function _setFitChordsToKeys(on: boolean) { FIT_CHORDS_TO_KEYS = on; }
 /** benchmarks only */

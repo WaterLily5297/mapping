@@ -35,7 +35,7 @@ import { fitDifficulty } from '../../src/tools/difficultyfit';
 import { loudnessForMap } from '../../src/automap/generate';
 let exampleDb: ExampleMeasure[] | undefined;
 import { _setLnLengthBias } from '../../src/automap/longnotes';
-import { _setContrastSource, _setMinijackStarsLowKeys, _setChordTargets, _setExpression, _setFitChordsToKeys, _setChordByEnergy } from '../../src/automap/generate';
+import { _setContrastSource, _setMinijackStarsLowKeys, _setChordTargets, _setExpression, _setFitChordsToKeys, _setChordByEnergy, _setGridTargets } from '../../src/automap/generate';
 import { starRating } from '../../src/analysis/difficulty';
 import { classifyPatterns } from '../../src/analysis/patterns';
 import { dirt } from '../../src/tools/cleanliness';
@@ -49,6 +49,7 @@ if (opt('minijack-stars')) _setMinijackStarsLowKeys(Number(opt('minijack-stars')
 if (argv.includes('--no-chord-targets')) _setChordTargets(false);
 if (argv.includes('--no-fit-chords')) _setFitChordsToKeys(false);
 if (argv.includes('--chord-by-energy')) _setChordByEnergy(true);
+if (argv.includes('--grid-targets')) _setGridTargets(true);
 if (argv.includes('--energy-after')) _setEnergyChordsAfterSearch(true);
 _setExpression(Number(opt('chord-energy') ?? 0), Number(opt('ln-calm') ?? 0), process.argv.includes('--calm-only'));
 if (opt('repeat-scale')) _setRepeatScale(Number(opt('repeat-scale')));

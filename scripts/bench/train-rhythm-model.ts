@@ -14,6 +14,7 @@
  * count (pick as many ticks as the map has rows) per key count and star range, for the shipped
  * model, the new shared model and the per-key models. --write writes src/automap/rhythmmodel.ts.
  * --cache DIR keeps the extracted ticks (incremental: songs already there are not analysed again).
+ * --extract-only stops after extraction (for parallel extraction runs).
  */
 import { readdirSync, readFileSync, writeFileSync, existsSync, mkdirSync, statSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -126,6 +127,7 @@ for (const dir of dirs) for (const set of readdirSync(dir).sort()) {
   if ((done.size - before) % 25 === 0) console.log(`${done.size} songs, ${chunks.length} maps, ${offset} ticks`);
 }
 
+if (argv.includes('--extract-only')) { console.log(`extracted: ${done.size} songs, ${chunks.length} maps`); process.exit(0); }
 const isTest = (c: Chunk) => c.id % 3 === 0;
 const train = chunks.filter((c) => !isTest(c)), test = chunks.filter(isTest);
 const nOf = (cs: Chunk[]) => cs.reduce((s, c) => s + c.y.length, 0);

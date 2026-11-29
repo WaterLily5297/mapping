@@ -35,6 +35,7 @@ Not covered yet: blind evaluation by players; long-term replay appeal; a combine
 - **Mid 7K (2.3–4.3 stars): the raw AI output was 0.84 stars under the target on every section, and the adjustment added 29% of the notes by rule.** So almost a third of those charts was not the model's. Fix: a 7K difficulty boost on the model input below 5.5 stars (`starBoostAt` in `src/ai/defaults.ts`).
 - First try, boost 0.85 (6 songs at 2.3–4.3 stars, the same sections): **it overshot**. Raw bias −0.81 → +0.73 stars (notes 318 → 476 per section); with the extra notes rhythm F1 0.924 → 0.890, skill-mix distance 0.309 → 0.444, dirt 20 → 50. Only one song (Lime – Pixel Planet) got better.
 - The response is about 1.8 stars per unit of boost, so it is now 0.4, which should leave no bias. Not verified yet: next AI run.
+- A rerun meant for 0.4 reproduced the 0.85 run exactly (`compare-ai.ts` runs the built CLI, which had not been rebuilt). So the AI path is deterministic for a fixed seed; the 0.4 run is going again after a rebuild.
 
 ### 2. Sections from the audio
 `src/automap/sections.ts`: self-similarity of measure vectors, a checkerboard-kernel novelty curve, peaks as boundaries, repeat labels by section similarity. On 50 held-out songs:
@@ -79,7 +80,31 @@ Ranked mappers let calm parts breathe (single notes, holds, one hand) and open u
 - Main suite, 60 held-out songs, against the same code without it: rhythm F1 0.817 → 0.803 (39 songs worse, 17 better), 6+ stars 0.808 → 0.795; pattern mix 0.276 → 0.284 and 0.252 → 0.267; dirt lower (73 → 70).
 - Sizing chords by energy only after the star search, so the search keeps its density: worse again (rhythm F1 lower on 48 of 60 songs, star error 0.029 → 0.044) and the star fit flattens the chords (0.60 in every group).
 
-**What this says.** At the same star rating the generator cannot afford the ranked maps' chords where the music peaks without dropping rows. The character table points at why: in every energy group the generator moves across lanes more than ranked maps (0.33 vs 0.25 of the lane range between rows) and repeats a column far less (jacks 0.05–0.08 vs 0.13–0.20). Its patterns are likely harder per note, which spends the star budget. Next hypothesis: column placement (anchors, jacks, less lane travel at the climax) frees that budget; chord size is not the lever.
+**What this says.** At the same star rating the generator cannot afford the ranked maps' chords where the music peaks without dropping rows. The character table points at why: in every energy group the generator moves across lanes more than ranked maps (0.33 vs 0.25 of the lane range between rows) and repeats a column far less (jacks 0.05–0.08 vs 0.13–0.20). A first guess was that its patterns are harder per note.
+
+**Rejected: column choice is not harder per note.** `scripts/bench/recolumn-bench.ts` keeps a ranked chart's rows (times and chord sizes) and lets the pattern engine choose the columns again (59 held-out 7K charts, 5+ stars, stars 7.79): the engine's columns give 7.77 stars (−0.02), with more movement (0.30 vs 0.26) and fewer jacks (0.10 vs 0.14). Allowing 1/4-beat jacks gives +0.25, chordjack placement +1.22, random columns +1.07. The ranked maps' extra jacks do not make them cheaper either.
+
+**Found: the rhythm is too uniform.** `scripts/bench/chord-gap-bench.ts` (40 held-out 7K songs, 5+ stars), rows by the gap to their nearest row:
+
+| gap | ranked rows | generated rows | chord share ranked / generated |
+|---|---|---|---|
+| ≤ 1/6 beat (bursts) | 15.9% | 8.8% | 0.37 / 0.41 |
+| 1/4 | 63.9% | 78.5% | 0.69 / 0.59 |
+| 1/3 (triplets) | 1.4% | 0.0% | 0.66 / 0.40 |
+| 1/2 | 16.5% | 10.5% | 0.76 / 0.88 |
+| ≥ 1 | 2.3% | 2.1% | 0.63 / 0.98 (3.7 notes per row; energy groups: 0.74 / 2.5) |
+
+The rhythm model scores every tick alone and the generator keeps the best N, so strong 1/4 onsets win everywhere: fast bursts at half the ranked share, no triplets, too few 1/2 passages. With chords on top of a near-continuous 1/4 run, every chord lands in a dense passage, which is what the star rating weighs most. **Rejected: forcing the ranked rhythm mix.** `scripts/bench/grid-targets.ts` → `gridtargets.ts` measures the ranked share of rows on the 1/2 grid, the 1/4 grid only and finer grids per star range (7K 6+ stars: 61% / 31% / 9%); with `_setGridTargets(true)` the best-scoring ticks of each class are kept in those proportions. On held-out songs the mix then matches (rows on the 1/2 / 1/4 / finer grid 0.579 / 0.334 / 0.086, ranked 0.573 / 0.334 / 0.092; before 0.557 / 0.405 / 0.038; 1/2 passages 16.0% vs 16.5%) and dirt drops (73 → 63, 6+ stars 100 → 82), **but rhythm F1 falls 0.817 → 0.744 (51 of 60 songs worse; 6+ stars 0.808 → 0.707)**. The right amount of bursts in the wrong places: about 7% of rows moved from 1/4 to finer ticks and nearly all of them missed.
+
+**Why: the audio features do not see bursts.** `scripts/bench/rhythm-class-auc.ts` (30 held-out 7K songs, 5+ stars), AUC for "a ranked row is on this tick", within each grid class:
+
+| class | ticks with a ranked row | rhythm model | detected onset strength |
+|---|---|---|---|
+| 1/2 grid | 87.6% | 0.885 | 0.730 |
+| 1/4 grid only | 48.3% | 0.757 | 0.551 |
+| finer | 6.2% | 0.661 | **0.510** (chance) |
+
+The onset feature takes the strongest onset within ±35 ms of the tick, but 1/6 and 1/8 ticks are 7–20 ms apart, so one burst note lights up its neighbours too. (A first AUC run without averaged ranks for ties showed the onset feature inverted, 0.15; that was an artefact of the many ticks with no onset, a tied 0.) Being tested: two features on the finest grid's scale (nearest onset in half fine-grid steps, strongest onset within half a step; `onsetAlign`, `osTight` in `rhythm.ts`) and a retrained rhythm model. The shipped model ignores features it was not trained on.
 
 ### 5. Map by example (vector search)
 `src/automap/retrieval.ts`: each measure as a 66-dimensional sound vector (onset strength and low/mid/high energy on a 1/4-beat grid, loudness, brightness, all relative to the song); 71,683 measures from 298 training songs (7K).
@@ -125,7 +150,7 @@ No 2K, 3K, 11K, 13K, 14K (one map in another shard), 15K or 17K. Scaled to the w
 - Per-key style models for 6K/7K: no better than the shared one.
 
 ## Open problems
-- Jacks and movement: ranked 7K maps keep 13–20% jack rows at every energy level and move about 0.25 of the lane range between rows; the generator 5–8% and 0.33. Probably why its notes cost more stars (finding 4).
+- Jacks and movement: ranked 7K maps keep 13–20% jack rows at every energy level and move about 0.25 of the lane range between rows; the generator 5–8% and 0.33. Not what costs stars (finding 4), but still a difference in feel.
 - Expressing the arc through chords costs rhythm F1 as long as patterns stay this costly per note (finding 4).
 - Symmetry and the deliberate breaking of repetition are not modelled yet.
 - Emotion space beyond energy: valence (mode, harmony), tension (dissonance, rising density), complexity, surprise; needs chroma and harmonic features.
@@ -133,7 +158,7 @@ No 2K, 3K, 11K, 13K, 14K (one map in another shard), 15K or 17K. Scaled to the w
 - Architectures that need a GPU (hierarchical / key-conditioned Transformers, discrete diffusion, VQ-VAE): not trainable here.
 
 ## Next steps
-1. Column placement per musical state (anchors, jacks, less lane travel at the climax), measured by star cost per note, then retry the energy-group chords on top of it.
+1. Rhythm vocabulary (grid-class targets, then bursts and 1/2 passages where the music has them), then retry the energy-group chords on top of it.
 2. Verify the lowered 7K AI difficulty boost (0.4) with an AI run (running).
 3. Ship the hybrid engine (examples choose columns) if the full evaluation suite agrees.
 4. Jacks and movement per musical state; section repeat labels for consistent patterns in repeated sections.
