@@ -120,7 +120,10 @@ for (const [idx, set] of sets.entries()) {
       // without --mapper/--lora the CLI would apply its per-key defaults; a benchmark run states both
       '--mapper', useMapper ? String(pickMapper(dir, keysWanted, target)) : 'none',
       '--lora', lora || 'none',
-      '--model', model || 'v32', ...(lookback ? ['--lookback', lookback] : []), ...(lookahead ? ['--lookahead', lookahead] : []), '--ln', '0', '--seed', seed, '--device', 'cpu', '-o', aiOut], { encoding: 'utf8', maxBuffer: 1 << 28 });
+      '--model', model || 'v32', ...(lookback ? ['--lookback', lookback] : []), ...(lookahead ? ['--lookahead', lookahead] : []), '--ln', '0', '--seed', seed, '--device', 'cpu',
+      // --no-boost: the target as it is (no per-key difficulty boost), to measure what the boost does
+      ...(argv.includes('--no-boost') ? ['--model-stars', rebirthToOfficial(target, 0).toFixed(2)] : []),
+      '-o', aiOut], { encoding: 'utf8', maxBuffer: 1 << 28 });
     if (r.status !== 0) console.log(`AI failed on ${set}: ${(r.stderr || r.stdout).split('\n').slice(-4).join(' ')}`);
   }
   const aiSeconds = (Date.now() - t0) / 1000;
