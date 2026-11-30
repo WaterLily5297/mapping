@@ -181,7 +181,9 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
   const K = o.keys;
   // the middle column of an odd key count: shared (neither hand, the default) or one hand's
   const midCol = K % 2 === 1 ? (K - 1) / 2 : -1;
-  const streamPref = STREAM_OVERRIDE ?? STREAM_PREFERENCE[K] ?? { hand: 40, local: 0, run: 0 };
+  // stereo direction mode (o.lean) was built around the old rule: lanes follow the sound there, and
+  // locality or the one-hand limit would pull against it
+  const streamPref = STREAM_OVERRIDE ?? ((o.lean ?? 0) > 0 ? undefined : STREAM_PREFERENCE[K]) ?? { hand: 40, local: 0, run: 0 };
   const STREAM_HAND_MS = streamPref.hand, STREAM_LOCAL_MS = streamPref.local, STREAM_RUN = streamPref.run;
   const handOfK = (c: number): -1 | 0 | 1 => (c === midCol && o.middleHand !== undefined ? o.middleHand : handOf(c, K));
   const { beatLen, rand, style } = o;
@@ -352,9 +354,7 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
       case 'stream': case 'jumpstream': {
         // least recently used columns, other hand first
         const lastHand = prev.length ? handOfK(prev[0]) : -1;
-        // research knobs: the push to the other hand (ms of "recency" per same-hand column) and lane
-        // locality (ms per lane from the previous row's centre); ranked charts move less and switch
-        // hands less than generated ones (docs/research.md)
+        // pushed to the other hand and pulled towards the previous row's centre (STREAM_PREFERENCE)
         const pc = prev.length ? prev.reduce((x, y) => x + y, 0) / prev.length : (K - 1) / 2;
         // after STREAM_RUN rows on one hand, the next goes to the other hand (one-hand runs: ranked 43 per 1000 notes)
         const runOver = STREAM_RUN > 0 && handRun.n >= STREAM_RUN;
