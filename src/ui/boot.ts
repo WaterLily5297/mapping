@@ -1,3 +1,10 @@
+// bundled fonts (Latin glyphs; Japanese ornaments use the system's Japanese font): no network needed
+import '@fontsource/m-plus-rounded-1c/latin-500.css';
+import '@fontsource/m-plus-rounded-1c/latin-700.css';
+import '@fontsource/m-plus-rounded-1c/latin-800.css';
+import '@fontsource/ibm-plex-sans/latin-400.css';
+import '@fontsource/ibm-plex-sans/latin-500.css';
+import '@fontsource/ibm-plex-sans/latin-600.css';
 /** Entry of the browser app. */
 import { checkBrowserPlatform } from '../platform';
 

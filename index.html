@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>maniamap</title>
-  <meta name="theme-color" content="#0b0d12" />
+  <meta name="theme-color" content="#fffaf6" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff5fa8'/%3E%3Cstop offset='1' stop-color='%238a6cff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Crect x='6' y='8' width='5' height='3' rx='1.5' fill='white'/%3E%3Crect x='13.5' y='14' width='5' height='3' rx='1.5' fill='white'/%3E%3Crect x='21' y='10' width='5' height='3' rx='1.5' fill='white'/%3E%3Crect x='6' y='21' width='20' height='2' rx='1' fill='white' opacity='.8'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/src/ui/style.css" />
 </head>
@@ -22,6 +22,7 @@
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
     <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 4 3 9l9 5 9-5-9-5zM3 14l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5 10 17l9-10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-mark" viewBox="0 0 40 40"><rect width="40" height="40" rx="11" fill="currentColor"/><g fill="#fff"><rect x="7" y="9" width="8" height="4" rx="2"/><rect x="16" y="17" width="8" height="4" rx="2"/><rect x="25" y="11" width="8" height="4" rx="2"/><rect x="7" y="29" width="26" height="2.5" rx="1.2" opacity=".8"/></g></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 8v5m0 3.5v.01M10.3 4.2 2.8 17.5A2 2 0 0 0 4.5 20.5h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
   </svg>
 
@@ -39,12 +40,17 @@
   <div id="view-studio" class="view">
     <div class="studio">
       <div class="st-left">
-        <section class="card" id="st-song-card">
+        <div class="hero-title">
+          <span class="ja" lang="ja" aria-hidden="true">マニアマップ</span>
+          <h1 class="display">maniamap<svg class="sp" aria-hidden="true"><use href="#i-spark"/></svg></h1>
+          <p>Turn a song into an osu!mania chart from 1K to 18K, then finish it by hand in the editor.</p>
+        </div>
+        <section class="card panel" id="st-song-card" aria-labelledby="st-nametag">
+          <span class="nametag" id="st-nametag">New chart <span class="ja" lang="ja" aria-hidden="true">新しい譜面</span></span>
           <label class="drop" id="st-drop">
             <input id="st-file" type="file" accept="audio/*,.mp3,.ogg,.wav,.opus,.flac,.osz" hidden />
-            <span class="drop-icon"><svg><use href="#i-upload"/></svg></span>
-            <span class="drop-title">Drop a song</span>
-            <span class="drop-sub">MP3, OGG, WAV, or an .osz — or click to choose</span>
+            <span class="drop-title"><span class="drop-btn"><svg><use href="#i-upload"/></svg>Import song</span><span class="ja" lang="ja" aria-hidden="true">楽曲を読み込む</span></span>
+            <span class="drop-sub">or drop an MP3, OGG, WAV or .osz here</span>
           </label>
           <div class="song" id="st-song" hidden>
             <div class="song-head">
@@ -68,9 +74,10 @@
           </div>
         </section>
 
-        <section class="card settings">
+        <section class="card panel settings" aria-labelledby="st-settings-tag">
+          <span class="nametag alt" id="st-settings-tag">Chart settings <span class="ja" lang="ja" aria-hidden="true">譜面の設定</span></span>
           <div class="field">
-            <div class="field-head"><span>Engine</span><span class="hint" id="st-engine-state"></span></div>
+            <div class="field-head"><span>Engine <span class="ja" lang="ja" aria-hidden="true">エンジン</span></span><span class="hint" id="st-engine-state"></span></div>
             <div class="seg engine wide" id="st-engine">
               <button data-engine="ai">AI · Mapperatorinator V32</button>
               <button data-engine="mug" hidden title="MuG Diffusion: diffusion model for osu!mania 4K (non-commercial weights)">AI · MuG Diffusion (4K)</button>
@@ -108,17 +115,17 @@
             </details>
           </div>
           <div class="field">
-            <div class="field-head"><span>Keys</span><span class="hint" id="st-keys-hint">4K</span></div>
+            <div class="field-head"><span>Keys <span class="ja" lang="ja" aria-hidden="true">キー数</span></span><span class="hint" id="st-keys-hint">4K</span></div>
             <div class="keychips" id="st-keys"></div>
           </div>
           <div class="field">
-            <div class="field-head"><span>Difficulty</span><span class="star-badge big" id="st-star-badge">★ 3.50</span></div>
+            <div class="field-head"><span>Difficulty <span class="ja" lang="ja" aria-hidden="true">難易度</span></span><span class="star-badge big" id="st-star-badge">★ 3.50</span></div>
             <input id="st-stars" class="star-slider" type="range" min="0.5" max="12.5" step="0.05" value="3.5" />
             <div class="tiers" id="st-tiers"></div>
             <div class="hint" id="st-stars-hint">Star Rating Rebirth · ≈ 3.2★ in osu!</div>
           </div>
           <div class="field">
-            <div class="field-head"><span>Style</span></div>
+            <div class="field-head"><span>Style <span class="ja" lang="ja" aria-hidden="true">配置</span></span></div>
             <div class="styles" id="st-styles"></div>
           </div>
           <details class="mixpick" id="st-mix-wrap">
@@ -149,26 +156,40 @@
           </details>
         </section>
 
-        <button class="cta" id="st-generate" disabled><svg><use href="#i-spark"/></svg><span>Generate</span></button>
+        <button class="cta" id="st-generate" disabled><svg><use href="#i-spark"/></svg><span>Generate</span><span class="ja" lang="ja" aria-hidden="true">譜面を作る</span></button>
         <div class="cta-hint" id="st-cta-hint">Drop a song to start</div>
       </div>
 
       <div class="st-right">
-        <section class="empty" id="st-empty">
-          <canvas id="st-hero"></canvas>
-          <div class="empty-copy">
-            <h1>From song to chart in seconds</h1>
-            <p>Choose the keys, set the stars <em>before</em> generating, pick a style. maniamap detects the tempo, maps the rhythm in real patterns and hits your star target. Then fine-tune it in the editor.</p>
-            <ol class="steps">
-              <li><span>1</span>Drop a song</li>
-              <li><span>2</span>Keys · stars · style</li>
-              <li><span>3</span>Generate, preview, export</li>
-            </ol>
+        <section class="empty artslot" id="st-empty" aria-label="Your artwork (empty)">
+          <img class="art-img" id="art-img" alt="" hidden />
+          <i class="bracket tl" aria-hidden="true"></i><i class="bracket tr" aria-hidden="true"></i><i class="bracket bl" aria-hidden="true"></i><i class="bracket br" aria-hidden="true"></i>
+          <span class="ribbon pink art-tag">Your artwork <span class="ja" lang="ja" aria-hidden="true">イラスト</span></span>
+          <div class="art-empty" id="art-empty">
+            <svg class="sp" aria-hidden="true"><use href="#i-spark"/></svg>
+            <span class="big">Drop an illustration here</span>
+            <span class="ja" lang="ja" aria-hidden="true">イラストを置く</span>
+            <span class="hint">PNG, JPG or WebP. It stays in this browser on this computer: nothing is uploaded.</span>
+            <button class="secondary" id="art-choose" type="button">Choose artwork…</button>
+            <span class="hint warnish" id="art-hint" role="status"></span>
           </div>
+          <div class="art-bar" id="art-bar" hidden>
+            <div class="framing" role="radiogroup" aria-label="Framing">
+              <span>Framing</span>
+              <label class="chip-radio"><input type="radio" name="art-framing" value="left" /><span>Left</span></label>
+              <label class="chip-radio"><input type="radio" name="art-framing" value="center" /><span>Center</span></label>
+              <label class="chip-radio"><input type="radio" name="art-framing" value="right" /><span>Right</span></label>
+              <label class="chip-radio"><input type="radio" name="art-framing" value="face" /><span>Face top</span></label>
+            </div>
+            <button class="secondary small" id="art-replace" type="button">Choose artwork…</button>
+            <button class="secondary small" id="art-remove" type="button">Remove artwork</button>
+          </div>
+          <input id="art-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden />
         </section>
 
         <section class="result" id="st-result" hidden>
           <div class="result-head">
+            <div class="art-badge" data-art-badge aria-hidden="true"></div>
             <div class="star-badge huge" id="r-star">★ 0.00</div>
             <div class="result-title">
               <div class="r-version" id="r-version"></div>
@@ -194,7 +215,7 @@
             <div class="insights">
               <div class="stats-row" id="r-stats"></div>
               <div class="card">
-                <div class="card-title">Difficulty over time</div>
+                <div class="card-title">Difficulty over time <span class="ja" lang="ja" aria-hidden="true">難易度の推移</span></div>
                 <canvas id="r-graph" title="Click to seek"></canvas>
                 <div class="timeline" id="r-timeline" title="Patterns over time"></div>
               </div>
@@ -307,8 +328,12 @@
           <label>SV <input id="tp-sv" type="number" step="0.05" value="1" /></label>
           <button id="add-green">+ SV line at now</button>
         </div>
-        <div class="row">
-          <button id="tap">Tap (T)</button><span id="tap-out" class="muted">tap along to the beat</span>
+        <div class="tap-row">
+          <div class="art-badge small" data-art-badge aria-hidden="true"></div>
+          <div class="tap-copy">
+            <button id="tap">Tap (T)</button><span id="tap-out" class="muted">tap along to the beat</span>
+            <p class="muted small">Four taps give a BPM; a two-second pause starts over.</p>
+          </div>
         </div>
         <div class="row">
           <button id="detect-timing" title="Find the song's tempo and tempo changes. You review the result before anything changes.">Detect timing from audio…</button>

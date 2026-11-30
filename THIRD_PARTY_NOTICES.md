@@ -59,3 +59,9 @@ after reading, but do not copy code from:
 - krrcream-Toolkit (https://github.com/krrcream/krrcream-Toolkit): the idea of an "any keys"
   converter and an LN transformer with short/long ratio settings; maniamap's converters are
   a separate design (order-keeping mappings, dirt metrics)
+
+## Fonts: M PLUS Rounded 1c and IBM Plex Sans (SIL Open Font License 1.1)
+
+The app bundles the Latin subsets of **M PLUS Rounded 1c** (Copyright 2016 The M+ FONTS Project
+Authors) and **IBM Plex Sans** (Copyright © 2017 IBM Corp.), via the `@fontsource` packages.
+Both are licensed under the SIL Open Font License, Version 1.1 (https://openfontlicense.org).

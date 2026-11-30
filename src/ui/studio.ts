@@ -119,6 +119,7 @@ export function initStudio(deps: StudioDeps) {
   for (const [name, s] of [['Easy', 1.5], ['Normal', 2.3], ['Hard', 3.3], ['Insane', 4.6], ['Expert', 5.9], ['Expert+', 7.2]] as const) {
     const b = document.createElement('button');
     b.textContent = name;
+    b.dataset.s = s.toFixed(1);
     b.style.setProperty('--c', starColor(s));
     b.addEventListener('click', () => { slider.value = String(s); renderStars(); });
     tiers.append(b);
@@ -1001,22 +1002,6 @@ export function initStudio(deps: StudioDeps) {
   });
 
   // ------------------------------------------------------------ animation loop
-  const hero = $<HTMLCanvasElement>('st-hero');
-  const heroNotes = (() => {
-    const out: Note[] = [];
-    const r = rng(42);
-    const K = 7;
-    let t = 0;
-    let prev: number[] = [];
-    for (let i = 0; i < 400; i++) {
-      t += 150;
-      const size = i % 8 === 0 ? 3 : i % 2 === 0 ? 2 : 1;
-      const free = [...Array(K).keys()].filter((c) => !prev.includes(c)).sort(() => r() - 0.5).slice(0, size);
-      for (const c of free) out.push(makeNote(t, c, i % 16 === 4 && c === free[0] ? t + 600 : undefined));
-      prev = free;
-    }
-    return out;
-  })();
   const t0 = performance.now();
   // drawing costs CPU the AI needs (and laptop battery): nothing while a chart is generated,
   // decorative previews at 20 fps, the waveform and result preview only while playing or after a change
@@ -1034,7 +1019,6 @@ export function initStudio(deps: StudioDeps) {
     }
     if (tNow - lastDeco >= 50) {
       lastDeco = tNow;
-      if (!$('st-empty').hidden) drawPlayfield(hero, { notes: heroNotes, keys: 7, time: ((tNow - t0) * 0.8) % 58000 + 1500, speed: 0.55, laneWidth: 46, receptors: true });
       for (const [, v] of styleCanvases) {
         const span = 64 * 100;
         drawPlayfield(v.canvas, { notes: v.notes, keys: v.keys, time: 1000 + ((tNow - t0) * 0.5) % span, speed: 0.12, laneWidth: 11, receptors: false });
@@ -1067,17 +1051,20 @@ export function initStudio(deps: StudioDeps) {
     const bars = Math.floor(W / 3);
     const per = env.length / bars;
     const played = audio.now() / audio.durationMs;
-    const grad = ctx.createLinearGradient(0, 0, W, 0);
-    grad.addColorStop(0, '#ff5fa8');
-    grad.addColorStop(1, '#8a6cff');
+    // colours from the stylesheet, so the strip follows the theme
+    const css = getComputedStyle(wave);
+    const played_ = css.getPropertyValue('--wave-played').trim() || '#d33460';
+    const rest = css.getPropertyValue('--wave-rest').trim() || 'rgba(0,0,0,0.18)';
+    const head = css.getPropertyValue('--wave-head').trim() || '#3a2238';
+    const grad = played_;
     for (let i = 0; i < bars; i++) {
       let m = 0;
       for (let j = Math.floor(i * per); j < Math.floor((i + 1) * per); j++) m = Math.max(m, env[j] ?? 0);
       const h = Math.max(2, m * (H - 4));
-      ctx.fillStyle = i / bars <= played ? grad : 'rgba(255,255,255,0.18)';
+      ctx.fillStyle = i / bars <= played ? grad : rest;
       ctx.fillRect(i * 3, (H - h) / 2, 2, h);
     }
-    ctx.fillStyle = '#fff';
+    ctx.fillStyle = head;
     ctx.fillRect(Math.round(played * W), 0, 1.5, H);
   };
 

@@ -14,7 +14,7 @@ export interface PulseOption { factor: 0.5 | 1 | 2; bpm: number; /** score gap t
 export interface PulseReading { bpm: number; options: PulseOption[]; /** another reading is nearly as likely */ ambiguous: boolean }
 
 /** an octave alternative within this score gap is reported as ambiguous (tuned, pulse-bench.ts) */
-export let AMBIGUOUS_GAP = 1;
+export let AMBIGUOUS_GAP = 1.5;
 export function _setAmbiguousGap(g: number) { AMBIGUOUS_GAP = g; }
 
 /** the readings of a song's (or a section's) pulse; `bpm` defaults to the estimator's choice */

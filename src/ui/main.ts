@@ -17,6 +17,7 @@ import { starRating } from '../analysis/difficulty';
 import { fitDifficulty, rebirthToOfficial } from '../tools/difficultyfit';
 import { AudioPlayer } from './audio';
 import { initStudio } from './studio';
+import { initArtSlot } from './artslot';
 import { MANIA_DESCRIPTORS } from '../ai/descriptors';
 import { Editor, defaultLayout, fmtTime } from './editor';
 import { classifyPatterns, notesOfType, summarize, describeTags, PATTERN_INFO, type PatternType } from '../analysis/patterns';
@@ -1071,6 +1072,7 @@ initStudio({
     status(`Opened the generated ${getKeys(map)}K chart (${map.notes.length} notes). Edit it by hand, then Export .osz.`);
   },
 });
+initArtSlot();
 
 let startView: View = 'studio';
 try { if (localStorage.getItem(VIEW_KEY) === 'editor' && restored) startView = 'editor'; } catch { /* storage unavailable */ }
