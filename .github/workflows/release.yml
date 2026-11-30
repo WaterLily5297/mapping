@@ -55,4 +55,5 @@ jobs:
         run: |
           notes="$(awk '/^## /{n++} n==1' CHANGELOG.md | tail -n +2)"
           gh release create "$TAG" release/maniamap-*-linux.tar.gz release/maniamap-*-linux.tar.gz.sha256 \
+            release/maniamap-*-windows.zip release/maniamap-*-windows.zip.sha256 \
             --target "$GITHUB_SHA" --title "maniamap ${TAG#v}" --notes "$notes"

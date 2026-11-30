@@ -12,15 +12,16 @@ import { homedir, tmpdir, cpus } from 'node:os';
 import { extname, join } from 'node:path';
 import { toModelDescriptors } from './descriptors';
 import { pickDir, readConfig } from '../config';
+import { dataHome, venvPython, killTree } from '../paths';
 
 export interface AiInstall { dir: string; python: string; available: boolean; problem?: string }
 
 export function defaultAiDir(): string {
-  return pickDir(process.env.MAPPERATORINATOR_DIR, readConfig().aiDir, join(homedir(), '.local', 'share', 'maniamap', 'Mapperatorinator'));
+  return pickDir(process.env.MAPPERATORINATOR_DIR, readConfig().aiDir, join(dataHome(), 'Mapperatorinator'));
 }
 
 export function findAiInstall(dir = defaultAiDir(), python?: string): AiInstall {
-  const py = python || process.env.MAPPERATORINATOR_PYTHON || join(dir, '.venv', 'bin', 'python');
+  const py = python || process.env.MAPPERATORINATOR_PYTHON || venvPython(dir);
   if (!existsSync(join(dir, 'inference.py'))) {
     return { dir, python: py, available: false, problem: `Mapperatorinator not found in ${dir}. Run: maniamap setup ai   (or set MAPPERATORINATOR_DIR)` };
   }
@@ -158,7 +159,7 @@ export function buildArgs(o: AiOptions, outDir: string, refPath?: string): strin
 // ---------------------------------------------------------------- LoRA store
 
 export function loraStoreDir(): string {
-  return pickDir(process.env.MANIAMAP_LORA_DIR, readConfig().loraDir, join(homedir(), '.local', 'share', 'maniamap', 'loras'));
+  return pickDir(process.env.MANIAMAP_LORA_DIR, readConfig().loraDir, join(dataHome(), 'loras'));
 }
 
 export interface LoraInfo { name: string; path: string; info: Record<string, unknown> }
@@ -265,5 +266,5 @@ export function runMapperatorinator(o: AiOptions, onLog: (line: string) => void 
       }
     });
   });
-  return { child, done, cancel: () => { cancelled = true; child.kill('SIGTERM'); } };
+  return { child, done, cancel: () => { cancelled = true; killTree(child); } };
 }

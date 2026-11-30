@@ -1,0 +1,7 @@
+# keep text files byte-identical on every system (tests read fixtures; Windows git would add CR)
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.ico binary
+*.png binary
+*.osz binary

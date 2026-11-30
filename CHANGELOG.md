@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Windows
+- **maniamap runs on Windows 10 and 11.** Download `maniamap-<version>-windows.zip` from the releases, unzip it and double-click `install.cmd`: it installs for your user (no administrator rights), adds maniamap to the Start menu and the `maniamap` command to your PATH. The app, the editor, Quick rules, the command line, `maniamap update` and the AI engines' setup (PowerShell versions of the setup scripts, with CUDA PyTorch when there is an NVIDIA GPU) all work as on Linux. Data goes to `%LOCALAPPDATA%\maniamap`, settings to `%APPDATA%\maniamap`. Under WSL, use the Windows version.
+
 ### Editor
 - **Detected timing is a proposal you review.** *Timing → Detect timing from audio…* now finds tempo changes (it used one BPM) and lists the detected red lines against the chart's own as same / change / add / remove. Nothing changes until *Apply timing*, which is one undoable step that replaces the red lines only: notes and SV lines stay where they are, and the chart's meter, samples and kiai are kept unless you choose 4/4. *Cancel* leaves the chart as it was. A proposal for other audio, another chart or older red lines cannot be applied.
 - **Auto-map across tempo changes.** *Use the chart's timing* now passes every red line to Quick rules (it passed the first one only), for presets and target stars, so a range across a tempo change gets notes on each side's own grid. With the option off, a whole-song result's red lines replace the chart's but the SV lines stay (they were dropped).

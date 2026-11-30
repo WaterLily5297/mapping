@@ -1,6 +1,6 @@
 /**
  * maniamap CLI — batch tools + auto-mapper for osu!mania (1K..18K).
- * Audio decoding uses ffmpeg (Debian: `sudo apt install ffmpeg`).
+ * Audio decoding uses ffmpeg (Debian: `sudo apt install ffmpeg`; Windows: `winget install Gyan.FFmpeg`).
  */
 import { readFileSync, writeFileSync, existsSync, statSync, mkdtempSync, rmSync, mkdirSync, createWriteStream } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -36,6 +36,7 @@ import { MIX_SHAPES, SHAPE_INFO, analyzeShapes, shapeMixOf, type ShapeMix, type 
 import { rankedShapeDefault } from './ui/shapemix';
 import { layoutsFor, type KeyLayout } from './automap/generate';
 import { checkThisSystem } from './platform-node';
+import { IS_WINDOWS, scriptCommand, openUrl, killTree, installerCommand, RELEASE_ASSET, installHint } from './paths';
 import { runChecks, formatChecks } from './doctor';
 import { saveConfig } from './config';
 import { defaultAiDir } from './ai/mapperatorinator';
@@ -204,7 +205,7 @@ function hasFfmpeg(): boolean {
 }
 
 export function decodeWithFfmpeg(path: string, sampleRate = 22050): Float32Array {
-  if (!hasFfmpeg()) die('ffmpeg not found. On Debian: sudo apt install ffmpeg');
+  if (!hasFfmpeg()) die(`ffmpeg not found. Install it: ${installHint('ffmpeg')}`);
   const r = spawnSync('ffmpeg', ['-v', 'error', '-i', path, '-ac', '1', '-ar', String(sampleRate), '-f', 'f32le', '-'], {
     maxBuffer: 1024 * 1024 * 1024,
   });
@@ -376,12 +377,12 @@ interface SetupJob { id: string; what: 'ai' | 'mug'; state: 'running' | 'done' |
 let setupJob: SetupJob | null = null;
 
 function startSetup(what: 'ai' | 'mug', cpu: boolean): SetupJob {
-  const script = join(scriptsDir(dirname(fileURLToPath(import.meta.url))), what === 'ai' ? 'setup-mapperatorinator.sh' : 'setup-mug-diffusion.sh');
+  const script = scriptCommand(scriptsDir(dirname(fileURLToPath(import.meta.url))), what === 'ai' ? 'setup-mapperatorinator' : 'setup-mug-diffusion', cpu ? ['--cpu'] : []);
   const job: SetupJob = { id: Math.random().toString(36).slice(2), what, state: 'running', log: [], started: Date.now() };
   // install where maniamap looks (environment, settings file or default) and remember it
   const dir = what === 'ai' ? defaultAiDir() : defaultMugDir();
   const dirVar = what === 'ai' ? 'MAPPERATORINATOR_DIR' : 'MUG_DIFFUSION_DIR';
-  const child = spawn('bash', [script, ...(cpu ? ['--cpu'] : [])], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, [dirVar]: dir, PYTHONUNBUFFERED: '1' } });
+  const child = spawn(script.cmd, script.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, [dirVar]: dir, PYTHONUNBUFFERED: '1' } });
   job.child = child;
   const push = (chunk: Buffer) => {
     // progress bars rewrite one line with \r: keep the latest state of each line
@@ -429,7 +430,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const sm = /^\/api\/setup\/(\w+)(\/cancel)?$/.exec(path);
     if (sm) {
       if (!setupJob || setupJob.id !== sm[1]) return sendJson(res, 404, { error: 'no such setup' });
-      if (sm[2] && req.method === 'POST') { if (setupJob.state === 'running') { setupJob.state = 'cancelled'; setupJob.child?.kill('SIGTERM'); } return sendJson(res, 200, { state: setupJob.state }); }
+      if (sm[2] && req.method === 'POST') { if (setupJob.state === 'running') { setupJob.state = 'cancelled'; killTree(setupJob.child); } return sendJson(res, 200, { state: setupJob.state }); }
       const since = Number(new URL(req.url ?? '', 'http://x').searchParams.get('since') ?? 0);
       return sendJson(res, 200, { state: setupJob.state, exit: setupJob.exit, what: setupJob.what, seconds: Math.round((Date.now() - setupJob.started) / 1000), log: setupJob.log.slice(-60), total: setupJob.log.length, since });
     }
@@ -573,9 +574,7 @@ function probeEditor(port: number): Promise<string | null> {
 }
 
 function openBrowser(url: string) {
-  try {
-    spawn('xdg-open', [url], { stdio: 'ignore', detached: true }).on('error', () => console.log(`open ${url} in your browser`)).unref();
-  } catch { console.log(`open ${url} in your browser`); }
+  openUrl(url, () => console.log(`open ${url} in your browser`));
 }
 
 let editorServer: ReturnType<typeof createServer> | null = null;
@@ -585,7 +584,7 @@ async function startEditor(a: Args) {
   // dist/cli.mjs -> dist/web ; src/cli.ts (dev, via tsx) -> ../dist/web
   const here = dirname(fileURLToPath(import.meta.url));
   const root = [join(here, 'web'), join(here, '..', 'dist', 'web')].find((d) => existsSync(join(d, 'index.html')));
-  if (!root) die('the app files are missing (dist/web). Reinstall maniamap: ./install.sh');
+  if (!root) die(`the app files are missing (dist/web). Reinstall maniamap: ${IS_WINDOWS ? 'install.ps1' : './install.sh'}`);
   const first = num(a, 'port', 5173)!;
   // started from the applications menu (no terminal): keep a log for "maniamap doctor"-style help
   if (typeof a.log === 'string') {
@@ -639,8 +638,9 @@ async function runUpdate(a: Args) {
     // a git checkout: pull and reinstall
     if (a.check) { spawnSync('git', ['-C', appRoot, 'fetch', '--quiet'], { stdio: 'inherit' }); spawnSync('git', ['-C', appRoot, 'status', '-sb'], { stdio: 'inherit' }); return; }
     console.log(`updating the git checkout in ${appRoot}`);
-    if (spawnSync('git', ['-C', appRoot, 'pull', '--ff-only'], { stdio: 'inherit' }).status !== 0) die('git pull failed (local changes?). Resolve it, then run ./install.sh');
-    const r = spawnSync('bash', [join(appRoot, 'install.sh')], { stdio: 'inherit', cwd: appRoot });
+    const inst = installerCommand(appRoot);
+    if (spawnSync('git', ['-C', appRoot, 'pull', '--ff-only'], { stdio: 'inherit' }).status !== 0) die(`git pull failed (local changes?). Resolve it, then run ${IS_WINDOWS ? 'install.ps1' : './install.sh'}`);
+    const r = spawnSync(inst.cmd, inst.args, { stdio: 'inherit', cwd: appRoot });
     if (r.status !== 0) die('the install step failed; see above');
     return;
   }
@@ -656,9 +656,9 @@ async function runUpdate(a: Args) {
   if (!newerVersion(latest, VERSION)) { console.log(`maniamap ${VERSION} is up to date.`); return; }
   console.log(`maniamap ${latest} is available (you have ${VERSION}).`);
   if (a.check) return;
-  const asset = rel.assets.find((x) => /linux\.tar\.gz$/.test(x.name));
-  const sum = rel.assets.find((x) => /linux\.tar\.gz\.sha256$/.test(x.name));
-  if (!asset) die('the release has no Linux package; see https://github.com/WaterLily5297/mapping/releases');
+  const asset = rel.assets.find((x) => RELEASE_ASSET.test(x.name));
+  const sum = rel.assets.find((x) => x.name === `${asset?.name}.sha256`);
+  if (!asset) die(`the release has no ${IS_WINDOWS ? 'Windows' : 'Linux'} package; see https://github.com/WaterLily5297/mapping/releases`);
   const work = mkdtempSync(join(tmpdir(), 'maniamap-update-'));
   const tgz = join(work, asset!.name);
   console.log(`downloading ${asset!.name}...`);
@@ -669,9 +669,19 @@ async function runUpdate(a: Args) {
     if (want !== got) die('the download does not match its checksum; not installing it');
   }
   const parent = dirname(appRoot);
-  if (spawnSync('tar', ['-xzf', tgz, '-C', parent], { stdio: 'inherit' }).status !== 0) die('could not unpack the update');
+  if (IS_WINDOWS) {
+    // the Windows package is a .zip: unpack it with the zip library maniamap already has
+    for (const [name, data] of Object.entries(unzipSync(readFileSync(tgz)))) {
+      const to = normalize(join(parent, name));
+      if (!to.startsWith(normalize(parent) + sep)) die(`refusing to unpack ${name} outside ${parent}`);
+      if (name.endsWith('/')) { mkdirSync(to, { recursive: true }); continue; }
+      mkdirSync(dirname(to), { recursive: true });
+      writeFileSync(to, data);
+    }
+  } else if (spawnSync('tar', ['-xzf', tgz, '-C', parent], { stdio: 'inherit' }).status !== 0) die('could not unpack the update');
   const fresh = join(parent, `maniamap-${latest}`);
-  const r = spawnSync('bash', [join(fresh, 'install.sh')], { stdio: 'inherit', cwd: fresh });
+  const inst = installerCommand(fresh);
+  const r = spawnSync(inst.cmd, inst.args, { stdio: 'inherit', cwd: fresh });
   if (r.status !== 0) die('the install step failed; see above');
   console.log(`installed maniamap ${latest} in ${fresh}. The old folder ${appRoot} can be deleted.`);
 }
@@ -679,7 +689,7 @@ async function runUpdate(a: Args) {
 /** stop everything the server started, then exit (the app's Quit button) */
 function quitEditor() {
   console.log('quit from the app');
-  try { setupJob?.child?.kill('SIGTERM'); } catch { /* gone */ }
+  killTree(setupJob?.child);
   try { (currentJob?.job as { cancel?: () => void } | undefined)?.cancel?.(); } catch { /* gone */ }
   editorServer?.close();
   setTimeout(() => process.exit(0), 300).unref();
@@ -931,9 +941,9 @@ async function main() {
     case 'setup': {
       const what = input;
       if (what !== 'ai' && what !== 'mug') die('usage: maniamap setup ai|mug [--cpu]   (ai: Mapperatorinator, the best engine; mug: MuG Diffusion, 4K only)');
-      const script = join(scriptsDir(dirname(fileURLToPath(import.meta.url))), what === 'ai' ? 'setup-mapperatorinator.sh' : 'setup-mug-diffusion.sh');
+      const script = scriptCommand(scriptsDir(dirname(fileURLToPath(import.meta.url))), what === 'ai' ? 'setup-mapperatorinator' : 'setup-mug-diffusion', a.cpu ? ['--cpu'] : []);
       const dir = what === 'ai' ? defaultAiDir() : defaultMugDir();
-      const r = spawnSync('bash', [script, ...(a.cpu ? ['--cpu'] : [])], { stdio: 'inherit', env: { ...process.env, [what === 'ai' ? 'MAPPERATORINATOR_DIR' : 'MUG_DIFFUSION_DIR']: dir } });
+      const r = spawnSync(script.cmd, script.args, { stdio: 'inherit', env: { ...process.env, [what === 'ai' ? 'MAPPERATORINATOR_DIR' : 'MUG_DIFFUSION_DIR']: dir } });
       if (r.status !== 0) die(`setup stopped (exit ${r.status}). Run "maniamap doctor" to see what is missing; running the setup again continues where it stopped.`);
       // remembered for every launch, including the applications menu (which does not read ~/.bashrc)
       saveConfig(what === 'ai' ? { aiDir: dir } : { mugDir: dir });

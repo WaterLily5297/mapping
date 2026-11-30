@@ -19,6 +19,10 @@ An osu!mania map generator and editor for **any key count (1K–18K)**. Drop a s
 
 Everything runs locally. The browser app needs no server and does not upload any data.
 
+## Windows
+
+maniamap runs natively on Windows 10 and 11 (Node.js 20+; ffmpeg and git for the command line and the AI). The Windows release (`maniamap-<version>-windows.zip`) has the same prebuilt app as the Linux one, with `install.ps1` (double-click `install.cmd`) instead of `install.sh` and PowerShell versions of the engine setups (`scripts/setup-mapperatorinator.ps1`, `scripts/setup-mug-diffusion.ps1`, `scripts/lib/ensure-uv.ps1`), which `maniamap setup ai|mug` and the app's *Set up* button run on Windows. Differences from Linux (`src/paths.ts`): engines, LoRAs and uv in `%LOCALAPPDATA%\maniamap`, settings in `%APPDATA%\maniamap\config.json`, the app log in `%LOCALAPPDATA%\maniamap\logs`, engine Pythons in `.venv\Scripts\python.exe`, the browser opened with `start`, cancelling stops the whole process tree (`taskkill /T`), and with an NVIDIA GPU PyTorch comes from PyTorch's CUDA 12.8 index (PyPI's Windows wheels are CPU-only). `maniamap update` downloads the Windows zip. WSL is not supported: use the Windows version. CI tests the Windows package on every push (`windows-package`: install from the release zip with Windows PowerShell 5.1, the command, doctor, a command-line auto-map, the Generate screen and the editor timing workflow at 1K, 4K and 18K in Chromium, uninstall); *Actions → CI → Run workflow → AI* also runs the AI setup on the CPU and generates a chart.
+
 ## Install on Debian 13 (trixie)
 
 ```bash
@@ -462,6 +466,7 @@ scripts/setup-mapperatorinator.sh  installs the AI mapper (Python 3.10 venv + mo
 src/analysis/chartStats.ts  whole-chart statistics + osu! user-tag / slot rules (port of Columnist)
 src/cli.ts               command-line tool (ffmpeg for decoding) + `editor` local server
 install.sh               Debian/Ubuntu user install
+install.ps1, install.cmd Windows user install (Start menu entry, maniamap.cmd on the user PATH)
 test/                    vitest: round trip, every key pair 1..18, tempo detection (48 cases),
                          pattern rules, osu! developers' labelled chart (test/fixtures), performance,
                          clean conversion, star rating and difficulty targets
@@ -512,4 +517,4 @@ Check each project's license before copying code. This project is MIT.
 - Learned pattern classifier: label sections of ranked maps with the rule-based classifier, correct them by hand, train a small model on the row features
 - SV tools (linear/exponential SV ramps, stutter, teleport)
 - ML generator: train on ranked maps (beatmap dumps) or call Mapperatorinator, then fix the result with the existing tools
-- Packaging as a desktop app (Tauri/Electron) for Debian (`.deb`)
+- Packaging as a desktop app (Tauri/Electron) for Debian (`.deb`) and Windows (`.msi`)

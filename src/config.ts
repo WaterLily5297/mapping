@@ -1,17 +1,17 @@
 /**
- * maniamap's settings file (~/.config/maniamap/config.json): where the AI engines and LoRAs live.
+ * maniamap's settings file (~/.config/maniamap/config.json; %APPDATA%\maniamap\config.json on Windows): where the AI engines and LoRAs live.
  * Environment variables win; the file makes a folder chosen once (e.g. MAPPERATORINATOR_DIR in a
  * terminal) also work when maniamap starts from the applications menu, which does not read the
  * shell's ~/.bashrc. Node only.
  */
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { homedir } from 'node:os';
+import { configHome } from './paths';
 
 export interface Config { aiDir?: string; mugDir?: string; loraDir?: string }
 
 export function configPath(): string {
-  return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'maniamap', 'config.json');
+  return join(configHome(), 'config.json');
 }
 export function readConfig(): Config {
   try { return JSON.parse(readFileSync(configPath(), 'utf8')) as Config; } catch { return {}; }

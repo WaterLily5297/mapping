@@ -8,6 +8,7 @@
  */
 import { cpuThreadEnv } from './mapperatorinator';
 import { pickDir, readConfig } from '../config';
+import { dataHome, venvPython, killTree } from '../paths';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -16,11 +17,11 @@ import { join } from 'node:path';
 export interface MugInstall { dir: string; python: string; available: boolean; problem?: string }
 
 export function defaultMugDir(): string {
-  return pickDir(process.env.MUG_DIFFUSION_DIR, readConfig().mugDir, join(homedir(), '.local', 'share', 'maniamap', 'MugDiffusion'));
+  return pickDir(process.env.MUG_DIFFUSION_DIR, readConfig().mugDir, join(dataHome(), 'MugDiffusion'));
 }
 
 export function findMugInstall(dir = defaultMugDir()): MugInstall {
-  const python = join(dir, '.venv', 'bin', 'python');
+  const python = venvPython(dir);
   const fix = 'Run: maniamap setup mug   (or set MUG_DIFFUSION_DIR)';
   if (!existsSync(join(dir, 'mug'))) return { dir, python, available: false, problem: `MuG Diffusion not found in ${dir}. ${fix}` };
   if (!existsSync(python)) return { dir, python, available: false, problem: `Python environment not found: ${python}. ${fix}` };
@@ -118,5 +119,5 @@ export function runMug(o: MugOptions, runner: string, onLog: (line: string) => v
       } catch (e) { reject(e); } finally { rmSync(work, { recursive: true, force: true }); }
     });
   });
-  return { child, done, cancel: () => { cancelled = true; child.kill('SIGTERM'); } };
+  return { child, done, cancel: () => { cancelled = true; killTree(child); } };
 }
