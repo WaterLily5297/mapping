@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Editor
+- **Detected timing is a proposal you review.** *Timing → Detect timing from audio…* now finds tempo changes (it used one BPM) and lists the detected red lines against the chart's own as same / change / add / remove. Nothing changes until *Apply timing*, which is one undoable step that replaces the red lines only: notes and SV lines stay where they are, and the chart's meter, samples and kiai are kept unless you choose 4/4. *Cancel* leaves the chart as it was. A proposal for other audio, another chart or older red lines cannot be applied.
+- **Auto-map across tempo changes.** *Use the chart's timing* now passes every red line to Quick rules (it passed the first one only), for presets and target stars, so a range across a tempo change gets notes on each side's own grid. With the option off, a whole-song result's red lines replace the chart's but the SV lines stay (they were dropped).
+- **Range auto-map stays inside the range.** It no longer runs a chart-wide overlap cleanup (which could delete unrelated notes elsewhere) and never replaces the chart's timing. Notes outside the range and holds crossing its edges stay; new notes that would collide with them are left out or, for holds, shortened; the status line says how many.
+
 ## 1.5.1 — 2026-11-30
 
 ### Generate

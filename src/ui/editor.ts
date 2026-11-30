@@ -132,8 +132,12 @@ export class Editor {
     this.afterChange('redo');
   }
 
+  /** how many times a different map was loaded (results computed for an older map can tell) */
+  loadCount = 0;
+
   /** load a different map without undo (file open) */
   load(map: Beatmap): void {
+    this.loadCount++;
     this.map = map;
     this.undoStack = [];
     this.redoStack = [];

@@ -1,0 +1,307 @@
+/**
+ * Browser test of the Editor timing workflow with Quick rules (no AI setup; needs Chromium + Playwright).
+ *
+ *   npm run build && node dist/cli.mjs editor --port 4191 --no-open &
+ *   node scripts/e2e/editor-timing.mjs [http://127.0.0.1:4191] [--keys 1,4,18] [--shots DIR]
+ *
+ * For each key count: opens a chart with two red lines (the second one wrong), an SV point, notes
+ * outside the range (with holds crossing both range edges and an overlap a chart-wide cleanup would
+ * delete), then, only through the Editor's controls:
+ *  1. Detect timing with no audio: refused, chart unchanged;
+ *  2. Detect timing -> proposal shown, chart unchanged; Cancel -> chart unchanged, no undo step;
+ *  3. a proposal goes stale when a red line is nudged (Apply disabled), Cancel;
+ *  4. Detect again -> Apply: red lines replaced, SV, meter and notes unchanged; Undo / Redo;
+ *  5. a range across the tempo change, Quick rules Generate (preset), then target stars: notes on
+ *     both grids, everything outside the range unchanged, SV intact; Undo back each time;
+ *     with "use the chart's timing" off the range still uses the chart's timing;
+ *  6. Export .osz and open it again: key count and the accepted timing come back.
+ * Fails (exit 1) on any check or page error.
+ */
+import { createRequire } from 'node:module';
+import { writeFileSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+const url = process.argv.find((a) => a.startsWith('http')) ?? 'http://127.0.0.1:4191';
+const arg = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : null; };
+const shots = arg('--shots');
+const KEYS = (arg('--keys') ?? '1,4,18').split(',').map(Number);
+
+// ---- the song: kick on beats, hats between; 140 BPM, then 175 BPM from the first beat after 45 s
+const SR = 22050, SECONDS = 90, BPM_A = 140, BPM_B = 175, CHANGE = 45, FIRST = 0.3;
+function song() {
+  const n = SECONDS * SR, pcm = new Float32Array(n);
+  let t = FIRST, seed = 7, boundary = 0;
+  const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+  while (t < SECONDS - 0.3) {
+    if (t >= CHANGE && !boundary) boundary = t;
+    const beat = 60 / (t < CHANGE ? BPM_A : BPM_B), s0 = Math.floor(t * SR);
+    for (let i = 0; i < 0.25 * SR && s0 + i < n; i++) pcm[s0 + i] += Math.sin(2 * Math.PI * (60 + 90 * Math.exp(-i / SR * 30)) * i / SR) * Math.exp(-i / SR * 25) * 0.8;
+    const h = Math.floor((t + beat / 2) * SR);
+    for (let i = 0; i < 0.04 * SR && h + i < n; i++) pcm[h + i] += noise() * 0.25 * Math.exp(-i / SR * 80);
+    t += beat;
+  }
+  const buf = Buffer.alloc(44 + n * 2);
+  buf.write('RIFF', 0); buf.writeUInt32LE(36 + n * 2, 4); buf.write('WAVEfmt ', 8);
+  buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22); buf.writeUInt32LE(SR, 24);
+  buf.writeUInt32LE(SR * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34); buf.write('data', 36); buf.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) buf.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(pcm[i] * 20000))), 44 + i * 2);
+  return { wav: buf, boundaryMs: Math.round(boundary * 1000) };
+}
+
+// ---- charts (osu! text) and a small reader for what the Editor autosaves
+const beatA = 60000 / BPM_A, beatB = 60000 / BPM_B;
+function chartText(keys, boundaryMs, audioName) {
+  const x = (c) => Math.floor((c + 0.5) * 512 / keys);
+  const tap = (t, c) => `${x(c)},192,${Math.round(t)},1,0,0:0:0:0:`;
+  const hold = (t, c, e) => `${x(c)},192,${Math.round(t)},128,0,${Math.round(e)}:0:0:0:0:`;
+  const last = keys - 1, mid = Math.floor(keys / 2);
+  const onA = (k) => 300 + k * beatA / 4;
+  const notes = [
+    tap(onA(8), 0), tap(onA(16), last), tap(onA(24), mid),
+    // an imported overlap far from the range (a note inside a hold): a chart-wide cleanup deletes it
+    hold(onA(40), 0, onA(48)), tap(onA(44), 0),
+    // a hold that starts before the range and ends inside it, and one that starts inside and ends after it
+    hold(boundaryMs - 9 * beatA, last, boundaryMs - 6 * beatA),
+    hold(boundaryMs + 6 * beatB, mid, boundaryMs + 10 * beatB),
+    tap(boundaryMs - 2 * beatA, last), // inside the range: replaced
+    tap(boundaryMs + 40 * beatB, 0), tap(boundaryMs + 60 * beatB, last),
+  ];
+  return `osu file format v14
+
+[General]
+AudioFilename: ${audioName}
+Mode: 3
+
+[Metadata]
+Title:Timing demo
+Artist:maniamap e2e
+Creator:e2e
+Version:${keys}K timing
+
+[Difficulty]
+HPDrainRate:7
+CircleSize:${keys}
+OverallDifficulty:7
+ApproachRate:5
+SliderMultiplier:1.4
+SliderTickRate:1
+
+[TimingPoints]
+300,${beatA},3,1,0,60,1,1
+20000,-71.4285714285714,3,1,0,60,0,0
+${boundaryMs + 25},${60000 / 170},3,1,0,60,1,1
+
+[HitObjects]
+${notes.join('\n')}
+`;
+}
+function readOsu(text) {
+  const sec = (name) => {
+    const m = text.match(new RegExp(`\\[${name}\\]\\r?\\n([\\s\\S]*?)(\\r?\\n\\[|$)`));
+    return m ? m[1].split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('//')) : [];
+  };
+  const keys = Number(sec('Difficulty').find((l) => l.startsWith('CircleSize'))?.split(':')[1]);
+  const tps = sec('TimingPoints').map((l) => { const p = l.split(','); return { time: Number(p[0]), beatLength: Number(p[1]), meter: Number(p[2]), uninherited: p[6] === '1', effects: Number(p[7] ?? 0) }; });
+  const notes = sec('HitObjects').map((l) => {
+    const p = l.split(','), type = Number(p[3]);
+    const n = { time: Number(p[2]), column: Math.floor(Number(p[0]) * keys / 512) };
+    if (type & 128) n.endTime = Number(p[5].split(':')[0]);
+    return n;
+  });
+  return { keys, tps, reds: tps.filter((t) => t.uninherited).sort((a, b) => a.time - b.time), greens: tps.filter((t) => !t.uninherited), notes };
+}
+const key = (n) => `${n.time}|${n.column}|${n.endTime ?? ''}`;
+const onGrid = (t, red) => [1, 2, 3, 4, 6, 8, 12, 16].some((d) => { const s = red.beatLength / d, k = (t - red.time) / s; return Math.abs(k - Math.round(k)) * s <= 1; });
+const redAt = (reds, t) => { let r = reds[0]; for (const x of reds) if (x.time <= t + 0.5) r = x; return r; };
+
+let failures = 0;
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures++; };
+
+const dir = mkdtempSync(join(tmpdir(), 'maniamap-e2e-timing-'));
+const { wav, boundaryMs } = song();
+const audioName = 'timing demo.wav';
+writeFileSync(join(dir, audioName), wav);
+
+const browser = await chromium.launch();
+for (const keys of KEYS) {
+  console.log(`\n== ${keys}K (true tempo change at ${boundaryMs} ms)`);
+  const osuPath = join(dir, `timing-${keys}k.osu`);
+  writeFileSync(osuPath, chartText(keys, boundaryMs, audioName));
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 920 }, acceptDownloads: true });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('dialog', (d) => d.accept());
+  await page.goto(`${url}/#editor`);
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.waitForSelector('#view-editor:not([hidden])');
+  const statusText = () => page.textContent('#status');
+  /** the chart as the Editor holds it (its autosave, written 0.8 s after a change) */
+  const chart = async () => { await page.waitForTimeout(1100); return readOsu(await page.evaluate(() => localStorage.getItem('maniamap.autosave.v1'))); };
+  const blur = () => page.evaluate(() => (document.activeElement)?.blur?.());
+  const undo = async () => { await blur(); await page.keyboard.press('Control+z'); };
+  const redo = async () => { await blur(); await page.keyboard.press('Control+y'); };
+  const tab = (t) => page.click(`[data-tab="${t}"]`);
+
+  await page.setInputFiles('#open-map', osuPath);
+  await page.waitForFunction(() => /Opened/.test(document.getElementById('status').textContent));
+  const original = await chart();
+  check(original.keys === keys && original.reds.length === 2 && original.greens.length === 1, `opened: ${original.keys}K, 2 red lines + 1 SV, ${original.notes.length} notes`);
+
+  // 1. no audio yet: refused, chart unchanged
+  await tab('timing');
+  await page.click('#detect-timing');
+  await page.waitForTimeout(300);
+  check(/Load an audio file first/.test(await statusText()) && await page.isHidden('#tp-proposal'), 'detect without audio is refused');
+
+  await page.setInputFiles('#open-audio', join(dir, audioName));
+  await page.waitForFunction(() => /loaded/.test(document.getElementById('status').textContent), null, { timeout: 60000 });
+
+  // 2. detect -> proposal; the chart does not change while it is shown; Cancel keeps it
+  await page.click('#detect-timing');
+  await page.waitForSelector('#tp-proposal:not([hidden])', { timeout: 120000 });
+  const rows = await page.$$eval('#tp-prop-rows tr', (trs) => trs.map((tr) => [...tr.children].map((td) => td.textContent)));
+  console.log(`  proposal: ${await page.textContent('#tp-prop-summary')}`);
+  for (const r of rows) console.log(`    ${r.join(' | ')}`);
+  check(rows.length >= 2 && rows.some((r) => r[0] !== 'same'), 'the proposal shows the current and proposed red lines');
+  let now = await chart();
+  check(JSON.stringify(now) === JSON.stringify(original), 'the chart is unchanged while the proposal is shown');
+  if (shots && keys === 4) await page.screenshot({ path: join(shots, 'timing-proposal.png') });
+  await page.click('#tp-prop-cancel');
+  check(await page.isHidden('#tp-proposal'), 'Cancel closes the proposal');
+  now = await chart();
+  check(JSON.stringify(now) === JSON.stringify(original), 'Cancel leaves the chart as it was');
+  await undo();
+  now = await chart();
+  check(JSON.stringify(now) === JSON.stringify(original), 'Cancel added no undo step (Undo changes nothing: the chart was just opened)');
+
+  // 3. a proposal for an older version of the chart cannot be applied
+  await page.click('#detect-timing');
+  await page.waitForSelector('#tp-proposal:not([hidden])', { timeout: 120000 });
+  await page.click('#tp-list .item.red >> nth=0 >> button >> nth=1'); // +1 ms on the first red line
+  check(await page.isDisabled('#tp-prop-apply') && await page.isVisible('#tp-prop-stale'), 'after a red line moves, the old proposal cannot be applied');
+  await undo();
+  await page.click('#tp-prop-cancel');
+  now = await chart();
+  check(JSON.stringify(now) === JSON.stringify(original), 'back to the opened chart');
+
+  // 4. detect again and apply: one undoable step; SV, meter and notes unchanged
+  await page.click('#detect-timing');
+  await page.waitForSelector('#tp-proposal:not([hidden])', { timeout: 120000 });
+  await page.click('#tp-prop-apply');
+  const applied = await chart();
+  console.log(`  applied red lines: ${applied.reds.map((r) => `${r.time}ms ${(60000 / r.beatLength).toFixed(2)} BPM ${r.meter}/4`).join(', ')}`);
+  check(applied.reds.length >= 2, 'two or more red lines after applying');
+  const second = applied.reds.find((r) => Math.abs(r.time - boundaryMs) < 3000);
+  check(!!second && Math.abs(60000 / second.beatLength - BPM_B) < 1, `a ${BPM_B} BPM red line near the change (${second?.time} ms)`);
+  check(Math.abs(60000 / applied.reds[0].beatLength - BPM_A) < 1, `the first red line is ${BPM_A} BPM`);
+  check(JSON.stringify(applied.greens) === JSON.stringify(original.greens), 'the SV point is unchanged');
+  check(applied.reds.every((r) => r.meter === 3), 'the imported 3/4 meter is kept');
+  check(JSON.stringify(applied.notes) === JSON.stringify(original.notes), 'no note moved');
+  await undo();
+  check(JSON.stringify(await chart()) === JSON.stringify(original), 'Undo restores the original timing');
+  await redo();
+  check(JSON.stringify(await chart()) === JSON.stringify(applied), 'Redo applies it again');
+
+  // 5. a range across the tempo change, Quick rules
+  const B = second ?? applied.reds[1];
+  const A = redAt(applied.reds, B.time - 1);
+  await tab('timing');
+  const seekRed = async (i) => { await page.click(`#tp-list .item.red >> nth=${i} >> .grow`); await blur(); };
+  const redIdx = applied.tps.findIndex((t) => t === B);
+  const redNth = applied.tps.slice(0, redIdx).filter((t) => t.uninherited).length;
+  await seekRed(redNth);
+  for (let i = 0; i < 2; i++) await page.keyboard.press('PageDown'); // 2 measures (8 beats) earlier
+  await tab('auto');
+  await page.click('#range-a');
+  await tab('timing');
+  await seekRed(redNth);
+  for (let i = 0; i < 2; i++) await page.keyboard.press('PageUp');
+  await tab('auto');
+  await page.click('#range-b');
+  const rangeText = await page.textContent('#range-out');
+  // the range the Editor set (the playhead lands on the rounded grid tick)
+  const ms = (txt) => { const [m, sec] = txt.trim().split(':'); return Math.round((Number(m) * 60 + Number(sec)) * 1000); };
+  const [lo, hi] = rangeText.split('→').map(ms);
+  check(Math.abs(lo - (B.time - 8 * A.beatLength)) <= A.beatLength / 4 && Math.abs(hi - (B.time + 8 * B.beatLength)) <= B.beatLength / 4, 'the range is two measures either side of the change');
+  console.log(`  range ${rangeText} = ${lo}–${hi} ms`);
+  await page.click('[data-engine="builtin"]').catch(() => {});
+
+  const runQuick = async (stars, timingOn = true) => {
+    await page.fill('#am-stars', stars ? String(stars) : '');
+    await page.dispatchEvent('#am-stars', 'input');
+    await page.setChecked('#am-timing', timingOn);
+    await page.fill('#am-keys', String(keys));
+    await page.click('#am-run');
+    await page.waitForFunction(() => /Auto-mapped|failed|needs|no red line/.test(document.getElementById('status').textContent), null, { timeout: 180000 });
+    return statusText();
+  };
+  const verifyRange = async (label, msg) => {
+    console.log(`  ${label}: ${msg}`);
+    const got = await chart();
+    check(got.keys === keys, `${label}: still ${keys}K`);
+    check(JSON.stringify(got.tps) === JSON.stringify(applied.tps), `${label}: timing (red lines and SV) unchanged`);
+    const before = applied.notes.filter((n) => n.time < lo || n.time > hi);
+    const after = got.notes.filter((n) => n.time < lo || n.time > hi);
+    const same = JSON.stringify(after.map(key)) === JSON.stringify(before.map(key));
+    check(same, `${label}: the ${before.length} notes outside the range are untouched (incl. the overlap and both edge holds)`);
+    if (!same) console.log(`    before ${before.map(key).join(' ')}\n    after  ${after.map(key).join(' ')}`);
+    const had = new Set(applied.notes.map(key));
+    // the new notes (the chart's own notes inside the range, like a hold running past its end, stay as they were)
+    const inside = got.notes.filter((n) => n.time >= lo && n.time <= hi && !had.has(key(n)));
+    const bad = inside.filter((n) => !onGrid(n.time, n.time < B.time ? A : B) || (n.endTime !== undefined && (n.endTime > hi || !onGrid(n.endTime, redAt(applied.reds, n.endTime)))));
+    if (bad.length) console.log(`    off grid / past the end: ${bad.map(key).join(' ')}`);
+    const sideA = inside.filter((n) => n.time < B.time), sideB = inside.filter((n) => n.time >= B.time);
+    check(sideA.length > 0 && sideB.length > 0, `${label}: notes on both sides of the change (${sideA.length} before, ${sideB.length} after${inside.some((n) => n.time === B.time) ? ', some exactly on it' : ''})`);
+    check(sideA.every((n) => onGrid(n.time, A)) && sideB.every((n) => onGrid(n.time, B)), `${label}: every new note is on its own side's grid`);
+    const offA = sideB.filter((n) => !onGrid(n.time, A)).length;
+    check(offA > 0, `${label}: the grids differ (${offA} notes after the change are off the ${(60000 / A.beatLength).toFixed(0)} BPM grid)`);
+    const holds = inside.filter((n) => n.endTime !== undefined);
+    check(holds.every((n) => n.endTime <= hi && onGrid(n.endTime, redAt(applied.reds, n.endTime))), `${label}: ${holds.length} new holds end inside the range on the grid in force there`);
+    const edgeIn = applied.notes.find((n) => n.time < lo && n.endTime > lo), edgeOut = applied.notes.find((n) => n.time <= hi && n.time >= lo && n.endTime > hi);
+    for (const h of [edgeIn, edgeOut].filter(Boolean)) {
+      check(!got.notes.some((n) => n.column === h.column && n !== h && n.time >= h.time && n.time <= h.endTime && key(n) !== key(h)), `${label}: nothing new under the edge hold ${h.time}–${h.endTime} (column ${h.column})`);
+    }
+    return got;
+  };
+
+  let msg = await runQuick(null);
+  await verifyRange('preset', msg);
+  if (shots && keys === 4) await page.screenshot({ path: join(shots, 'timing-range-preset.png') });
+  await undo();
+  check(JSON.stringify(await chart()) === JSON.stringify(applied), 'preset: Undo goes back to the chart before auto-map');
+
+  msg = await runQuick(3);
+  await verifyRange('target 3★', msg);
+  await undo();
+  check(JSON.stringify(await chart()) === JSON.stringify(applied), 'target 3★: Undo goes back to the chart before auto-map');
+
+  msg = await runQuick(null, false);
+  check(/always uses the chart's timing/.test(msg), 'timing option off: the range says it used the chart\'s timing');
+  await verifyRange('timing option off', msg);
+  await undo();
+  await page.setChecked('#am-timing', true);
+
+  // 6. export .osz and open it again
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#export-osz')]);
+  const oszPath = join(dir, `export-${keys}k.osz`);
+  await dl.saveAs(oszPath);
+  await page.evaluate(() => localStorage.clear());
+  await page.setInputFiles('#open-map', oszPath);
+  await page.waitForFunction(() => /Opened/.test(document.getElementById('status').textContent), null, { timeout: 60000 });
+  const reopened = await chart();
+  check(reopened.keys === keys, `re-imported: ${reopened.keys}K`);
+  check(JSON.stringify(reopened.tps) === JSON.stringify(applied.tps), 're-imported: the accepted red lines and the SV point come back');
+  check(JSON.stringify(reopened.notes.map(key)) === JSON.stringify(applied.notes.map(key)), 're-imported: the notes come back');
+  check(readFileSync(oszPath).length > 1000, `the .osz has the chart and the audio (${readFileSync(oszPath).length} bytes)`);
+
+  check(errors.length === 0, `no page errors${errors.length ? `: ${errors.join('; ')}` : ''}`);
+  await ctx.close();
+}
+await browser.close();
+console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
+process.exit(failures ? 1 : 0);

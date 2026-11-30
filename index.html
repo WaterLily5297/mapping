@@ -311,14 +311,28 @@
           <button id="tap">Tap (T)</button><span id="tap-out" class="muted">tap along to the beat</span>
         </div>
         <div class="row">
-          <button id="detect-bpm">Detect BPM + offset from audio</button>
+          <button id="detect-timing" title="Find the song's tempo and tempo changes. You review the result before anything changes.">Detect timing from audio…</button>
+        </div>
+        <div id="tp-proposal" class="tp-proposal" hidden>
+          <h3>Detected timing <span id="tp-prop-summary" class="muted small"></span></h3>
+          <p id="tp-prop-stale" class="warn small" hidden></p>
+          <table class="tp-diff">
+            <thead><tr><th></th><th>Time</th><th>Now</th><th>Proposed</th></tr></thead>
+            <tbody id="tp-prop-rows"></tbody>
+          </table>
+          <label class="chk small"><input id="tp-prop-meter" type="checkbox" /> set every red line to 4/4 (the detector does not detect meter; off keeps the chart's meter)</label>
+          <div class="row">
+            <button id="tp-prop-apply" class="primary">Apply timing</button>
+            <button id="tp-prop-cancel">Cancel</button>
+          </div>
+          <p class="muted small">Applying replaces the red lines only, as one step you can undo. Notes and SV (green) lines do not move.</p>
         </div>
         <div class="row">
           <button id="bpm-x2" title="Double the BPM of every red line (notes do not move)">BPM ×2</button>
           <button id="bpm-half" title="Halve the BPM of every red line (notes do not move)">BPM ÷2</button>
           <span class="muted small">for half-time / double-time songs</span>
         </div>
-        <p class="muted small">Detection assumes one constant BPM. For songs with tempo changes, add red lines by hand.</p>
+        <p class="muted small">Detection finds tempo changes in songs of a minute or more; shorter clips get one BPM. You can always add or fix red lines by hand.</p>
         <h3>Timing points</h3>
         <div id="tp-list" class="list"></div>
       </section>
@@ -430,7 +444,7 @@
           <label>Max chord <input id="am-chord" type="number" min="1" max="18" value="" placeholder="auto" /></label>
           <label>Pitch → column <input id="am-pitch" type="range" min="0" max="1" step="0.05" value="0.5" /><span class="val"></span></label>
           <label>Seed <input id="am-seed" type="number" value="12345" /></label>
-          <label class="chk"><input id="am-timing" type="checkbox" checked /> use the map's timing if it has a red line</label>
+          <label class="chk" title="On: the notes follow every red line of the chart, tempo changes included. Off: the generator finds its own tempo; a whole-song result then replaces the red lines (SV lines stay). A range always uses the chart's timing."><input id="am-timing" type="checkbox" checked /> use the chart's timing (all red lines)</label>
         </div>
         <h3>Range (optional)</h3>
         <div class="row wrap">
@@ -440,7 +454,7 @@
           <span id="range-out" class="muted">whole song</span>
         </div>
         <div class="row"><button id="am-run" class="primary">Generate</button><button id="ai-cancel" hidden>Cancel</button><span id="am-status" class="muted"></span></div>
-        <p class="muted small">When a range is set, only the notes inside it are replaced. Use this to auto-fill a section and then edit it by hand.</p>
+        <p class="muted small">When a range is set, only the notes inside it are replaced, on the chart's own timing. Notes outside it and holds crossing its edges stay; new notes that would collide with them are left out or shortened.</p>
       </section>
 
       <section data-panel="patterns" hidden>
