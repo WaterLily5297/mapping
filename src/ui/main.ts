@@ -6,6 +6,7 @@ import { redLines, redLineAt } from '../core/timing';
 import { detectTiming } from '../automap/tempomap';
 import { annotateMeters } from '../automap/meter';
 import { checkTiming, flaggedSpans } from '../automap/timingcheck';
+import { proposeLocalFix } from '../automap/timingfix';
 import { diffTiming, diffSummary, applyTimingProposal, barStartTime, mergeRange, withRedLinesOf, chartRedLines, type ProposedLine, type TimingDiffKind } from '../tools/timingedit';
 import * as T from '../tools/transforms';
 import { analyze, analyzeStereo, type Analysis } from '../automap/analysis';
@@ -481,7 +482,11 @@ $('check-timing').addEventListener('click', () => {
         const what = document.createElement('span');
         what.className = 'grow';
         what.textContent = sp.verdict;
-        d.append(when, what);
+        const fixBtn = document.createElement('button');
+        fixBtn.textContent = 'Propose a fix';
+        fixBtn.title = 'Measure the tempo and beat of this part on its own and show the red lines that would fit it, for review';
+        fixBtn.addEventListener('click', (e) => { e.stopPropagation(); proposeFixFor(sp.t0, sp.t1); });
+        d.append(when, what, fixBtn);
         d.title = 'jump there';
         d.addEventListener('click', () => editor.seek(sp.t0));
         list.append(d);
@@ -490,6 +495,25 @@ $('check-timing').addEventListener('click', () => {
     } catch (e) { status(`Grid check failed: ${(e as Error).message}`); }
   }, 20);
 });
+
+/** a local fix for one flagged part, shown in the same review table as detected timing */
+function proposeFixFor(t0: number, t1: number) {
+  const a = getAnalysis();
+  if (!a) return;
+  const forAudio = audioKey(), forChart = chartKey();
+  const reds = chartRedLines(editor.map);
+  const fix = proposeLocalFix(a, reds, t0, t1);
+  if (!fix) { status(`No better grid found for ${fmtTime(t0)}–${fmtTime(t1)}: free rhythm, or add the red lines by hand. The chart is unchanged.`); return; }
+  proposal = {
+    lines: annotateMeters(a, fix.lines.map((l) => ({ time: Math.round(l.time), beatLength: l.beatLength }))),
+    fitNow: checkTiming(a, reds).onGrid,
+    fitProposed: checkTiming(a, fix.lines).onGrid,
+    audioKey: forAudio, chartKey: forChart,
+  };
+  renderProposal();
+  editor.seek(fix.added[0].time);
+  status(`Proposed ${fix.added.map((l) => `a ${bpmText(l.beatLength)} red line at ${fmtTime(l.time)}`).join(' and ')}. Review it under Timing, then Apply or Cancel.`);
+}
 
 // ------------------------------------------------------------------ tools panel
 

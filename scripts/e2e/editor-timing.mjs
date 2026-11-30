@@ -172,6 +172,15 @@ for (const keys of KEYS) {
   console.log(`  grid check (imported): ${await page.textContent('#tp-check-summary')} ${flagged.join(' | ')}`);
   check(flagged.length > 0 && flagged.some((f) => { const m = f.match(/^(\d+):(\d+)/); return m && Number(m[1]) * 60 + Number(m[2]) >= 36; }), 'the grid check flags the wrong section after the tempo change');
   check(JSON.stringify(await chart()) === JSON.stringify(original), 'the grid check changes nothing');
+  // a flagged part after the change: Propose a fix shows the local tempo for review; Cancel keeps the chart
+  const lateIdx = flagged.findIndex((f) => { const m = f.match(/^(\d+):(\d+)/); return m && Number(m[1]) * 60 + Number(m[2]) >= 36; });
+  await page.click(`#tp-check-list .item >> nth=${lateIdx} >> button`);
+  await page.waitForSelector('#tp-proposal:not([hidden])', { timeout: 60000 });
+  const fixRows = await page.$$eval('#tp-prop-rows tr', (trs) => trs.map((tr) => [...tr.children].map((td) => td.textContent)));
+  console.log(`  local fix: ${await statusText()}`);
+  check(fixRows.some((r) => r[0] !== 'same' && /17[45]\.\d* BPM|175 BPM/.test(r[3])), 'Propose a fix suggests the 175 BPM part for review');
+  await page.click('#tp-prop-cancel');
+  check(JSON.stringify(await chart()) === JSON.stringify(original), 'cancelling the fix leaves the chart as it was');
 
   // 3. a proposal for an older version of the chart cannot be applied
   await page.click('#detect-timing');

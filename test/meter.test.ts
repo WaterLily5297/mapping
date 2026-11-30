@@ -96,3 +96,41 @@ describe('grid check', () => {
     expect(flaggedSpans(c).some((x) => /moves against the grid|on the grid/.test(x.verdict))).toBe(true);
   });
 });
+
+describe('local timing fix', () => {
+  /** kicks on beats, hats between: 140 BPM, then 175 BPM from the first beat after `change` s */
+  function twoTempo(seconds: number, change: number): Float32Array {
+    const out = new Float32Array(seconds * SR);
+    let t = 0.3, seed = 7;
+    const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+    while (t < seconds - 0.3) {
+      const beat = 60 / (t < change ? 140 : 175), s0 = Math.floor(t * SR);
+      for (let i = 0; i < 0.25 * SR && s0 + i < out.length; i++) out[s0 + i] += Math.sin(2 * Math.PI * (60 + 90 * Math.exp(-i / SR * 30)) * i / SR) * Math.exp(-i / SR * 25) * 0.8;
+      const h = Math.floor((t + beat / 2) * SR);
+      for (let i = 0; i < 0.04 * SR && h + i < out.length; i++) out[h + i] += noise() * 0.25 * Math.exp(-i / SR * 80);
+      t += beat;
+    }
+    return out;
+  }
+  for (const secs of [90, 50]) {
+    it(`finds the second tempo of a ${secs} s song from a flagged part, as a proposal`, async () => {
+      const { proposeLocalFix } = await import('../src/automap/timingfix');
+      const a = analyze(twoTempo(secs, 30), SR);
+      const chart = [detectTiming(analyze(twoTempo(28, 99), SR))[0]]; // the first tempo only
+      const spans = flaggedSpans(checkTiming(a, chart));
+      expect(spans.length).toBeGreaterThan(0);
+      const fix = proposeLocalFix(a, chart, spans[0].t0, spans[0].t1)!;
+      expect(fix).not.toBeNull();
+      expect(Math.abs(60000 / fix.added[0].beatLength - 175)).toBeLessThan(1);
+      expect(Math.abs(fix.added[0].time - 30300)).toBeLessThan(400);
+      expect(fix.after).toBeGreaterThan(fix.before);
+      expect(fix.lines.slice(0, 1)).toEqual(chart); // the chart's own line stays
+      expect(flaggedSpans(checkTiming(a, fix.lines))).toHaveLength(0);
+    });
+  }
+  it('offers nothing where the grid already fits', async () => {
+    const { proposeLocalFix } = await import('../src/automap/timingfix');
+    const a = analyze(twoTempo(40, 99), SR);
+    expect(proposeLocalFix(a, detectTiming(a), 10000, 18000)).toBeNull();
+  });
+});

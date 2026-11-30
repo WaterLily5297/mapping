@@ -414,3 +414,4 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .tp-check .item { font-size: 12px; font-variant-numeric: tabular-nums; }
 .tp-check .item .when { min-width: 92px; color: var(--warn); }
 .tp-check .item.ok .when { color: var(--ok); }
+.tp-check .item button { font-size: 11px; padding: 2px 8px; }
