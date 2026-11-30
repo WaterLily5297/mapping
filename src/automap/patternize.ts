@@ -269,7 +269,9 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
       if (K === 4) { st.pair = rand() < 0.5 ? [[0, 1], [2, 3]] : [[0, 2], [1, 3]]; }
       else if (coherent && leftCols.length && rightCols.length) {
         // a block under each hand, against each other
-        const n = Math.max(1, Math.min(sz, leftCols.length, rightCols.length));
+        // at most 2 notes per hand: a 3-note block alternating fast overloads the hand (24% of
+        // such rows were 3+ notes in one hand at 1/4 or faster)
+        const n = Math.max(1, Math.min(sz, 2, leftCols.length, rightCols.length));
         const lo = Math.floor(rand() * (leftCols.length - n + 1)), ro = Math.floor(rand() * (rightCols.length - n + 1));
         st.pair = [leftCols.slice(lo, lo + n), rightCols.slice(ro, ro + n)];
       } else st.pair = [a, b];
