@@ -33,7 +33,7 @@ import { percussiveOnsets } from '../../src/automap/percussive';
 import { _setCoherentFigures, _setStreamPreference } from '../../src/automap/patternize';
 import { analyzeShapes, shapeMixOf, MIX_SHAPES } from '../../src/analysis/shapes';
 import { rankedShapeDefault } from '../../src/ui/shapemix';
-import { generateForStars, calibrateShapeMix, _setEnergyChordsAfterSearch } from '../../src/automap/target';
+import { _setSpeedFirstStars, generateForStars, calibrateShapeMix, _setEnergyChordsAfterSearch } from '../../src/automap/target';
 import { _setRepeatScale } from '../../src/automap/patternize';
 import { generateByRetrieval, transferColumns, type ExampleMeasure } from '../../src/automap/retrieval';
 import { breakFastJacks, fixOverlaps } from '../../src/tools/transforms';
@@ -55,6 +55,8 @@ if (opt('minijack-stars')) _setMinijackStarsLowKeys(Number(opt('minijack-stars')
 if (argv.includes('--no-chord-targets')) _setChordTargets(false);
 // --own-chords 5,8,9: these key counts use their own ranked chord sizes (chordtargets.ts) instead of borrowing 7K's / none
 if (opt('own-chords')) _setOwnChordKeys(opt('own-chords')!.split(',').map(Number));
+// --speed-first STARS --speed-keys 5,8: try speed mode (rows, not chords) from these stars for these key counts
+if (opt('speed-first')) _setSpeedFirstStars((opt('speed-keys') ?? '').split(',').map(Number), Number(opt('speed-first')));
 if (argv.includes('--no-fit-chords')) _setFitChordsToKeys(false);
 if (argv.includes('--chord-by-energy')) _setChordByEnergy(true);
 if (argv.includes('--grid-targets')) _setGridTargets(true);
