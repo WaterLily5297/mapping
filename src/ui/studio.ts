@@ -3,6 +3,7 @@
  * a report (difficulty graph, pattern mix, clean check) and mapset export.
  * Heavy work (analysis, generation, reports) runs in a worker.
  */
+import { keyBasis } from './keybasis';
 import { zipSync, unzipSync, strFromU8, strToU8 } from 'fflate';
 import { parseOsu, createBeatmap, writeOsu, osuFileName, sortNotes, makeNote, type Note, type TimingPoint } from '../core/beatmap';
 import { STYLES, placeColumns, type Style, type PlannedRow } from '../automap/patternize';
@@ -37,7 +38,8 @@ const SKILL_COLORS: Record<string, string> = {
   Stream: '#4fc0ff', Jumpstream: '#7c8cff', Handstream: '#b46cff', Chordstream: '#ff6cd2', Jackspeed: '#ff9a5c',
   Chordjack: '#ff5c6c', Technical: '#4fffd5', LN: '#ffd25a', Slow: '#6b7489',
 };
-const KEY_CHIPS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18];
+/** every key count the generator supports, 1K to 18K */
+const KEY_CHIPS = Array.from({ length: 18 }, (_, i) => i + 1);
 
 interface Result { report: Report; req: GenRequest; reached: boolean; notes: Note[]; engine: string; ai: boolean; /** asked-for style tags and whether the chart shows them */ tagCheck?: { tag: string; matched: boolean }[] }
 
@@ -109,7 +111,8 @@ export function initStudio(deps: StudioDeps) {
   }
   const renderKeys = () => {
     keyBox.querySelectorAll<HTMLElement>('.keychip').forEach((b) => b.classList.toggle('on', Number(b.dataset.k) === state.keys));
-    $('st-keys-hint').textContent = `${state.keys} columns`;
+    $('st-keys-hint').textContent = `${state.keys} column${state.keys === 1 ? '' : 's'}`;
+    $('st-keys-basis').textContent = keyBasis(state.keys);
   };
 
   // ------------------------------------------------------------ stars

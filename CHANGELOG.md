@@ -7,6 +7,7 @@
 
 ### Look
 - **A new look for the whole app**: warm paper, plum ink and sakura, lavender and periwinkle keylines, with a strawberry Generate button. The song import and chart settings sit in a visual-novel-style dialogue box with name tags; keys, difficulty tiers and styles are stamps; sections have ribbon labels. The playfield, previews and style thumbnails stay dark and calm for long editing. Follows the system's light or dark setting. Fonts (M PLUS Rounded 1c, IBM Plex Sans) are bundled, so nothing is loaded from the internet.
+- **Every key count from 1K to 18K** is a key on the Generate screen (11K, 13K, 15K and 17K were missing), with a line saying what the generator knows about it: ranked charts of that key count where there are some (4K style; 4K, 6K and 7K shape mixes; 7K chord sizes), what it borrows otherwise (8K and up: chords sized like ranked 7K), and which hand takes the middle column of odd key counts. All 18 generate valid charts with Quick rules, and from 3K up hit a 4★ target within 0.1★ on a test song.
 - **Your own artwork** on the Generate screen: drop or choose a picture (PNG, JPG, WebP) and it fills the right half of the landing screen, with framing presets (left, center, right, face top). It is kept in this browser only and never uploaded; *Remove artwork* deletes it. A small round crop of it appears beside the result and next to tap tempo in the editor. maniamap ships no character art.
 
 ### Editor

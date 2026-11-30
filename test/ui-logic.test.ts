@@ -36,3 +36,14 @@ describe('chart report', () => {
     expect(parseOsu(r.osu).notes.length).toBe(400);
   });
 });
+
+describe('key count basis (Generate screen)', () => {
+  it('describes every key count from 1K to 18K, own data where there is some', async () => {
+    const { keyBasis } = await import('../src/ui/keybasis');
+    for (let k = 1; k <= 18; k++) expect(keyBasis(k).length, `${k}K`).toBeGreaterThan(10);
+    expect(keyBasis(4)).toMatch(/ranked 4K charts/);
+    expect(keyBasis(7)).toMatch(/chord sizes/);
+    expect(keyBasis(13)).toMatch(/7K/);
+    expect(keyBasis(1)).toMatch(/rhythm only/);
+  });
+});
