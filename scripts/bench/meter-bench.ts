@@ -9,7 +9,7 @@
  * downbeat lands on one of the ranked bar lines, within a quarter beat) where the meter is right;
  * chance for the downbeat is 1/meter. --grid searches the weights and the 3/4 ratio on these songs.
  */
-import { readdirSync, existsSync } from 'node:fs';
+import { readdirSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -30,8 +30,9 @@ function decode(path: string): Float32Array {
 }
 
 interface Sec { song: string; meter: number; low: number[]; flux: number[]; change: number[]; beatMs: number; times: number[]; barStart: number }
-const secs: Sec[] = [];
-const songs = readdirSync(dir).sort().slice(0, nSongs);
+const cache = opt('cache', '');
+const secs: Sec[] = cache && existsSync(cache) ? JSON.parse(readFileSync(cache, 'utf8')) : [];
+const songs = secs.length ? [] : readdirSync(dir).filter((s) => statSync(join(dir, s)).isDirectory()).sort().slice(0, nSongs);
 let done = 0;
 for (const s of songs) {
   const d = join(dir, s);
@@ -52,6 +53,9 @@ for (const s of songs) {
   }
   if (++done % 25 === 0) process.stderr.write(`${done} songs, ${secs.length} sections\n`);
 }
+
+if (cache && songs.length) writeFileSync(cache, JSON.stringify(secs));
+console.log(`${new Set(secs.map((x) => x.song)).size} songs, ${secs.length} sections`);
 
 function evaluate(w: { low: number; flux: number; change: number }, ratio: number) {
   let ok = 0, n3 = 0, hit3 = 0, call3 = 0, right3 = 0, db = 0, dbN = 0, chance = 0;
