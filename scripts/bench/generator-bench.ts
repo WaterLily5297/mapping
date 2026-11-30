@@ -28,7 +28,7 @@ import { parseOsu, getKeys, isLN, type Beatmap } from '../../src/core/beatmap';
 import { redLines } from '../../src/core/timing';
 import { analyze } from '../../src/automap/analysis';
 import { percussiveOnsets } from '../../src/automap/percussive';
-import { _setCoherentFigures } from '../../src/automap/patternize';
+import { _setCoherentFigures, _setStreamPreference } from '../../src/automap/patternize';
 import { analyzeShapes, shapeMixOf, MIX_SHAPES } from '../../src/analysis/shapes';
 import { rankedShapeDefault } from '../../src/ui/shapemix';
 import { generateForStars, calibrateShapeMix, _setEnergyChordsAfterSearch } from '../../src/automap/target';
@@ -55,6 +55,7 @@ if (argv.includes('--no-fit-chords')) _setFitChordsToKeys(false);
 if (argv.includes('--chord-by-energy')) _setChordByEnergy(true);
 if (argv.includes('--grid-targets')) _setGridTargets(true);
 if (argv.includes('--coherent')) _setCoherentFigures(true);
+if (opt('stream-hand') || opt('stream-local')) _setStreamPreference(Number(opt('stream-hand') ?? 40), Number(opt('stream-local') ?? 0));
 if (opt('chords-from-7k-at')) _setChordsFrom7KAt(Number(opt('chords-from-7k-at')));
 // --rhythm-prior BETA [--prior-k K] --db FILES: rhythm prior from ranked example measures (training songs)
 if (opt('rhythm-prior')) _setRhythmPrior((opt('db') ?? '').split(',').filter(Boolean).flatMap((f) => JSON.parse(readFileSync(f, 'utf8')) as ExampleMeasure[]), Number(opt('rhythm-prior')), Number(opt('prior-k') ?? 8));

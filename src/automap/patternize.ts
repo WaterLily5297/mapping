@@ -26,6 +26,8 @@ export function _setRepeatScale(v: number) { REPEAT_SCALE = v; }
  *  its size, brackets are interleaved pairs; otherwise rows only borrow the figure's columns at the
  *  size the rhythm stage planned, which reads as a loose chordstream (docs/research.md) */
 let COHERENT_FIGURES = false;
+let STREAM_HAND_MS = 40, STREAM_LOCAL_MS = 0;
+export function _setStreamPreference(handMs: number, localMs: number) { STREAM_HAND_MS = handMs; STREAM_LOCAL_MS = localMs; }
 export function _setCoherentFigures(on: boolean) { COHERENT_FIGURES = on; }
 
 export type Style = 'balanced' | 'stream' | 'jumpstream' | 'chordjack' | 'tech' | 'ln';
@@ -335,8 +337,13 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
       case 'stream': case 'jumpstream': {
         // least recently used columns, other hand first
         const lastHand = prev.length ? handOfK(prev[0]) : -1;
+        // research knobs: the push to the other hand (ms of "recency" per same-hand column) and lane
+        // locality (ms per lane from the previous row's centre); ranked charts move less and switch
+        // hands less than generated ones (docs/research.md)
+        const pc = prev.length ? prev.reduce((x, y) => x + y, 0) / prev.length : (K - 1) / 2;
+        const key = (c: number) => lastHit[c] + (handOfK(c) === lastHand ? STREAM_HAND_MS : 0) + STREAM_LOCAL_MS * Math.abs(c - pc);
         const order = [...Array(K).keys()].filter((c) => !prev.includes(c))
-          .sort((a, b) => (lastHit[a] - lastHit[b]) + (handOfK(a) === lastHand ? 40 : 0) - (handOfK(b) === lastHand ? 40 : 0) + (rand() - 0.5) * 30);
+          .sort((a, b) => key(a) - key(b) + (rand() - 0.5) * 30);
         return { cols: order, jackOk: false };
       }
       default:

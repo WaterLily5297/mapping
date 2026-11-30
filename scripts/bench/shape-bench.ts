@@ -17,7 +17,7 @@ import { parseOsu, getKeys, isLN, type Beatmap } from '../../src/core/beatmap';
 import { redLines } from '../../src/core/timing';
 import { analyze } from '../../src/automap/analysis';
 import { generateFromAnalysis, _setPlaceTrace } from '../../src/automap/generate';
-import { _setCoherentFigures } from '../../src/automap/patternize';
+import { _setCoherentFigures, _setStreamPreference } from '../../src/automap/patternize';
 import { generateForStars } from '../../src/automap/target';
 import { starRating } from '../../src/analysis/difficulty';
 import { analyzeShapes, SHAPES, MIX_SHAPES, shapeMixOf, type Shape } from '../../src/analysis/shapes';
@@ -27,6 +27,7 @@ const argv = process.argv.slice(2);
 const opt = (k: string, d: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
 const mode = argv[0], dir = argv[1], K = Number(opt('keys', '7'));
 if (argv.includes('--coherent')) _setCoherentFigures(true);
+_setStreamPreference(Number(opt('stream-hand', '40')), Number(opt('stream-local', '0')));
 function decode(path: string): Float32Array {
   const r = spawnSync('ffmpeg', ['-v', 'error', '-i', path, '-ac', '1', '-ar', '22050', '-f', 'f32le', '-'], { maxBuffer: 1 << 30 });
   const b = r.stdout as Buffer;
