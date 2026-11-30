@@ -114,3 +114,34 @@ export function annotateMeters(a: Analysis, lines: { time: number; beatLength: n
     return m ? { ...l, detectedMeter: m.meter, downbeat: m.downbeat, meterConfidence: m.confidence } : { ...l };
   });
 }
+
+/** a part of the song whose bars sound like another meter than the chart's red line says */
+export interface MeterChange { t0: number; t1: number; meter: 3 | 4; chartMeter: number; downbeat: number; confidence: number }
+/** meter scan windows: 32 beats, 16 apart; a change needs two windows in a row this confident */
+export let SCAN_BEATS = 32, SCAN_CONF = 0.4;
+export function _setMeterScan(beats: number, conf: number) { SCAN_BEATS = beats; SCAN_CONF = conf; }
+
+/** windows (32 beats, 16 apart) of each red line's section whose meter differs from the line's, merged */
+export function meterScan(a: Analysis, lines: { time: number; beatLength: number; meter: number }[]): MeterChange[] {
+  const ls = [...lines].filter((l) => l.beatLength > 0).sort((x, y) => x.time - y.time);
+  const out: MeterChange[] = [];
+  ls.forEach((l, i) => {
+    const end = Math.min(a.durationMs, ls[i + 1]?.time ?? a.durationMs);
+    const win = SCAN_BEATS * l.beatLength, hop = win / 2;
+    const flagged: { t0: number; t1: number; m: MeterEstimate }[] = [];
+    for (let t0 = Math.max(0, l.time); t0 + win * 0.75 <= end; t0 += hop) {
+      const m = estimateMeter(a, l.time, l.beatLength, t0, Math.min(end, t0 + win));
+      if (m && m.meter !== l.meter && (l.meter === 3 || l.meter === 4) && m.confidence >= SCAN_CONF) flagged.push({ t0, t1: Math.min(end, t0 + win), m });
+      else flagged.push({ t0, t1: t0, m: null as unknown as MeterEstimate });
+    }
+    // two flagged windows in a row (they overlap by half) make a change; neighbours merge
+    for (let j = 0; j + 1 < flagged.length; j++) {
+      const x = flagged[j], y = flagged[j + 1];
+      if (!x.m || !y.m || x.m.meter !== y.m.meter) continue;
+      const last = out[out.length - 1];
+      if (last && last.meter === x.m.meter && x.t0 <= last.t1) { last.t1 = Math.max(last.t1, y.t1); last.confidence = Math.max(last.confidence, y.m.confidence); }
+      else out.push({ t0: x.t0, t1: y.t1, meter: x.m.meter, chartMeter: l.meter, downbeat: x.m.downbeat, confidence: Math.min(x.m.confidence, y.m.confidence) });
+    }
+  });
+  return out;
+}
