@@ -26,8 +26,18 @@ export function _setRepeatScale(v: number) { REPEAT_SCALE = v; }
  *  its size, brackets are interleaved pairs; otherwise rows only borrow the figure's columns at the
  *  size the rhythm stage planned, which reads as a loose chordstream (docs/research.md) */
 let COHERENT_FIGURES = false;
-let STREAM_HAND_MS = 40, STREAM_LOCAL_MS = 0, STREAM_RUN = 0;
-export function _setStreamPreference(handMs: number, localMs: number, run = 0) { STREAM_HAND_MS = handMs; STREAM_LOCAL_MS = localMs; STREAM_RUN = run; }
+/**
+ * How streams and jumpstreams pick columns: least recently used first, pushed to the other hand by
+ * `hand` ms of recency, pulled towards the previous row by `local` ms per lane, and switched to the
+ * other hand after `run` one-hand rows (0 = no limit). 7K: 100 / 60 / 2. On 60 held-out 7K songs the
+ * charts' shapes came closer to the ranked charts (0.308 -> 0.270, 30 songs closer, 10 further), hand
+ * alternation 0.78 -> 0.59 (ranked 0.60), lane movement 0.35 -> 0.29 (0.27), star error 0.029 -> 0.025,
+ * rhythm and pattern mix unchanged; dirt 73 -> 78 (ranked 106). 4K and 6K: no gain, so the old rule.
+ */
+const STREAM_PREFERENCE: Record<number, { hand: number; local: number; run: number }> = { 7: { hand: 100, local: 60, run: 2 } };
+let STREAM_OVERRIDE: { hand: number; local: number; run: number } | null = null;
+/** benchmarks only: one setting for every key count */
+export function _setStreamPreference(handMs: number, localMs: number, run = 0) { STREAM_OVERRIDE = { hand: handMs, local: localMs, run }; }
 export function _setCoherentFigures(on: boolean) { COHERENT_FIGURES = on; }
 
 export type Style = 'balanced' | 'stream' | 'jumpstream' | 'chordjack' | 'tech' | 'ln';
@@ -171,6 +181,8 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
   const K = o.keys;
   // the middle column of an odd key count: shared (neither hand, the default) or one hand's
   const midCol = K % 2 === 1 ? (K - 1) / 2 : -1;
+  const streamPref = STREAM_OVERRIDE ?? STREAM_PREFERENCE[K] ?? { hand: 40, local: 0, run: 0 };
+  const STREAM_HAND_MS = streamPref.hand, STREAM_LOCAL_MS = streamPref.local, STREAM_RUN = streamPref.run;
   const handOfK = (c: number): -1 | 0 | 1 => (c === midCol && o.middleHand !== undefined ? o.middleHand : handOf(c, K));
   const { beatLen, rand, style } = o;
   // never a fast jack (<= 1/4 beat or 90 ms) ...

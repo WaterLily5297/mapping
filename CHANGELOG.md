@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Generate
+- **7K streams move like a ranked mapper's.** Quick rules' streams and jumpstreams jumped across the lanes and switched hands on almost every row (lane movement 0.35 of the lane range between rows, hand switches on 78% of one-hand rows; ranked 7K charts 0.27 and 60%). They now prefer columns near the previous row, switch hands after two one-hand rows and keep chords to two notes per hand. On 60 held-out 7K songs the charts' shapes came closer to the ranked charts (30 songs closer, 10 further), the star target is hit more closely (error 0.029 → 0.025) and rhythm and pattern mix are unchanged; charts stay cleaner than the ranked ones. 4K and 6K are unchanged (no gain there).
+
 ## 1.5.0 — 2026-11-30
 
 ### Generate

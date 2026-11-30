@@ -265,3 +265,20 @@ describe('key layouts and shape mix', () => {
     expect(c.mix.jumptrill).toBeGreaterThan(0.25);
   });
 });
+
+describe('7K stream columns', () => {
+  it('stay closer to the previous row and switch hands less often than the old rule, without overloading a hand', async () => {
+    const { generateForStars } = await import('../src/automap/target');
+    const { _setStreamPreference } = await import('../src/automap/patternize');
+    const { analyzeShapes } = await import('../src/analysis/shapes');
+    const { dirt: dirtOf } = await import('../src/tools/cleanliness');
+    const base = { keys: 7, targetStars: 4.5, style: 'auto' as const, seed: 5, lnRatio: 0, bpm: 165, offset: 0 };
+    const now = generateForStars(a, base).map;
+    _setStreamPreference(40, 0, 0);
+    const old = generateForStars(a, base).map;
+    _setStreamPreference(100, 60, 2); // the 7K default, set explicitly so the override does not leak
+    expect(analyzeShapes(now).dims.handAlternation).toBeLessThan(analyzeShapes(old).dims.handAlternation);
+    expect(analyzeShapes(now).dims.movement).toBeLessThan(analyzeShapes(old).dims.movement);
+    expect(dirtOf(now).handOverload).toBeLessThanOrEqual(dirtOf(old).handOverload + 1);
+  });
+});
