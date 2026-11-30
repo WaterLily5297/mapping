@@ -17,7 +17,8 @@ import { gridTicksFor, gridDivisors, rhythmContext, tickFeatures, rhythmScore } 
 import { RHYTHM_MODEL, RHYTHM_MODELS_BY_KEYS } from './rhythmmodel';
 import { chordTarget, chordTargetByEnergy, chordSizeAt } from './chordtargets';
 import { gridTarget, tickClass } from './gridtargets';
-import type { ShapeMix } from '../analysis/shapes';
+import { MIX_SHAPES, type ShapeMix } from '../analysis/shapes';
+import { predictShapes } from './shapemodel';
 import { rhythmPrior, type ExampleMeasure } from './retrieval';
 import { lnConvert } from '../tools/lnconvert';
 import { placeLongNotes } from './longnotes';
@@ -55,6 +56,9 @@ export interface AutoMapOptions {
    *  a scratch lane with its own sparse notes, the rest a 7K chart; SpecialStyle 1); even key counts
    *  from 8K: 'coop' (two half-width charts side by side, one per player, each at the target stars) */
   layout?: KeyLayout;
+  /** shapes follow the music section by section: each measure's family weights come from the shape
+   *  model (shapemodel.ts), corrected per shape by shapeWeights / shapeMix when the loop set them */
+  autoShapes?: boolean;
   difficulty?: Difficulty;
   /** pattern style: auto (default in the app), balanced, stream, jumpstream, chordjack, tech, ln */
   style?: StyleChoice;
@@ -225,6 +229,18 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   const measureStyles = auto
     ? autoStyles(a, offset, beatLen, keys, opts.targetStars ?? TIER_STARS[diff], opts.jackBias ?? 0, songMs, opts.speedBias ?? 0, measures)
     : null;
+  // section-by-section shapes: the shape model's prediction per measure, smoothed over neighbours,
+  // scaled per shape so the song as a whole meets the target
+  const shapeRows = opts.autoShapes ? measureShapeMix(a, offset, beatLen, keys, opts.targetStars ?? TIER_STARS[diff], songMs) : null;
+  // the model decides where each shape goes; the target (or the loop's corrected weights) decides how much
+  const shapeAvg = shapeRows ? songShapeMixOf(shapeRows) : null;
+  const shapeTarget = opts.shapeWeights ?? opts.shapeMix;
+  const shapeGain = MIX_SHAPES.map((k) => (shapeTarget && shapeAvg ? Math.max(0, shapeTarget[k] ?? 0) / Math.max(1e-3, shapeAvg[k] ?? 0) : 1));
+  const rowMixAt = (t: number): Partial<Record<Family, number>> | undefined => {
+    if (!shapeRows) return undefined;
+    const p = shapeRows[Math.max(0, Math.min(shapeRows.length - 1, Math.floor((t - offset) / (beatLen * 4) + 1e-6)))];
+    return shapeFamilyWeights(Object.fromEntries(MIX_SHAPES.map((k, i) => [k, p[i] * shapeGain[i]])) as Partial<ShapeMix>);
+  };
   const styleAt = (t: number): StyleDef => {
     if (!measureStyles) return style;
     if (measures) {
@@ -340,7 +356,7 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
     if (dt < lbt / 3 && style.chordScale <= 1.1 && chordSize > Math.max(2, Math.floor(keys / 2)) && rand() < 0.85 - 0.5 * speed) chordSize = Math.max(2, Math.floor(keys / 2));
     // speed escalation: hands (3-note chords in 4K) on strong stream rows
     if (speed > 0 && dt < lbt / 3 && chordSize === 2 && maxChord >= 3 && g.beatFrac === 0 && rand() < speed * 0.15) chordSize = 3;
-    plan.push({ t, size: chordSize, centroid: g.centroid, beatFrac: g.beatFrac, beatIndex: g.beatIndex, style: measureStyles ? style : undefined });
+    plan.push({ t, size: chordSize, centroid: g.centroid, beatFrac: g.beatFrac, beatIndex: g.beatIndex, style: measureStyles ? style : undefined, mix: rowMixAt(t) });
     prevTime = t;
   }
 
@@ -373,7 +389,7 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   const mixW = opts.shapeWeights ?? opts.shapeMix;
   const placed = placeColumns(plan, {
     trace: famTrace,
-    ...(mixW ? { coherent: true, shapeMix: shapeFamilyWeights(mixW) } : {}),
+    ...(mixW || shapeRows ? { coherent: true, shapeMix: shapeFamilyWeights(mixW ?? songShapeMixOf(shapeRows!)) } : {}),
     keys, beatLen, style, rand, pitchFollow: opts.pitchFollow ?? (dir === 'stereo' ? 0.8 : 0.5), beatAt,
     ...(opts.layout === 'middle-left' ? { middleHand: 0 as const } : opts.layout === 'middle-right' ? { middleHand: 1 as const } : {}),
     // top-end speed (7.5+ stars): 1/4-beat minijacks, as in the hardest ranked streams; without them
@@ -820,4 +836,23 @@ export function withScratch(a: Analysis, inner: Beatmap): Beatmap {
   });
   map.notes = sortNotes(map.notes);
   return map;
+}
+
+/** the shape model's shares per measure (4 beats from `offset`), smoothed over -1..+1 measures; null without a model */
+export function measureShapeMix(a: Analysis, offset: number, beatLen: number, keys: number, stars: number, durationMs: number): number[][] | null {
+  const ctx = songContext(a, detectOnsets(a, 0.5));
+  const len = beatLen * 4, n = Math.max(1, Math.ceil((durationMs - offset) / len));
+  const raw: (number[] | null)[] = Array.from({ length: n }, (_, m) => predictShapes(measureFeatures(ctx, offset + m * len, offset + (m + 1) * len, 4, 60000 / beatLen, stars, keys), keys));
+  if (raw.some((r) => !r)) return null;
+  const rows = raw as number[][];
+  return rows.map((_, m) => MIX_SHAPES.map((__, c) => {
+    let sum = 0, w = 0;
+    for (let d = -1; d <= 1; d++) { const r = rows[m + d]; if (!r) continue; const wt = d === 0 ? 2 : 1; sum += r[c] * wt; w += wt; }
+    return sum / w;
+  }));
+}
+
+/** the song's average of per-measure shares, as a mix */
+export function songShapeMixOf(rows: number[][]): Partial<ShapeMix> {
+  return Object.fromEntries(MIX_SHAPES.map((k, i) => [k, rows.reduce((s, r) => s + r[i], 0) / Math.max(1, rows.length)])) as Partial<ShapeMix>;
 }

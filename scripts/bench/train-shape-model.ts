@@ -130,10 +130,11 @@ if (mode === 'extract') {
  * measures of training songs (beatmap set id % 3 != 0).
  */
 export interface ShapeModel { keys: number[]; mean: number[]; std: number[]; w: number[][] }
-export const SHAPE_MODEL: ShapeModel = ${JSON.stringify({ keys: KEYS, mean: mean.map((v) => +v.toFixed(5)), std: std.map((v) => +v.toFixed(5)), w: W.map((r) => r.map((v) => +v.toFixed(5))) })};
+export const SHAPE_MODEL: ShapeModel | null = ${JSON.stringify({ keys: KEYS, mean: mean.map((v) => +v.toFixed(5)), std: std.map((v) => +v.toFixed(5)), w: W.map((r) => r.map((v) => +v.toFixed(5))) })};
 
-/** predicted shape shares (MIX_SHAPES order) for one measure's style features */
-export function predictShapes(x: number[], keys: number, m: ShapeModel = SHAPE_MODEL): number[] {
+/** predicted shape shares (MIX_SHAPES order) for one measure's style features, or null without a model */
+export function predictShapes(x: number[], keys: number, m: ShapeModel | null = SHAPE_MODEL): number[] | null {
+  if (!m) return null;
   const kk = m.keys.reduce((best, k) => (Math.abs(k - keys) < Math.abs(best - keys) ? k : best), m.keys[0]);
   const f = [...x, ...m.keys.map((k) => (k === kk ? 1 : 0))].map((v, i) => (m.std[i] > 0 ? (v - m.mean[i]) / m.std[i] : v));
   const l = m.w.map((w) => w.reduce((acc, v, i) => acc + v * (f[i] ?? 0), 0));

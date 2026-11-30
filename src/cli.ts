@@ -96,6 +96,8 @@ auto-mapper:
            [--mix stream=20,jumptrill=30,...|ranked]  pattern mix (shapes: stream chordstream roll chordroll
                               trill jumptrill splittrill bracket anchor chordjack); 'ranked' = ranked charts'
                               mix for these keys and stars. Quick rules measures the shapes and corrects
+           [--auto-shapes]  shapes follow the music section by section (a model trained on ranked charts
+                              picks where each shape goes; --mix, if given, sets how much in total)
            [--energy-chords]  chords follow the song's energy (calm: single notes, climax: chords, as
                               ranked maps; 7K and 8K+, auto style; timing matches ranked maps a bit less)
            [--candidates 3]  quick rules: make N charts, keep the best by the quality score
@@ -1102,6 +1104,7 @@ async function main() {
         keys, difficulty: diff, style, timingPoints,
         bpm: num(a, 'bpm'), offset: num(a, 'offset'), divisor: num(a, 'divisor'),
         density: num(a, 'density'), lnRatio: num(a, 'ln'), maxChord: num(a, 'max-chord'), energyChords: a['energy-chords'] === true || a['energy-chords'] === 'true' ? true : undefined,
+        autoShapes: a['auto-shapes'] === true || a['auto-shapes'] === 'true' ? true : undefined,
         layout: typeof a.layout === 'string' ? (layoutsFor(keys).includes(a.layout as KeyLayout) ? (a.layout as KeyLayout) : die(`--layout ${a.layout} is not available for ${keys}K (${layoutsFor(keys).join(', ')})`)) : undefined,
         shapeMix: typeof a.mix === 'string' ? (a.mix === 'ranked' ? rankedShapeDefault(keys, targetStars ?? 3.5)?.mix : parseMix(a.mix)) : undefined,
         pitchFollow: num(a, 'pitch'), direction, seed: num(a, 'seed'),

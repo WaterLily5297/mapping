@@ -121,6 +121,8 @@ export interface PlannedRow {
   beatIndex: number;
   /** style of this row's section (auto style); falls back to PlaceOptions.style */
   style?: StyleDef;
+  /** family weights of this row's section (section-by-section shapes); falls back to PlaceOptions.shapeMix */
+  mix?: Partial<Record<Family, number>>;
 }
 
 export interface PlaceOptions {
@@ -365,7 +367,8 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
 
     if (cls === 'slow') state = null;
     else if (!state || rand() > 0.6 || !(o.shapeMix ? fitsMix(state.family, cls) : fits(state.family, cls)) || gs !== lastStyle) {
-      const mixW = o.shapeMix ? (Object.fromEntries(Object.entries(o.shapeMix).filter(([f, v]) => (v ?? 0) > 0 && fitsMix(f as Family, cls))) as Weights) : null;
+      const src = group[0].mix ?? o.shapeMix;
+      const mixW = src ? (Object.fromEntries(Object.entries(src).filter(([f, v]) => (v ?? 0) > 0 && fitsMix(f as Family, cls))) as Weights) : null;
       const w = mixW && Object.keys(mixW).length ? mixW : gs[cls];
       state = newState(weighted(w), Math.max(...group.map((r) => r.size)));
       stateId++;

@@ -13,6 +13,7 @@ import { MANIA_DESCRIPTORS } from '../ai/descriptors';
 import { MIX_SHAPES, SHAPE_INFO, type MixShape, type ShapeMix } from '../analysis/shapes';
 import { rankedShapeDefault, normalizeMix, mixToAiTags } from './shapemix';
 import { layoutsFor, type KeyLayout } from '../automap/generate';
+import { SHAPE_MODEL } from '../automap/shapemodel';
 import { defaultLora, aiDefaultsFor } from '../ai/defaults';
 import { rng } from '../core/rng';
 import { rebirthToOfficial } from '../tools/difficultyfit';
@@ -366,6 +367,10 @@ export function initStudio(deps: StudioDeps) {
       : 'Quick rules makes the chart, measures its shapes and corrects until they match';
   };
   $<HTMLInputElement>('st-mix-on').addEventListener('change', (e) => { mixState.on = (e.target as HTMLInputElement).checked; renderMix(); saveMix(); });
+  // section by section: only with a trained shape model
+  $('st-mix-music-row').hidden = !SHAPE_MODEL;
+  try { $<HTMLInputElement>('st-mix-music').checked = localStorage.getItem('maniamap.studio.mixmusic.v1') === '1'; } catch { /* storage unavailable */ }
+  $<HTMLInputElement>('st-mix-music').addEventListener('change', (e) => { try { localStorage.setItem('maniamap.studio.mixmusic.v1', (e.target as HTMLInputElement).checked ? '1' : '0'); } catch { /* storage unavailable */ } });
   $('st-mix-reset').addEventListener('click', () => { resetMix(); renderMix(); saveMix(); });
   $('st-mix-wrap').addEventListener('toggle', renderMix);
   keyBox.addEventListener('click', () => renderMix());
@@ -647,7 +652,11 @@ export function initStudio(deps: StudioDeps) {
       keys: state.keys, stars, style: state.style, bpm: state.tempo!.bpm, offset: state.tempo!.offset, seed, timing: state.timing ?? undefined,
       lnRatio: Number($<HTMLInputElement>('st-ln').value), pitchFollow: Number($<HTMLInputElement>('st-pitch').value),
       energyChords: $<HTMLInputElement>('st-energy').checked,
-      shapeMix: mixForRequest(),
+      // music decides and the sliders untouched: the song's own predicted mix is the target, not the key count's average
+      ...(() => {
+        const music = !!SHAPE_MODEL && mixState.on && $<HTMLInputElement>('st-mix-music').checked;
+        return { shapeMix: music && mixState.pristine ? undefined : mixForRequest(), autoShapes: music ? true : undefined };
+      })(),
       layout: layoutSel.value && layoutSel.value !== 'standard' ? (layoutSel.value as KeyLayout) : undefined,
       direction: $<HTMLSelectElement>('st-direction').value as GenRequest['direction'],
       metadata: { title, artist, creator: $<HTMLInputElement>('st-creator').value.trim() || 'maniamap', version: versionName(stars), audioFilename: state.songName },

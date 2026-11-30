@@ -9,12 +9,12 @@
  */
 import { type Beatmap, sortNotes } from '../core/beatmap';
 import type { Analysis } from './analysis';
-import { type AutoMapOptions, type Difficulty, generateFromAnalysis, songStyleProbs, loudnessForMap, _setChordByEnergy, withScratch } from './generate';
+import { type AutoMapOptions, type Difficulty, generateFromAnalysis, songStyleProbs, loudnessForMap, _setChordByEnergy, withScratch, measureShapeMix, songShapeMixOf } from './generate';
 import { STYLE_MODEL } from './stylemodel';
 import { starRating } from '../analysis/difficulty';
 import { fitDifficulty } from '../tools/difficultyfit';
 import { chartQuality } from './quality';
-import { detectOnsets } from './analysis';
+import { detectOnsets, estimateTempo } from './analysis';
 import { analyzeShapes, shapeMixOf, MIX_SHAPES, type ShapeMix } from '../analysis/shapes';
 
 const TIERS: Difficulty[] = ['easy', 'normal', 'hard', 'insane', 'expert'];
@@ -172,6 +172,12 @@ export function generateBestOf(
 ): TargetResult & { quality: number; candidates: number } {
   const onsets = detectOnsets(a, 0.6);
   const base = opts.seed ?? 7;
+  // section-by-section shapes without a mix of the player's: the model's own song average is the target
+  if (opts.autoShapes && !opts.shapeMix) {
+    const tempo = opts.bpm ? { bpm: opts.bpm, offset: opts.offset ?? 0 } : estimateTempo(a);
+    const rows = measureShapeMix(a, tempo.offset, 60000 / tempo.bpm, opts.keys, opts.targetStars, a.rms.length * a.frameDur * 1000);
+    if (rows) opts = { ...opts, shapeMix: songShapeMixOf(rows) };
+  }
   // a shape mix: correct the family weights on the first seed, then use them for every candidate
   if (opts.shapeMix && !opts.shapeWeights) opts = { ...opts, shapeWeights: calibrateShapeMix(a, opts, 3).weights };
   const mixTarget = opts.shapeMix ? MIX_SHAPES.map((s) => Math.max(0, opts.shapeMix?.[s] ?? 0)) : null;
