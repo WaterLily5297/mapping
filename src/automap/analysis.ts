@@ -37,7 +37,7 @@ import { TEMPO_FAMILY_MODEL } from './tempofamily';
 
 // ---------------------------------------------------------------- FFT
 
-function fftInPlace(re: Float64Array, im: Float64Array): void {
+export function fftInPlace(re: Float64Array, im: Float64Array): void {
   const n = re.length;
   for (let i = 1, j = 0; i < n; i++) {
     let bit = n >> 1;

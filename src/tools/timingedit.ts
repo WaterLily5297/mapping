@@ -164,11 +164,12 @@ export interface RangeMergeResult {
  * to the last 1/divisor grid tick (of the chart's red line in force there) at or before hi or before the next staying note in its column, and
  * becomes a plain note if less than one step is left. Timing points are not touched.
  */
-export function mergeRange(map: Beatmap, gen: Beatmap, lo: number, hi: number, divisor = 4): RangeMergeResult {
+export function mergeRange(map: Beatmap, gen: Beatmap, lo: number, hi: number, divisor = 4, opts: { keepExisting?: boolean } = {}): RangeMergeResult {
   const keys = getKeys(map);
   const step = stepAt(map, divisor), floorTick = floorToGrid(map, divisor);
   const inR = (t: number) => t >= lo && t <= hi;
-  const replaced = (n: Note) => inR(n.time) && (n.endTime === undefined || n.endTime <= hi);
+  // keepExisting: the chart's notes in the range stay too (new notes only fill free spots)
+  const replaced = (n: Note) => !opts.keepExisting && inR(n.time) && (n.endTime === undefined || n.endTime <= hi);
   const stay = map.notes.filter((n) => !replaced(n));
   const removed = map.notes.length - stay.length;
   const byCol: Note[][] = Array.from({ length: keys }, () => []);
