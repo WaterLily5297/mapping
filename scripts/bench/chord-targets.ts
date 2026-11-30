@@ -4,18 +4,23 @@
  * each song once, maps with under 20% long notes and one red line. Writes src/automap/chordtargets.ts,
  * which the generator uses to size chords in auto style.
  *
- *   npx tsx scripts/bench/chord-targets.ts DATA_DIR [DATA_DIR...] [--dry]
+ *   npx tsx scripts/bench/chord-targets.ts DATA_DIR [DATA_DIR...] [--dry] [--keys 5,8,9 --min 8]
+ * --keys measures only these key counts and keeps the other entries of chordtargets.ts as they are;
+ * --min sets the maps a star range needs (default 15).
  */
 import { readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseOsu, getKeys, isLN } from '../../src/core/beatmap';
 import { redLines } from '../../src/core/timing';
 import { starRating } from '../../src/analysis/difficulty';
-import { CHORD_STAR_BINS } from '../../src/automap/chordtargets';
+import { CHORD_STAR_BINS, CHORD_TARGETS } from '../../src/automap/chordtargets';
 
 const argv = process.argv.slice(2);
-const dirs = argv.filter((a) => !a.startsWith('--'));
-const KEYS = [4, 5, 6, 7, 8, 9, 10];
+const optv = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
+const dirs = argv.filter((a, i) => !a.startsWith('--') && !['--keys', '--min'].includes(argv[i - 1]));
+const ONLY = optv('keys')?.split(',').map(Number);
+const KEYS = ONLY ?? [4, 5, 6, 7, 8, 9, 10];
+const MIN = Number(optv('min') ?? 15);
 const binOf = (s: number) => { let b = 0; for (let i = 0; i < CHORD_STAR_BINS.length; i++) if (s >= CHORD_STAR_BINS[i]) b = i; return b; };
 const sum: Record<number, number[][]> = {}, count: Record<number, number[]> = {};
 for (const k of KEYS) { sum[k] = CHORD_STAR_BINS.map(() => new Array(k).fill(0)); count[k] = CHORD_STAR_BINS.map(() => 0); }
@@ -42,9 +47,9 @@ for (const dir of dirs) for (const set of readdirSync(dir).sort()) {
     count[k][b]++;
   }
 }
-const out: Record<number, (number[] | null)[]> = {};
+const out: Record<number, (number[] | null)[]> = ONLY ? { ...CHORD_TARGETS } : {};
 for (const k of KEYS) {
-  out[k] = sum[k].map((s, b) => (count[k][b] >= 15 ? s.map((v) => +(v / count[k][b]).toFixed(4)) : null));
+  out[k] = sum[k].map((s, b) => (count[k][b] >= MIN ? s.map((v) => +(v / count[k][b]).toFixed(4)) : null));
   console.log(`${k}K: maps per star range ${count[k].join(' ')}`);
   out[k].forEach((d, b) => { if (d) console.log(`   ${CHORD_STAR_BINS[b]}★+  ${d.map((v) => v.toFixed(2)).join(' ')}`); });
 }

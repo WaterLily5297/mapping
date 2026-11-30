@@ -18,6 +18,8 @@
  * --min-stars X benchmarks each song's hardest difficulty instead (songs with one of X stars or more).
  * --detect lets the generator detect the tempo (as the app does) instead of using the ranked timing.
  * --multi benchmarks only maps with tempo changes, generated with all their red lines.
+ * --heldout-id only songs with set id % 3 == 0 (the training tables use the others).
+ * --own-chords 5,8 sizes these key counts' chords by their own ranked distribution.
  * --ln X sets the long-note ratio (the app's default is 0.25; 0 if not given).
  * --contrast X sets the loudness contrast strength (see scripts/bench/contour.ts).
  */
@@ -36,7 +38,7 @@ import { _setRepeatScale } from '../../src/automap/patternize';
 import { generateByRetrieval, transferColumns, type ExampleMeasure } from '../../src/automap/retrieval';
 import { breakFastJacks, fixOverlaps } from '../../src/tools/transforms';
 import { fitDifficulty } from '../../src/tools/difficultyfit';
-import { loudnessForMap } from '../../src/automap/generate';
+import { loudnessForMap, _setOwnChordKeys } from '../../src/automap/generate';
 let exampleDb: ExampleMeasure[] | undefined;
 import { _setLnLengthBias } from '../../src/automap/longnotes';
 import { _setContrastSource, _setMinijackStarsLowKeys, _setChordTargets, _setExpression, _setFitChordsToKeys, _setChordByEnergy, _setGridTargets, _setChordsFrom7KAt, _setRhythmPrior } from '../../src/automap/generate';
@@ -51,6 +53,8 @@ const opt = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? a
 if (opt('contrast-source')) _setContrastSource(opt('contrast-source') as 'auto' | 'energy' | 'loudness');
 if (opt('minijack-stars')) _setMinijackStarsLowKeys(Number(opt('minijack-stars')));
 if (argv.includes('--no-chord-targets')) _setChordTargets(false);
+// --own-chords 5,8,9: these key counts use their own ranked chord sizes (chordtargets.ts) instead of borrowing 7K's / none
+if (opt('own-chords')) _setOwnChordKeys(opt('own-chords')!.split(',').map(Number));
 if (argv.includes('--no-fit-chords')) _setFitChordsToKeys(false);
 if (argv.includes('--chord-by-energy')) _setChordByEnergy(true);
 if (argv.includes('--grid-targets')) _setGridTargets(true);
@@ -157,6 +161,8 @@ const holdout = Number(opt('holdout') ?? 0);
 for (const [setIdx, set] of sets.entries()) {
   if (rows.length >= max) break;
   if (holdout && setIdx % holdout !== 0) continue; // only songs the style model did not see
+  // --heldout-id: only songs the chord / shape tables were not built from (beatmap set id % 3 == 0)
+  if (argv.includes('--heldout-id') && Number(set.split(' ')[0]) % 3 !== 0) continue;
   const dir = join(dataDir, set);
   let files: string[];
   try { files = readdirSync(dir); } catch { continue; }
