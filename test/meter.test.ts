@@ -153,3 +153,23 @@ describe('pulse readings', () => {
     }
   });
 });
+
+describe('meter changes inside a section', () => {
+  it('finds bars of 3 after 4/4 at the same tempo, and nothing in a steady song', async () => {
+    const { meterScan } = await import('../src/automap/meter');
+    const beat = 60 / 128;
+    const a4 = song(30, 128, 4).pcm;
+    // the 3/4 part continues the beat grid: its first beat lands on the next beat after 30 s
+    const first = Math.ceil((30 - 0.5) / beat) * beat + 0.5 - 30;
+    const a3 = song(20, 128, 3, 0, first).pcm;
+    const pcm = new Float32Array(a4.length + a3.length);
+    pcm.set(a4); pcm.set(a3, a4.length);
+    const a = analyze(pcm, SR);
+    const [line] = detectTiming(analyze(a4, SR));
+    const found = meterScan(a, [{ ...line, meter: 4 }]);
+    expect(found.some((m) => m.meter === 3 && m.t1 > 32000)).toBe(true);
+    expect(found.every((m) => m.t1 > 26000)).toBe(true); // nothing flagged well inside the 4/4 part
+    const steady = analyze(song(50, 128, 4).pcm, SR);
+    expect(meterScan(steady, [{ ...detectTiming(steady)[0], meter: 4 }])).toHaveLength(0);
+  });
+});

@@ -5,7 +5,7 @@ import {
 import { redLines, redLineAt } from '../core/timing';
 import { detectTiming, sliceAnalysis } from '../automap/tempomap';
 import { annotatePulse } from '../automap/pulse';
-import { annotateMeters } from '../automap/meter';
+import { annotateMeters, meterScan, type MeterChange } from '../automap/meter';
 import { checkTiming, flaggedSpans } from '../automap/timingcheck';
 import { proposeLocalFix } from '../automap/timingfix';
 import { diffTiming, diffSummary, applyTimingProposal, barStartTime, mergeRange, withRedLinesOf, chartRedLines, type ProposedLine, type TimingDiffKind } from '../tools/timingedit';
@@ -425,6 +425,7 @@ function renderProposal() {
 $('detect-timing').addEventListener('click', () => {
   if (!audio.samples) { status('Load an audio file first.'); return; }
   const forAudio = audioKey(), forChart = chartKey();
+  $<HTMLSelectElement>('tp-prop-meter').value = 'keep';
   status('Detecting timing… (the chart is not changed)');
   $<HTMLButtonElement>('detect-timing').disabled = true;
   setTimeout(() => {
@@ -482,7 +483,12 @@ $('check-timing').addEventListener('click', () => {
       const a = getAnalysis();
       if (!a) return;
       const c = checkTiming(a, reds);
-      const spans = flaggedSpans(c);
+      // grid problems and, separately, parts whose bars sound like another meter than the red line's
+      const meters = meterScan(a, reds);
+      const spans: { t0: number; t1: number; verdict: string; meter?: MeterChange }[] = [
+        ...flaggedSpans(c),
+        ...meters.map((m) => ({ t0: m.t0, t1: m.t1, meter: m, verdict: `bars of ${m.meter} here; the red line says ${m.chartMeter}/4` })),
+      ].sort((x, y) => x.t0 - y.t0);
       const box = $('tp-check');
       box.hidden = false;
       const off = Math.round(c.offsetMs);
@@ -502,7 +508,7 @@ $('check-timing').addEventListener('click', () => {
         const fixBtn = document.createElement('button');
         fixBtn.textContent = 'Propose a fix';
         fixBtn.title = 'Measure the tempo and beat of this part on its own and show the red lines that would fit it, for review';
-        fixBtn.addEventListener('click', (e) => { e.stopPropagation(); proposeFixFor(sp.t0, sp.t1); });
+        fixBtn.addEventListener('click', (e) => { e.stopPropagation(); if (sp.meter) proposeMeterFix(sp.meter); else proposeFixFor(sp.t0, sp.t1); });
         d.append(when, what, fixBtn);
         d.title = 'jump there';
         d.addEventListener('click', () => editor.seek(sp.t0));
@@ -513,6 +519,26 @@ $('check-timing').addEventListener('click', () => {
   }, 20);
 });
 
+/** a meter change: red lines at the same BPM, in the heard meter from its bar start, and back after the part */
+function proposeMeterFix(m: MeterChange) {
+  const a = getAnalysis();
+  if (!a) return;
+  const reds = chartRedLines(editor.map);
+  const at = redLineAt(editor.map, m.downbeat)!;
+  const bar = at.beatLength * m.meter;
+  const back = Math.round(m.downbeat + Math.max(1, Math.ceil((m.t1 - m.downbeat) / bar)) * bar);
+  const lines: ProposedLine[] = reds.map((r) => ({ time: Math.round(r.time), beatLength: r.beatLength }));
+  lines.push({ time: Math.round(m.downbeat), beatLength: at.beatLength, detectedMeter: m.meter, meterConfidence: m.confidence });
+  const nextRed = reds.find((r) => r.time > m.downbeat);
+  if (!nextRed || nextRed.time > back + at.beatLength) lines.push({ time: back, beatLength: at.beatLength, detectedMeter: m.chartMeter, meterConfidence: 1 });
+  lines.sort((x, y) => x.time - y.time);
+  proposal = { lines, fitNow: checkTiming(a, reds).onGrid, fitProposed: checkTiming(a, lines).onGrid, audioKey: audioKey(), chartKey: chartKey() };
+  $<HTMLSelectElement>('tp-prop-meter').value = 'detected';
+  renderProposal();
+  editor.seek(m.downbeat);
+  status(`Proposed ${m.meter}/4 from ${fmtTime(m.downbeat)}${lines.some((l) => l.time === back) ? ` back to ${m.chartMeter}/4 at ${fmtTime(back)}` : ''}, at the same BPM. Review it under Timing, then Apply or Cancel.`);
+}
+
 /** a local fix for one flagged part, shown in the same review table as detected timing */
 function proposeFixFor(t0: number, t1: number) {
   const a = getAnalysis();
@@ -520,6 +546,7 @@ function proposeFixFor(t0: number, t1: number) {
   const forAudio = audioKey(), forChart = chartKey();
   const reds = chartRedLines(editor.map);
   const fix = proposeLocalFix(a, reds, t0, t1);
+  $<HTMLSelectElement>('tp-prop-meter').value = 'keep';
   if (!fix) { status(`No better grid found for ${fmtTime(t0)}–${fmtTime(t1)}: free rhythm, or add the red lines by hand. The chart is unchanged.`); return; }
   proposal = {
     lines: annotateMeters(a, fix.lines.map((l) => ({ time: Math.round(l.time), beatLength: l.beatLength }))),
