@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 — 2026-11-30
 
 ### Generate
 - **Pattern mix**: choose how much of the chart should be stream, chordstream, roll, chord stair, trill, jumptrill, split trill, bracket, anchor and chordjack (Generate → Pattern mix; `automap --mix stream=20,jumptrill=30,...` or `--mix ranked`). The sliders start at what ranked charts of that key count and difficulty use (marked on each slider). Quick rules generates, measures the chart's shapes and corrects until they match, then shows target against result. With the AI engine a mix is sent as the closest style tags, which the model follows only loosely.
