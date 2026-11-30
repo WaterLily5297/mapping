@@ -88,16 +88,34 @@ if (mode === 'extract') {
   const W = Array.from({ length: C }, () => new Array(D).fill(0));
   const softmax = (x: number[]) => { const l = W.map((w) => w.reduce((acc, v, i) => acc + v * x[i], 0)); const m = Math.max(...l); const e = l.map((v) => Math.exp(v - m)); const t = e.reduce((a, b) => a + b, 0); return e.map((v) => v / t); };
   const Xtr = train.map(z), Xte = test.map(z);
-  const lr = 0.05, l2 = 1e-4, epochs = Number(opt('epochs') ?? 8);
+  const ce = (p: number[], y: number[]) => -y.reduce((acc, v, c) => acc + (v > 0 ? v * Math.log(Math.max(1e-9, p[c])) : 0), 0);
+  // reference: the mean shares of the training measures of the same key count and star range
+  const binOf = (st: number) => (st < 3 ? 0 : st < 5 ? 1 : st < 7 ? 2 : 3);
+  const avgBy = new Map<string, number[]>(), nBy = new Map<string, number>();
+  for (const sm of train) { const k = `${sm.keys}|${binOf(sm.stars)}`; const a = avgBy.get(k) ?? new Array(C).fill(0); sm.y.forEach((v, c) => { a[c] += v; }); avgBy.set(k, a); nBy.set(k, (nBy.get(k) ?? 0) + 1); }
+  for (const [k, a] of avgBy) avgBy.set(k, a.map((v) => Math.max(1e-4, v / nBy.get(k)!)));
+  const refCE = (set: Sample[]) => set.reduce((acc, sm) => acc + ce(avgBy.get(`${sm.keys}|${binOf(sm.stars)}`) ?? new Array(C).fill(1 / C), sm.y), 0) / set.length;
+  console.log(`reference (key count and star range average): train ${refCE(train).toFixed(4)}, held-out ${refCE(test).toFixed(4)}`);
+  // Adam on mini-batches
+  const lr = Number(opt('lr') ?? 0.01), l2 = 1e-5, epochs = Number(opt('epochs') ?? 15), B = 256;
+  const mW = W.map((r) => r.map(() => 0)), vW = W.map((r) => r.map(() => 0));
+  let step = 0;
   for (let ep = 0; ep < epochs; ep++) {
-    let loss = 0;
     const order = [...train.keys()].sort(() => Math.random() - 0.5);
-    for (const i of order) {
-      const x = Xtr[i], p = softmax(x), y = train[i].y;
-      loss -= y.reduce((acc, v, c) => acc + (v > 0 ? v * Math.log(Math.max(1e-9, p[c])) : 0), 0);
-      for (let c = 0; c < C; c++) { const g = p[c] - y[c]; for (let d = 0; d < D; d++) W[c][d] -= lr * (g * x[d] + l2 * W[c][d]); }
+    for (let b0 = 0; b0 < order.length; b0 += B) {
+      const G = W.map((r) => r.map(() => 0));
+      const batch = order.slice(b0, b0 + B);
+      for (const i of batch) { const x = Xtr[i], p = softmax(x), y = train[i].y; for (let c = 0; c < C; c++) { const g = p[c] - y[c]; for (let d = 0; d < D; d++) G[c][d] += g * x[d] / batch.length; } }
+      step++;
+      for (let c = 0; c < C; c++) for (let d = 0; d < D; d++) {
+        const g = G[c][d] + l2 * W[c][d];
+        mW[c][d] = 0.9 * mW[c][d] + 0.1 * g; vW[c][d] = 0.999 * vW[c][d] + 0.001 * g * g;
+        W[c][d] -= lr * (mW[c][d] / (1 - 0.9 ** step)) / (Math.sqrt(vW[c][d] / (1 - 0.999 ** step)) + 1e-8);
+      }
     }
-    console.log(`epoch ${ep + 1}: train cross-entropy ${(loss / train.length).toFixed(4)}`);
+    const trCE = train.reduce((acc, sm, i) => acc + ce(softmax(Xtr[i]), sm.y), 0) / train.length;
+    const teCE = test.reduce((acc, sm, i) => acc + ce(softmax(Xte[i]), sm.y), 0) / Math.max(1, test.length);
+    console.log(`epoch ${ep + 1}: cross-entropy train ${trCE.toFixed(4)}, held-out ${teCE.toFixed(4)}`);
   }
   // held-out: per song and key count, the measures' mean predicted mix vs the chart's mix (row-weighted)
   const tv = (a: number[], b: number[]) => a.reduce((acc, v, i) => acc + Math.abs(v - b[i]), 0) / 2;
