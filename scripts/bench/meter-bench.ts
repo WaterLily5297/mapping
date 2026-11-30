@@ -80,7 +80,7 @@ const fmt = (r: ReturnType<typeof evaluate>) => `sections ${r.n} (3/4: ${r.n3}) 
 
 const base = { low: Number(opt('low', '1')), flux: Number(opt('flux', '0.5')), change: Number(opt('change', '1')) };
 console.log(`always 4/4: meter acc ${(secs.filter((x) => x.meter === 4).length / secs.length * 100).toFixed(1)}%`);
-console.log(`given  ${JSON.stringify(base)} ratio ${opt('ratio', '1.25')}: ${fmt(evaluate(base, Number(opt('ratio', '1.25'))))}`);
+console.log(`given  ${JSON.stringify(base)} ratio ${opt('ratio', '1.5')}: ${fmt(evaluate(base, Number(opt('ratio', '1.5'))))}`);
 if (argv.includes('--grid')) {
   const rows: { w: typeof base; ratio: number; r: ReturnType<typeof evaluate>; obj: number }[] = [];
   for (const low of [0, 0.5, 1]) for (const flux of [0, 0.5, 1]) for (const change of [0, 0.5, 1, 2]) for (const ratio of [1, 1.25, 1.5, 2, 3]) {

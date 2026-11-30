@@ -29,7 +29,7 @@ export interface MeterEstimate {
 /** weights of the accent features: low band, full flux, sound change (tuned, meter-bench.ts) */
 export let ACCENT_WEIGHTS = { low: 1, flux: 0.5, change: 1 };
 /** 3/4 must score this much better than 4/4 to be chosen */
-export let THREE_RATIO = 1.25;
+export let THREE_RATIO = 1.5;
 export function _setMeterParams(w: Partial<typeof ACCENT_WEIGHTS>, ratio?: number) {
   ACCENT_WEIGHTS = { ...ACCENT_WEIGHTS, ...w };
   if (ratio !== undefined) THREE_RATIO = ratio;
