@@ -215,6 +215,20 @@ In 7K the shapes come much closer to the song's ranked chart, but the charts get
 - *From the mapper:* the same mapper's charts of other songs, as the target (leave the song out): 4K 0.270 vs 0.272 for the key/star average (1,088 charts), 7K 0.273 vs 0.250 (483); a random other mapper 0.337 / 0.318. Mapper style exists (better than another mapper) but predicts less than the average.
 - So a chart's shape mix varies in ways neither these audio features nor the mapper explain. The per-key-count, per-star default is close to the best fixed target; choosing differently per song is the player's call, which the mix panel gives them.
 
+**The AI engine's shapes** (`scripts/bench/ai-shapes.ts`: AI sections of earlier `compare-ai` runs, default settings, against the same windows of the ranked charts; raw AI output, before the star fit):
+
+| 7K | 6.9–10.3★: ranked | AI (6 songs × 4 seeds) | 2.3–4.3★: ranked | AI (6 × 3) |
+|---|---|---|---|---|
+| jumptrill | 0.23 | 0.27 | 0.14 | 0.09 |
+| anchor | 0.18 | 0.15 | 0.11 | 0.13 |
+| loose stream / chordstream | 0.13 / 0.27 | 0.06 / 0.16 | 0.31 / 0.18 | 0.27 / 0.32 |
+| chordjack | 0.06 | **0.20** | 0.14 | 0.07 |
+| lane movement | 0.26 | 0.25 | 0.33 | 0.29 |
+| jacks | 0.05 | **0.16** | 0.11 | 0.05 |
+| notes per row | 2.46 | 2.83 | 1.87 | 1.72 |
+
+At high stars the AI writes ranked-like figures and moves like a ranked mapper (Quick rules: jumptrill 0.08, movement 0.35), but jacks three times as often with heavier chords; at low stars it under-shoots (raw output below the target before the boost). Six songs per slice: a lead, not a basis for a change yet.
+
 ### 9. Key layouts
 `layout` (Generate → Advanced, `--layout`): odd key counts let the middle column count as the left or right hand when hands are balanced and chords split (7K at 4.5★: notes per hand with the middle column 1,187 / 971 for left, 945 / 1,235 for right; the effect is modest). 8K N+1: a 7K chart in columns 2–8 and a scratch lane with sparse notes on the strongest low-band hits, at least a beat apart, `SpecialStyle: 1` (one song: 142 scratch notes, 6%; stars on target after one correction for what the lane adds). Even key counts from 8K: co-op, one half-width chart per player at the target stars (12K at 4.5★: players 4.55 / 4.52; the whole chart rates 8.82, so the result shows each player's stars).
 
