@@ -149,6 +149,11 @@ for (const keys of KEYS) {
   console.log(`  proposal: ${await page.textContent('#tp-prop-summary')}`);
   for (const r of rows) console.log(`    ${r.join(' | ')}`);
   check(rows.length >= 2 && rows.some((r) => r[0] !== 'same'), 'the proposal shows the current and proposed red lines');
+  const fit = await page.textContent('#tp-prop-fit');
+  const [fitNow, fitProp] = (fit.match(/(\d+)%/g) ?? []).map((x) => Number(x.slice(0, -1)));
+  console.log(`  ${fit}`);
+  check(fitProp > fitNow, `the proposal fits the audio better than the chart's red lines (${fitNow}% → ${fitProp}%)`);
+  check(rows.every((r) => r.length === 5), 'each row says what the audio suggests for the bars');
   let now = await chart();
   check(JSON.stringify(now) === JSON.stringify(original), 'the chart is unchanged while the proposal is shown');
   if (shots && keys === 4) await page.screenshot({ path: join(shots, 'timing-proposal.png') });
@@ -159,6 +164,14 @@ for (const keys of KEYS) {
   await undo();
   now = await chart();
   check(JSON.stringify(now) === JSON.stringify(original), 'Cancel added no undo step (Undo changes nothing: the chart was just opened)');
+
+  // the grid check on the imported chart (its second red line is wrong) finds the part after the change
+  await page.click('#check-timing');
+  await page.waitForSelector('#tp-check:not([hidden])', { timeout: 120000 });
+  const flagged = await page.$$eval('#tp-check-list .item', (els) => els.map((e) => e.textContent));
+  console.log(`  grid check (imported): ${await page.textContent('#tp-check-summary')} ${flagged.join(' | ')}`);
+  check(flagged.length > 0 && flagged.some((f) => { const m = f.match(/^(\d+):(\d+)/); return m && Number(m[1]) * 60 + Number(m[2]) >= 36; }), 'the grid check flags the wrong section after the tempo change');
+  check(JSON.stringify(await chart()) === JSON.stringify(original), 'the grid check changes nothing');
 
   // 3. a proposal for an older version of the chart cannot be applied
   await page.click('#detect-timing');
@@ -183,6 +196,11 @@ for (const keys of KEYS) {
   check(JSON.stringify(applied.greens) === JSON.stringify(original.greens), 'the SV point is unchanged');
   check(applied.reds.every((r) => r.meter === 3), 'the imported 3/4 meter is kept');
   check(JSON.stringify(applied.notes) === JSON.stringify(original.notes), 'no note moved');
+  await page.click('#check-timing');
+  await page.waitForFunction(() => /Grid check/.test(document.getElementById('status').textContent), null, { timeout: 120000 });
+  const after = await page.$$eval('#tp-check-list .item', (els) => els.map((e) => e.textContent));
+  console.log(`  grid check (applied): ${await page.textContent('#tp-check-summary')} ${after.join(' | ')}`);
+  check(after.length < flagged.length, `after applying, fewer parts to look at (${flagged.length} → ${after.length})`);
   await undo();
   check(JSON.stringify(await chart()) === JSON.stringify(original), 'Undo restores the original timing');
   await redo();

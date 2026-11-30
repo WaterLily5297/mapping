@@ -408,3 +408,9 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .tp-diff tr.add .kind { color: var(--ok); }
 .tp-diff tr.remove .kind { color: var(--bad); }
 .tp-diff tr.remove td:not(.kind) { text-decoration: line-through; opacity: .7; }
+.tp-diff td.ear { color: var(--muted, #999); }
+.tp-diff td.ear.sure { color: inherit; }
+.tp-check { border: 1px solid var(--line-2); border-radius: 10px; padding: 6px 10px; margin: 6px 0; }
+.tp-check .item { font-size: 12px; font-variant-numeric: tabular-nums; }
+.tp-check .item .when { min-width: 92px; color: var(--warn); }
+.tp-check .item.ok .when { color: var(--ok); }

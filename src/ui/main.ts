@@ -4,7 +4,9 @@ import {
 } from '../core/beatmap';
 import { redLines, redLineAt } from '../core/timing';
 import { detectTiming } from '../automap/tempomap';
-import { diffTiming, diffSummary, applyTimingProposal, mergeRange, withRedLinesOf, chartRedLines, type ProposedLine, type TimingDiffKind } from '../tools/timingedit';
+import { annotateMeters } from '../automap/meter';
+import { checkTiming, flaggedSpans } from '../automap/timingcheck';
+import { diffTiming, diffSummary, applyTimingProposal, barStartTime, mergeRange, withRedLinesOf, chartRedLines, type ProposedLine, type TimingDiffKind } from '../tools/timingedit';
 import * as T from '../tools/transforms';
 import { analyze, analyzeStereo, type Analysis } from '../automap/analysis';
 import { generateFromAnalysis, loudnessForMap, type Difficulty, type StyleChoice, PRESETS } from '../automap/generate';
@@ -346,6 +348,9 @@ function getAnalysis(): Analysis | null {
 
 interface TimingProposal {
   lines: ProposedLine[];
+  /** share of the strong hits on the grid: the chart's red lines now, and the proposal */
+  fitNow: number | null;
+  fitProposed: number;
   /** what it was detected for: the audio, the chart, and the chart's red lines at the time */
   audioKey: string;
   chartKey: string;
@@ -369,7 +374,9 @@ function renderProposal() {
   box.hidden = !proposal;
   if (!proposal) return;
   const rows = diffTiming(editor.map, proposal.lines);
-  const meter4 = $<HTMLInputElement>('tp-prop-meter').checked;
+  const meterMode = $<HTMLSelectElement>('tp-prop-meter').value;
+  const pct = (x: number) => `${Math.round(x * 100)}%`;
+  $('tp-prop-fit').textContent = `Strong hits on the grid: ${proposal.fitNow === null ? '' : `now ${pct(proposal.fitNow)} → `}proposed ${pct(proposal.fitProposed)}.`;
   $('tp-prop-summary').textContent = `${proposal.lines.length} red line${proposal.lines.length === 1 ? '' : 's'}: ${diffSummary(rows)}`;
   const stale = proposalStale(proposal);
   $('tp-prop-stale').hidden = !stale;
@@ -383,9 +390,15 @@ function renderProposal() {
     tr.className = r.kind;
     const t = (r.proposed ?? r.current)!.time;
     const cur = r.current ? `${bpmText(r.current.beatLength)} ${r.current.meter}/4 @${Math.round(r.current.time)}` : '—';
-    const meter = r.current ? (meter4 ? 4 : r.current.meter) : meter4 ? 4 : (redLineAt(editor.map, t)?.meter ?? 4);
-    const prop = r.proposed ? `${bpmText(r.proposed.beatLength)} ${meter}/4 @${Math.round(r.proposed.time)}` : '—';
-    tr.innerHTML = `<td class="kind">${label[r.kind]}</td><td>${fmtTime(t)}</td><td>${cur}</td><td>${prop}</td>`;
+    const p = r.proposed;
+    const keepMeter = r.current ? r.current.meter : (redLineAt(editor.map, t)?.meter ?? 4);
+    const meter = meterMode === '4' ? 4 : meterMode === 'detected' && p?.detectedMeter ? p.detectedMeter : keepMeter;
+    const firstLine = p && p === proposal.lines[0];
+    const at = p ? (meterMode === 'detected' && p.detectedMeter && firstLine ? barStartTime(p, p.detectedMeter) : Math.round(p.time)) : 0;
+    const prop = p ? `${bpmText(p.beatLength)} ${meter}/4 @${at}` : '—';
+    const sure = (p?.meterConfidence ?? 0) >= 0.3;
+    const ear = p?.detectedMeter ? `${p.detectedMeter}/4, bar ${fmtTime(p.downbeat!)}${sure ? '' : ' (unsure)'}` : p ? 'too short to tell' : '';
+    tr.innerHTML = `<td class="kind">${label[r.kind]}</td><td>${fmtTime(t)}</td><td>${cur}</td><td>${prop}</td><td class="ear${sure ? ' sure' : ''}">${ear}</td>`;
     tr.addEventListener('click', () => editor.seek(t));
     body.append(tr);
   }
@@ -406,7 +419,14 @@ $('detect-timing').addEventListener('click', () => {
       const first = { ...lines[0] };
       if (first.time < 0) first.time += Math.ceil(-first.time / first.beatLength) * first.beatLength;
       lines[0] = { time: Math.round(first.time), beatLength: first.beatLength };
-      proposal = { lines: lines.map((l) => ({ time: Math.round(l.time), beatLength: l.beatLength })), audioKey: forAudio, chartKey: forChart };
+      const rounded = lines.map((l) => ({ time: Math.round(l.time), beatLength: l.beatLength }));
+      const reds = chartRedLines(editor.map);
+      proposal = {
+        lines: annotateMeters(a, rounded),
+        fitNow: reds.length ? checkTiming(a, reds).onGrid : null,
+        fitProposed: checkTiming(a, rounded).onGrid,
+        audioKey: forAudio, chartKey: forChart,
+      };
       const stale = proposalStale(proposal);
       if (stale) { proposal = null; status(`Detection finished, but ${stale[0].toLowerCase()}${stale.slice(1)}`); renderProposal(); return; }
       renderProposal();
@@ -425,11 +445,50 @@ $('tp-prop-apply').addEventListener('click', () => {
   const stale = proposalStale(proposal);
   if (stale) { status(stale); renderProposal(); return; }
   const rows = diffTiming(editor.map, proposal.lines);
-  const meter4 = $<HTMLInputElement>('tp-prop-meter').checked;
-  const next = applyTimingProposal(editor.map, proposal.lines, meter4 ? { meter: 4 } : {});
+  const meterMode = $<HTMLSelectElement>('tp-prop-meter').value;
+  const next = applyTimingProposal(editor.map, proposal.lines, meterMode === '4' ? { meter: 4 } : meterMode === 'detected' ? { detected: true } : {});
   proposal = null;
   editor.commit(next, `Timing applied (${diffSummary(rows)}). Notes and SV lines did not move; Ctrl+Z undoes it.`);
   $<HTMLInputElement>('tp-bpm').value = String(+(60000 / chartRedLines(next)[0].beatLength).toFixed(2));
+});
+
+// ---- check the chart's grid against the audio (report only)
+
+$('check-timing').addEventListener('click', () => {
+  if (!audio.samples) { status('Load an audio file first.'); return; }
+  const reds = chartRedLines(editor.map);
+  if (!reds.length) { status('The chart has no red line to check. Add one or detect timing first.'); return; }
+  status('Checking the grid against the audio… (the chart is not changed)');
+  setTimeout(() => {
+    try {
+      const a = getAnalysis();
+      if (!a) return;
+      const c = checkTiming(a, reds);
+      const spans = flaggedSpans(c);
+      const box = $('tp-check');
+      box.hidden = false;
+      const off = Math.round(c.offsetMs);
+      $('tp-check-summary').textContent = `${Math.round(c.onGrid * 100)}% of the strong hits are on the grid; overall the music is ${off === 0 ? 'on' : `${Math.abs(off)} ms ${off > 0 ? 'later than' : 'earlier than'}`} the grid. `
+        + (spans.length ? `${spans.length} part${spans.length === 1 ? '' : 's'} to look at:` : 'Nothing to look at.');
+      const list = $('tp-check-list');
+      list.innerHTML = '';
+      for (const sp of spans) {
+        const d = document.createElement('div');
+        d.className = 'item';
+        const when = document.createElement('span');
+        when.className = 'when';
+        when.textContent = `${fmtTime(sp.t0)}–${fmtTime(sp.t1)}`;
+        const what = document.createElement('span');
+        what.className = 'grow';
+        what.textContent = sp.verdict;
+        d.append(when, what);
+        d.title = 'jump there';
+        d.addEventListener('click', () => editor.seek(sp.t0));
+        list.append(d);
+      }
+      status(spans.length ? `Grid check: ${spans.length} part${spans.length === 1 ? '' : 's'} to look at (listed under Timing).` : 'Grid check: the red lines fit the audio.');
+    } catch (e) { status(`Grid check failed: ${(e as Error).message}`); }
+  }, 20);
 });
 
 // ------------------------------------------------------------------ tools panel

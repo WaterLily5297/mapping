@@ -13,7 +13,16 @@
  */
 import { type Beatmap, type Note, type TimingPoint, cloneBeatmap, sortNotes, getKeys } from '../core/beatmap';
 
-export interface ProposedLine { time: number; beatLength: number }
+export interface ProposedLine {
+  time: number;
+  beatLength: number;
+  /** the meter the audio suggests for this line's section (meter.ts), when it could tell */
+  detectedMeter?: number;
+  /** the first downbeat of the section by the audio (ms) */
+  downbeat?: number;
+  /** how clearly the audio chose that meter (0..1) */
+  meterConfidence?: number;
+}
 
 export type TimingDiffKind = 'keep' | 'replace' | 'add' | 'remove';
 export interface TimingDiffRow {
@@ -62,6 +71,22 @@ export function diffTiming(map: Beatmap, proposed: ProposedLine[]): TimingDiffRo
 export interface ApplyTimingOptions {
   /** set every applied line's meter to this (the detector's 4); otherwise the chart's meter is kept */
   meter?: number;
+  /**
+   * use the meter the audio suggests (detectedMeter) where there is one, and start the first red
+   * line on a downbeat (the earliest at or after 0 ms: osu! extends the first line backwards, so the
+   * grid does not change, only where the bar lines fall). Later lines keep their time: their place
+   * is the tempo change.
+   */
+  detected?: boolean;
+}
+
+/** the first red line's time moved onto the bar start the audio suggests (whole bars from the downbeat) */
+export function barStartTime(p: ProposedLine, meter: number): number {
+  if (p.downbeat === undefined) return Math.round(p.time);
+  const bar = p.beatLength * meter;
+  let t = p.downbeat - Math.floor(p.downbeat / bar) * bar;
+  if (t < 0) t += bar;
+  return Math.round(t);
 }
 
 /**
@@ -79,20 +104,24 @@ export function applyTimingProposal(map: Beatmap, proposed: ProposedLine[], opts
     return r;
   };
   const reds: TimingPoint[] = [];
+  let first = true;
   for (const row of rows) {
     if (!row.proposed) continue;
     const p = row.proposed;
     const src = row.current ?? inForce(p.time);
+    const useDetected = opts.detected && p.detectedMeter !== undefined;
+    const meter = opts.meter ?? (useDetected ? p.detectedMeter! : src?.meter ?? 4);
     reds.push({
-      time: Math.round(p.time),
+      time: useDetected && first ? barStartTime(p, meter) : Math.round(p.time),
       beatLength: p.beatLength,
-      meter: opts.meter ?? src?.meter ?? 4,
+      meter,
       sampleSet: src?.sampleSet ?? 0,
       sampleIndex: src?.sampleIndex ?? 0,
       volume: src?.volume ?? 100,
       uninherited: true,
       effects: row.current ? row.current.effects : (src?.effects ?? 0) & ~8,
     });
+    first = false;
   }
   const next = cloneBeatmap(map);
   next.timingPoints = [...map.timingPoints.filter((p) => !p.uninherited).map((p) => ({ ...p })), ...reds]

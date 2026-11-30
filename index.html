@@ -316,11 +316,16 @@
         <div id="tp-proposal" class="tp-proposal" hidden>
           <h3>Detected timing <span id="tp-prop-summary" class="muted small"></span></h3>
           <p id="tp-prop-stale" class="warn small" hidden></p>
+          <p id="tp-prop-fit" class="muted small"></p>
           <table class="tp-diff">
-            <thead><tr><th></th><th>Time</th><th>Now</th><th>Proposed</th></tr></thead>
+            <thead><tr><th></th><th>Time</th><th>Now</th><th>Proposed</th><th title="the meter and bar start the audio suggests for this section">Bars by ear</th></tr></thead>
             <tbody id="tp-prop-rows"></tbody>
           </table>
-          <label class="chk small"><input id="tp-prop-meter" type="checkbox" /> set every red line to 4/4 (the detector does not detect meter; off keeps the chart's meter)</label>
+          <label class="small">Meter <select id="tp-prop-meter">
+            <option value="keep" selected>keep the chart's meter</option>
+            <option value="detected">use the meter and bar start the audio suggests</option>
+            <option value="4">set every red line to 4/4</option>
+          </select></label>
           <div class="row">
             <button id="tp-prop-apply" class="primary">Apply timing</button>
             <button id="tp-prop-cancel">Cancel</button>
@@ -333,6 +338,13 @@
           <span class="muted small">for half-time / double-time songs</span>
         </div>
         <p class="muted small">Detection finds tempo changes in songs of a minute or more; shorter clips get one BPM. You can always add or fix red lines by hand.</p>
+        <div class="row">
+          <button id="check-timing" title="Compare the chart's red lines with the audio, window by window. Changes nothing.">Check the grid against the audio</button>
+        </div>
+        <div id="tp-check" class="tp-check" hidden>
+          <p id="tp-check-summary" class="small"></p>
+          <div id="tp-check-list" class="list"></div>
+        </div>
         <h3>Timing points</h3>
         <div id="tp-list" class="list"></div>
       </section>
