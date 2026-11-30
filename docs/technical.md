@@ -393,6 +393,22 @@ Each section also carries **tags**: one- or two-handed (trills), anchor columns,
 
 **Accuracy note:** Columnist measured that hand rules like these are clearly worse than small models trained on the same statistics (e.g. jumpstream AP 0.53 rule vs 0.71 learned). The statistics in `chartStats.ts` are a ready feature set for training such a model on Columnist's public labels (`release/data/labels.csv`, CC BY 4.0).
 
+## Shape analysis, pattern mix and key layouts
+
+**Why a second analysis.** The pattern classifier above names passages by their dominant feature, and in 7K that is mostly chord density: 52% of ranked 7K time comes out as "light / dense chordstream", and jumptrills, split trills and brackets almost never appear. `src/analysis/shapes.ts` looks at how rows follow one another, whatever their size:
+
+- **Alternation:** rows i, i+2 share a column, rows i+1, i+3 share a column, and the two groups never meet. Named by geometry: single notes = trill; one group nested inside the other (outer pair / inner pair) = split trill; interleaved (1-3-5 / 2-4-6) = bracket; otherwise = jumptrill; one side always the same single column = anchor.
+- **Rolls and chord stairs:** centres moving one way (4 rows for rolls; 3 rows of equal adjacent blocks for stairs). **Anchors:** a column on rows i, i+2, i+4 and not between. **Jacks / chordjacks:** a column shared with the previous row within half a beat. **Slow:** nothing within half a beat.
+- **Dimensions:** lane movement, direction changes, both-hand rows, hand alternation, adjacent and symmetric chords, jacks, column balance, repeated shapes, grace notes, snaps.
+
+The result screen ("Shapes & movement") and `maniamap info` show both. `scripts/bench/shape-bench.ts validate` checks recognition against the generator's own figures, `compare` compares ranked and generated charts, `defaults` writes the ranked mix per key count and star range (`src/analysis/shapedefaults.ts`).
+
+**Coherent figures.** The pattern engine chooses a family per beat group; by default each row keeps the chord size the rhythm stage planned and only borrows the figure's columns, which does not read as the figure. With coherent figures (`PlaceOptions.coherent`; on whenever a shape mix is set) a trill side is played whole, chord stairs move by their own width with at least 3 positions, brackets are interleaved pairs, jumptrills are one block per hand (at most 2 notes each), and the rows between anchor notes keep off the anchor column.
+
+**Pattern mix.** `AutoMapOptions.shapeMix` (target shares per shape) sets the family weights (`shapeFamilyWeights`); under a mix anchors may appear in fast passages and accidental jacks cost more the less chordjack is asked for. The shares that come out depend on the music, so `calibrateShapeMix` generates, measures the shapes and corrects the weights (up to 3 rounds); `generateBestOf` also weighs each candidate's distance to the mix. The AI engine has no shape controls: `mixToAiTags` sends the closest style tags. `autoShapes` (section by section, from `shapemodel.ts`) stays off: no model predicted shapes better than the key/star average (docs/research.md).
+
+**Key layouts** (`AutoMapOptions.layout`, `layoutsFor(keys)`): `middle-left` / `middle-right` give an odd key count's middle column to a hand for hand balancing and chord splitting; `scratch` (8K) is a 7K chart in columns 2–8 plus sparse scratch notes on the strongest low-band hits at least a beat apart, `SpecialStyle: 1`, with the star search run on the 7K part; `coop` (even key counts from 8K) is two half-width charts at the target stars side by side, and the report gives each player's stars.
+
 ## Editor controls
 
 | Key | Action |
