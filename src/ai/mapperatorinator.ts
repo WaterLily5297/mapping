@@ -12,7 +12,7 @@ import { homedir, tmpdir, cpus } from 'node:os';
 import { extname, join } from 'node:path';
 import { toModelDescriptors } from './descriptors';
 import { pickDir, readConfig } from '../config';
-import { dataHome, venvPython, killTree } from '../paths';
+import { dataHome, venvPython, killTree, IS_WINDOWS } from '../paths';
 
 export interface AiInstall { dir: string; python: string; available: boolean; problem?: string }
 
@@ -120,6 +120,9 @@ export const AI_MODELS: Record<AiModel, { label: string; repo: string }> = {
 export interface AiResult { osuText: string; log: string[] }
 
 /** Hydra string quoting: wrap in single quotes, escape backslashes and single quotes. */
+/** a file path for Hydra: forward slashes on Windows (Python accepts them, and they need no escaping) */
+export const hpath = (p: string) => hq(IS_WINDOWS ? p.replace(/\\/g, '/') : p);
+
 export function hq(v: string): string {
   return `'${v.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 }
@@ -129,8 +132,8 @@ export function buildArgs(o: AiOptions, outDir: string, refPath?: string): strin
   const a = [
     'inference.py',
     ...(o.model === 'v32-mini' ? ['--config-name=v32-mini'] : []),
-    `audio_path=${hq(o.audioPath)}`,
-    `output_path=${hq(outDir)}`,
+    `audio_path=${hpath(o.audioPath)}`,
+    `output_path=${hpath(outDir)}`,
     'gamemode=3',
     `keycount=${o.keys}`,
     `difficulty=${o.stars ?? 3.5}`,
@@ -146,10 +149,10 @@ export function buildArgs(o: AiOptions, outDir: string, refPath?: string): strin
   if (o.seed !== undefined) a.push(`seed=${o.seed}`);
   if (o.descriptors?.length) a.push(`descriptors=[${toModelDescriptors(o.descriptors).map(hq).join(',')}]`);
   if (o.negativeDescriptors?.length) a.push(`negative_descriptors=[${toModelDescriptors(o.negativeDescriptors).map(hq).join(',')}]`);
-  if (refPath) a.push(`beatmap_path=${hq(refPath)}`, 'in_context=[TIMING]', 'output_type=[MAP]');
+  if (refPath) a.push(`beatmap_path=${hpath(refPath)}`, 'in_context=[TIMING]', 'output_type=[MAP]');
   if (o.startTime !== undefined) a.push(`start_time=${Math.round(o.startTime)}`);
   if (o.endTime !== undefined) a.push(`end_time=${Math.round(o.endTime)}`);
-  if (o.loraPath) a.push(`lora_path=${hq(o.loraPath)}`);
+  if (o.loraPath) a.push(`lora_path=${hpath(o.loraPath)}`);
   if (o.mapperId) a.push(`mapper_id=${Math.round(o.mapperId)}`);
   if (o.title) a.push(`title=${hq(o.title)}`);
   if (o.artist) a.push(`artist=${hq(o.artist)}`);

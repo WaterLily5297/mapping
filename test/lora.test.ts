@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zipSync, strToU8 } from 'fflate';
 import { buildDataset } from '../src/lora/dataset';
-import { buildArgs, listLoras, resolveLora } from '../src/ai/mapperatorinator';
+import { buildArgs, listLoras, resolveLora, hpath } from '../src/ai/mapperatorinator';
 import { createBeatmap, makeNote, writeOsu, parseOsu, osuFileName } from '../src/core/beatmap';
 
 let dir: string;
@@ -88,7 +88,7 @@ describe('LoRA store and inference args', () => {
       expect(listLoras()[0].info).toMatchObject({ beatmaps: 42 });
       expect(resolveLora('mine')).toBe(join(store, 'mine'));
       expect(() => resolveLora('other')).toThrow(/available: mine/);
-      expect(buildArgs({ audioPath: '/a.mp3', keys: 7, loraPath: join(store, 'mine') }, '/out')).toContain(`lora_path='${join(store, 'mine')}'`);
+      expect(buildArgs({ audioPath: '/a.mp3', keys: 7, loraPath: join(store, 'mine') }, '/out')).toContain(`lora_path=${hpath(join(store, 'mine'))}`);
     } finally {
       if (prev === undefined) delete process.env.MANIAMAP_LORA_DIR; else process.env.MANIAMAP_LORA_DIR = prev;
     }
