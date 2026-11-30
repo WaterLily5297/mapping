@@ -194,6 +194,18 @@ The generator's patterns are looser and more restless than a ranked mapper's. Ra
 
 **Pattern mix** (Generate → Pattern mix, `--mix`): the target is a share per shape; the engine's family weights follow it, the chart is measured and the weights corrected (`calibrateShapeMix`, up to 3 rounds; best-of-N also weighs the distance to the mix). One held-out song: ranked 7K mix at 5★ reached within 0.09 (total variation), a jumptrill-heavy mix (40%) within 0.09 (jumptrill 6% → 35%); at 3.5★ 0.11 and 0.20 (sparse rhythms leave little room for fast figures, and a column repeated at 1/2 beat counts as a jack, in ranked charts too). The AI engine has no shape controls: a mix becomes its closest style tags.
 
+**The ranked mix as a default target: not adopted.** `generator-bench --ranked-mix` (40 held-out songs; shapeTV = shape distance to that song's own ranked chart):
+
+| | 7K | 4K |
+|---|---|---|
+| shape distance | 0.308 → **0.258** (33 better, 7 worse) | 0.314 → 0.352 (19 / 21) |
+| rhythm F1 | 0.809 → 0.794 | 0.775 → 0.786 |
+| chord-size distance | 0.153 → 0.183 | 0.210 → 0.216 |
+| star error | 0.027 → 0.039 | 0.024 → 0.051 |
+| dirt | **71 → 106** (38 worse) | 141 → 112 |
+
+In 7K the shapes come much closer to the song's ranked chart, but the charts get dirtier; in 4K the shapes do not come closer at all. The mix stays an opt-in setting. Next: find where the dirt comes from (the figures' fixed chord sizes, anchors, hand load) so a mix does not cost cleanliness.
+
 ### 9. Key layouts
 `layout` (Generate → Advanced, `--layout`): odd key counts let the middle column count as the left or right hand when hands are balanced and chords split (7K at 4.5★: notes per hand with the middle column 1,187 / 971 for left, 945 / 1,235 for right; the effect is modest). 8K N+1: a 7K chart in columns 2–8 and a scratch lane with sparse notes on the strongest low-band hits, at least a beat apart, `SpecialStyle: 1` (one song: 142 scratch notes, 6%; stars on target after one correction for what the lane adds). Even key counts from 8K: co-op, one half-width chart per player at the target stars (12K at 4.5★: players 4.55 / 4.52; the whole chart rates 8.82, so the result shows each player's stars).
 
