@@ -3,7 +3,8 @@ import {
   type Beatmap, parseOsu, writeOsu, createBeatmap, getKeys, osuFileName, cloneBeatmap, sortNotes,
 } from '../core/beatmap';
 import { redLines, redLineAt } from '../core/timing';
-import { detectTiming } from '../automap/tempomap';
+import { detectTiming, sliceAnalysis } from '../automap/tempomap';
+import { annotatePulse } from '../automap/pulse';
 import { annotateMeters } from '../automap/meter';
 import { checkTiming, flaggedSpans } from '../automap/timingcheck';
 import { proposeLocalFix } from '../automap/timingfix';
@@ -397,9 +398,24 @@ function renderProposal() {
     const firstLine = p && p === proposal.lines[0];
     const at = p ? (meterMode === 'detected' && p.detectedMeter && firstLine ? barStartTime(p, p.detectedMeter) : Math.round(p.time)) : 0;
     const prop = p ? `${bpmText(p.beatLength)} ${meter}/4 @${at}` : '—';
+    const pulseSel = p?.pulse && p.pulse.length > 1
+      ? `<select class="pulse" aria-label="tempo reading for the line at ${fmtTime(t)}">${[...p.pulse].sort((x, y) => x.factor - y.factor).map((o) => `<option value="${o.factor}"${o.factor === (p.factor ?? 1) ? ' selected' : ''}>${o.factor === 1 ? 'as detected' : o.factor === 2 ? '2×' : '½×'} ${+(60000 / (p.baseBeatLength ?? p.beatLength) * o.factor).toFixed(2)}</option>`).join('')}</select>${p.ambiguous ? ' <span class="amb" title="the audio supports this tempo and its half or double almost equally: choose the one you want to map">also fits</span>' : ''}`
+      : '';
     const sure = (p?.meterConfidence ?? 0) >= 0.3;
     const ear = p?.detectedMeter ? `${p.detectedMeter}/4, bar ${fmtTime(p.downbeat!)}${sure ? '' : ' (unsure)'}` : p ? 'too short to tell' : '';
-    tr.innerHTML = `<td class="kind">${label[r.kind]}</td><td>${fmtTime(t)}</td><td>${cur}</td><td>${prop}</td><td class="ear${sure ? ' sure' : ''}">${ear}</td>`;
+    tr.innerHTML = `<td class="kind">${label[r.kind]}</td><td>${fmtTime(t)}</td><td>${cur}</td><td>${prop}${pulseSel ? `<br>${pulseSel}` : ''}</td><td class="ear${sure ? ' sure' : ''}">${ear}</td>`;
+    const sel = tr.querySelector<HTMLSelectElement>('select.pulse');
+    if (sel && p) {
+      sel.addEventListener('click', (e) => e.stopPropagation());
+      sel.addEventListener('change', () => {
+        const f = Number(sel.value);
+        p.factor = f;
+        p.beatLength = (p.baseBeatLength ?? p.beatLength) / f;
+        const an = analysisCache?.a;
+        if (an && proposal) proposal.fitProposed = checkTiming(an, proposal.lines).onGrid;
+        renderProposal();
+      });
+    }
     tr.addEventListener('click', () => editor.seek(t));
     body.append(tr);
   }
@@ -423,7 +439,7 @@ $('detect-timing').addEventListener('click', () => {
       const rounded = lines.map((l) => ({ time: Math.round(l.time), beatLength: l.beatLength }));
       const reds = chartRedLines(editor.map);
       proposal = {
-        lines: annotateMeters(a, rounded),
+        lines: annotatePulse(a, annotateMeters(a, rounded), sliceAnalysis),
         fitNow: reds.length ? checkTiming(a, reds).onGrid : null,
         fitProposed: checkTiming(a, rounded).onGrid,
         audioKey: forAudio, chartKey: forChart,

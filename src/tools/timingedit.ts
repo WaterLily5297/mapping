@@ -22,6 +22,12 @@ export interface ProposedLine {
   downbeat?: number;
   /** how clearly the audio chose that meter (0..1) */
   meterConfidence?: number;
+  /** other readings of the pulse (half or double tempo) and how close they came; the mapper picks one */
+  pulse?: { factor: number; bpm: number; gap: number }[];
+  ambiguous?: boolean;
+  /** the detected beat length and the chosen reading (beatLength = baseBeatLength / factor) */
+  baseBeatLength?: number;
+  factor?: number;
 }
 
 export type TimingDiffKind = 'keep' | 'replace' | 'add' | 'remove';

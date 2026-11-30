@@ -415,3 +415,5 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .tp-check .item .when { min-width: 92px; color: var(--warn); }
 .tp-check .item.ok .when { color: var(--ok); }
 .tp-check .item button { font-size: 11px; padding: 2px 8px; }
+.tp-diff select.pulse { font-size: 11px; margin-top: 2px; }
+.tp-diff .amb { font-size: 11px; color: var(--warn); font-weight: 600; }

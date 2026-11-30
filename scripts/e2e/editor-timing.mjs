@@ -154,6 +154,18 @@ for (const keys of KEYS) {
   console.log(`  ${fit}`);
   check(fitProp > fitNow, `the proposal fits the audio better than the chart's red lines (${fitNow}% → ${fitProp}%)`);
   check(rows.every((r) => r.length === 5), 'each row says what the audio suggests for the bars');
+  // a tempo reading can be changed before applying (half / double); the proposal follows, the chart does not
+  const pulse = await page.$('#tp-prop-rows select.pulse');
+  if (pulse) {
+    const opts = await pulse.$$eval('option', (os) => os.map((o) => o.value));
+    const alt = opts.find((v) => v !== '1');
+    await pulse.selectOption(alt);
+    const changed = await page.$$eval('#tp-prop-rows tr', (trs) => trs.map((tr) => tr.children[3]?.textContent ?? ''));
+    console.log(`  reading ${alt}x: ${changed.filter(Boolean).join(' | ')}`);
+    check(changed.some((c) => /\b(70|280) BPM/.test(c)), `choosing the ${alt}x reading changes the proposed BPM`);
+    await page.selectOption('#tp-prop-rows select.pulse >> nth=0', '1');
+    check(JSON.stringify(await chart()) === JSON.stringify(original), 'changing the reading does not touch the chart');
+  } else console.log('  (no half/double reading offered for this audio)');
   let now = await chart();
   check(JSON.stringify(now) === JSON.stringify(original), 'the chart is unchanged while the proposal is shown');
   if (shots && keys === 4) await page.screenshot({ path: join(shots, 'timing-proposal.png') });

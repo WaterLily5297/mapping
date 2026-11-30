@@ -134,3 +134,22 @@ describe('local timing fix', () => {
     expect(proposeLocalFix(a, detectTiming(a), 10000, 18000)).toBeNull();
   });
 });
+
+describe('pulse readings', () => {
+  it('offers half and double tempo with their score gaps, and a chosen reading changes only the BPM', async () => {
+    const { pulseReading, annotatePulse } = await import('../src/automap/pulse');
+    const { sliceAnalysis } = await import('../src/automap/tempomap');
+    const s = song(40, 128, 4);
+    const a = analyze(s.pcm, SR);
+    const r = pulseReading(a);
+    expect(r.options[0]).toMatchObject({ factor: 1, gap: 0 });
+    expect(r.options.every((o) => Number.isFinite(o.gap))).toBe(true);
+    const [line] = annotatePulse(a, detectTiming(a), sliceAnalysis);
+    if (line.pulse) {
+      expect(line.baseBeatLength).toBe(line.beatLength);
+      const m = createBeatmap({ keys: 7, bpm: 120, offset: 0 });
+      const twice = applyTimingProposal(m, [{ ...line, beatLength: line.baseBeatLength! / 2, factor: 2 }]);
+      expect(60000 / chartRedLines(twice)[0].beatLength).toBeCloseTo((60000 / line.beatLength) * 2, 5);
+    }
+  });
+});
