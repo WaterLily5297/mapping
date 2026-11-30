@@ -27,7 +27,7 @@ const argv = process.argv.slice(2);
 const opt = (k: string, d: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
 const mode = argv[0], dir = argv[1], K = Number(opt('keys', '7'));
 if (argv.includes('--coherent')) _setCoherentFigures(true);
-_setStreamPreference(Number(opt('stream-hand', '40')), Number(opt('stream-local', '0')));
+_setStreamPreference(Number(opt('stream-hand', '40')), Number(opt('stream-local', '0')), Number(opt('stream-run', '0')));
 function decode(path: string): Float32Array {
   const r = spawnSync('ffmpeg', ['-v', 'error', '-i', path, '-ac', '1', '-ar', '22050', '-f', 'f32le', '-'], { maxBuffer: 1 << 30 });
   const b = r.stdout as Buffer;

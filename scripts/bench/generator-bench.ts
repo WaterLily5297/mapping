@@ -55,7 +55,7 @@ if (argv.includes('--no-fit-chords')) _setFitChordsToKeys(false);
 if (argv.includes('--chord-by-energy')) _setChordByEnergy(true);
 if (argv.includes('--grid-targets')) _setGridTargets(true);
 if (argv.includes('--coherent')) _setCoherentFigures(true);
-if (opt('stream-hand') || opt('stream-local')) _setStreamPreference(Number(opt('stream-hand') ?? 40), Number(opt('stream-local') ?? 0));
+if (opt('stream-hand') || opt('stream-local') || opt('stream-run')) _setStreamPreference(Number(opt('stream-hand') ?? 40), Number(opt('stream-local') ?? 0), Number(opt('stream-run') ?? 0));
 if (opt('chords-from-7k-at')) _setChordsFrom7KAt(Number(opt('chords-from-7k-at')));
 // --rhythm-prior BETA [--prior-k K] --db FILES: rhythm prior from ranked example measures (training songs)
 if (opt('rhythm-prior')) _setRhythmPrior((opt('db') ?? '').split(',').filter(Boolean).flatMap((f) => JSON.parse(readFileSync(f, 'utf8')) as ExampleMeasure[]), Number(opt('rhythm-prior')), Number(opt('prior-k') ?? 8));

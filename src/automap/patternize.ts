@@ -26,8 +26,8 @@ export function _setRepeatScale(v: number) { REPEAT_SCALE = v; }
  *  its size, brackets are interleaved pairs; otherwise rows only borrow the figure's columns at the
  *  size the rhythm stage planned, which reads as a loose chordstream (docs/research.md) */
 let COHERENT_FIGURES = false;
-let STREAM_HAND_MS = 40, STREAM_LOCAL_MS = 0;
-export function _setStreamPreference(handMs: number, localMs: number) { STREAM_HAND_MS = handMs; STREAM_LOCAL_MS = localMs; }
+let STREAM_HAND_MS = 40, STREAM_LOCAL_MS = 0, STREAM_RUN = 0;
+export function _setStreamPreference(handMs: number, localMs: number, run = 0) { STREAM_HAND_MS = handMs; STREAM_LOCAL_MS = localMs; STREAM_RUN = run; }
 export function _setCoherentFigures(on: boolean) { COHERENT_FIGURES = on; }
 
 export type Style = 'balanced' | 'stream' | 'jumpstream' | 'chordjack' | 'tech' | 'ln';
@@ -189,6 +189,8 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
   let state: FamilyState | null = null;
   let lastStyle: StyleDef | null = null;
   let prev: number[] = [];
+  // hand of the last two rows (when one hand only), for the one-hand run limit
+  let handRun: { hand: number; n: number } = { hand: -1, n: 0 };
   let prevT = -Infinity;
 
   const leftCols = [...Array(K).keys()].filter((c) => handOfK(c) === 0);
@@ -221,7 +223,7 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
     return s + rand() * 0.6;
   };
 
-  const pick = (row: PlannedRow, preferred: number[], jackOk: boolean, avoid: number[] = []): number[] => {
+  const pick = (row: PlannedRow, preferred: number[], jackOk: boolean, avoid: number[] = [], perHand = Infinity): number[] => {
     const picked: number[] = [];
     // a clear lean: the pattern's columns on the other hand give way to the score
     if (leanOf(row) >= 0.5) {
@@ -231,6 +233,7 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
     for (const c of preferred) {
       if (picked.length >= row.size) break;
       if (c < 0 || c >= K || picked.includes(c) || !allowed(c, row.t, jackOk)) continue;
+      if (handOfK(c) !== -1 && picked.filter((p) => handOfK(p) === handOfK(c)).length >= perHand) continue;
       picked.push(c);
     }
     while (picked.length < row.size) {
@@ -294,7 +297,7 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
     return st;
   };
 
-  const preferredFor = (st: FamilyState, row: PlannedRow): { cols: number[]; jackOk: boolean; avoid?: number[] } => {
+  const preferredFor = (st: FamilyState, row: PlannedRow): { cols: number[]; jackOk: boolean; avoid?: number[]; perHand?: number } => {
     st.rows++;
     switch (st.family) {
       case 'roll': case 'chordroll': {
@@ -341,10 +344,13 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
         // locality (ms per lane from the previous row's centre); ranked charts move less and switch
         // hands less than generated ones (docs/research.md)
         const pc = prev.length ? prev.reduce((x, y) => x + y, 0) / prev.length : (K - 1) / 2;
-        const key = (c: number) => lastHit[c] + (handOfK(c) === lastHand ? STREAM_HAND_MS : 0) + STREAM_LOCAL_MS * Math.abs(c - pc);
+        // after STREAM_RUN rows on one hand, the next goes to the other hand (one-hand runs: ranked 43 per 1000 notes)
+        const runOver = STREAM_RUN > 0 && handRun.n >= STREAM_RUN;
+        const key = (c: number) => lastHit[c] + (handOfK(c) === lastHand ? STREAM_HAND_MS : 0) + STREAM_LOCAL_MS * Math.abs(c - pc) + (runOver && handOfK(c) === handRun.hand ? 1e6 : 0);
         const order = [...Array(K).keys()].filter((c) => !prev.includes(c))
           .sort((a, b) => key(a) - key(b) + (rand() - 0.5) * 30);
-        return { cols: order, jackOk: false };
+        // with lane locality the nearest columns can all sit under one hand: at most 2 notes per hand
+        return { cols: order, jackOk: false, perHand: STREAM_LOCAL_MS > 0 ? 2 : undefined };
       }
       default:
         return { cols: [], jackOk: false };
@@ -404,7 +410,7 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
           else if (f === 'chordroll') r = { ...row, size: Math.max(2, state.size) };
           else if (f === 'roll') r = { ...row, size: 1 };
         }
-        cols = pick(r, pref.cols, pref.jackOk, pref.avoid);
+        cols = pick(r, pref.cols, pref.jackOk, pref.avoid, pref.perHand);
       }
       for (const c of cols) {
         lastHit[c] = row.t;
@@ -414,6 +420,11 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
       }
       // forget old hand history slowly
       handRecent[0] *= 0.97; handRecent[1] *= 0.97;
+      {
+        const hs = new Set(cols.map((c) => handOfK(c)).filter((h) => h !== -1));
+        const h = hs.size === 1 ? [...hs][0] : -1;
+        handRun = h !== -1 && h === handRun.hand ? { hand: h, n: handRun.n + 1 } : { hand: h, n: h === -1 ? 0 : 1 };
+      }
       prev = cols;
       prevT = row.t;
       shapes.push(cols);
