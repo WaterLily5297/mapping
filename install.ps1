@@ -4,6 +4,11 @@
 # Double-clicking install.cmd runs this with the right PowerShell options.
 param([switch]$Uninstall, [switch]$NoTests)
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 started from PowerShell 7 inherits PS7's module path, which breaks
+# cmdlets like Get-FileHash and Expand-Archive: use 5.1's own module folders.
+if ($PSVersionTable.PSEdition -ne 'Core') {
+  $env:PSModulePath = @((Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules'), (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'), (Join-Path $env:SystemRoot 'system32\WindowsPowerShell\v1.0\Modules')) -join ';'
+}
 Set-Location $PSScriptRoot
 $App = $PSScriptRoot
 $Home_ = Join-Path $env:LOCALAPPDATA 'maniamap'
@@ -28,7 +33,7 @@ if ($Uninstall) {
 
 $node = Get-Command node -ErrorAction SilentlyContinue
 if (-not $node) { Write-Host "Node.js is not installed. Install it with:  winget install OpenJS.NodeJS.LTS   (then open a new terminal)"; exit 1 }
-$major = [int](& node -p 'process.versions.node.split(".")[0]')
+$major = [int](((& node -v) -replace '^v', '') -split '\.')[0]
 if ($major -lt 20) { Write-Host "maniamap needs Node.js 20 or newer (found $(& node -v)): winget install OpenJS.NodeJS.LTS"; exit 1 }
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
   Write-Host "note: ffmpeg not found. The editor works without it, but the command-line auto-mapper, 'rate' and the AI need it:"

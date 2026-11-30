@@ -7,6 +7,11 @@
 # Needs: git and ffmpeg (winget install Git.Git Gyan.FFmpeg). uv (Python manager) is downloaded if missing.
 # Disk: about 1 GB (CPU) or 5 GB (NVIDIA CUDA) for Python packages, plus 0.9 GB for the mania model.
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 started from PowerShell 7 inherits PS7's module path, which breaks
+# cmdlets like Get-FileHash and Expand-Archive: use 5.1's own module folders.
+if ($PSVersionTable.PSEdition -ne 'Core') {
+  $env:PSModulePath = @((Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules'), (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'), (Join-Path $env:SystemRoot 'system32\WindowsPowerShell\v1.0\Modules')) -join ';'
+}
 . (Join-Path $PSScriptRoot 'lib\ensure-uv.ps1')
 $Dir = if ($env:MAPPERATORINATOR_DIR) { $env:MAPPERATORINATOR_DIR } else { Join-Path $env:LOCALAPPDATA 'maniamap\Mapperatorinator' }
 $ForceCpu = $args -contains '--cpu' -or $args -contains '-cpu'

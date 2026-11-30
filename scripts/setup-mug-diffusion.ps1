@@ -9,6 +9,11 @@
 # (see the MuG Diffusion README). Charts are tagged "AIMode: MuG Diffusion".
 # Needs: git, ffmpeg (uv is downloaded if missing). Disk: ~1 GB of Python packages (CPU) + 1.8 GB weights.
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 started from PowerShell 7 inherits PS7's module path, which breaks
+# cmdlets like Get-FileHash and Expand-Archive: use 5.1's own module folders.
+if ($PSVersionTable.PSEdition -ne 'Core') {
+  $env:PSModulePath = @((Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules'), (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'), (Join-Path $env:SystemRoot 'system32\WindowsPowerShell\v1.0\Modules')) -join ';'
+}
 . (Join-Path $PSScriptRoot 'lib\ensure-uv.ps1')
 $Dir = if ($env:MUG_DIFFUSION_DIR) { $env:MUG_DIFFUSION_DIR } else { Join-Path $env:LOCALAPPDATA 'maniamap\MugDiffusion' }
 $ForceCpu = $false; $Zip = ''
