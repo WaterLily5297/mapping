@@ -682,9 +682,15 @@ export function _setExpression(chordEnergy: number, lnCalm: number, calmOnly = f
 /** auto style sizes chords through the ranked distribution (chordtargets.ts) */
 let CHORD_TARGETS_ON = true;
 const CHORD_TARGET_KEYS = [7];
-/** key counts sized by their own ranked chord distribution (see docs/research.md, per-key-count data) */
-let CHORD_OWN_KEYS: number[] = [];
+/**
+ * Key counts sized by their own ranked chord distribution (auto style). Held-out songs (set id % 3 == 0)
+ * against borrowing 7K's / no table: 5K chord distance 0.197 -> 0.124, skill mix 0.377 -> 0.363, star
+ * error 0.031 -> 0.026, rhythm F1 0.805 -> 0.794, dirt equal (26 songs). 8K-10K got closer chord sizes
+ * too but lost rhythm F1 (0.02-0.04) and gained dirt, so they keep borrowing 7K's (docs/research.md).
+ */
+let CHORD_OWN_KEYS: number[] = [5];
 export function _setOwnChordKeys(keys: number[]) { CHORD_OWN_KEYS = keys; }
+export const ownChordKeys = (): readonly number[] => CHORD_OWN_KEYS;
 let WIDE_CHORDS_FROM_7K = true, CHORDS_FROM_7K_AT = 8;
 /** benchmarks only: the smallest key count that takes the 7K chord sizes */
 export function _setChordsFrom7KAt(keys: number) { CHORDS_FROM_7K_AT = keys; }

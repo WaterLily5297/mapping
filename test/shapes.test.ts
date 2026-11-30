@@ -49,7 +49,7 @@ describe('shape mix panel', () => {
     const d7 = rankedShapeDefault(7, 5.5)!;
     expect(d7.fromKeys).toBe(7);
     expect(d7.transferred).toBe(false);
-    const d9 = rankedShapeDefault(9, 4)!;
+    const d9 = rankedShapeDefault(11, 4)!; // no ranked 11K mix: the nearest key count with data
     expect(d9.transferred).toBe(true);
     expect(MIX_SHAPES.reduce((s, k) => s + d9.mix[k], 0)).toBeCloseTo(1, 1);
   });

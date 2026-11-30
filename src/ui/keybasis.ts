@@ -5,6 +5,7 @@
  */
 import { STYLE_MODELS_BY_KEYS } from '../automap/stylemodel';
 import { RANKED_SHAPE_MIX } from '../analysis/shapedefaults';
+import { ownChordKeys } from '../automap/generate';
 
 const shapeKeys = () => [...new Set(Object.keys(RANKED_SHAPE_MIX).map((k) => Number(k.split('|')[0])))];
 
@@ -12,9 +13,9 @@ export function keyBasis(keys: number): string {
   const own: string[] = [];
   if (STYLE_MODELS_BY_KEYS[keys]) own.push('style');
   if (shapeKeys().includes(keys)) own.push('shape mix');
-  if (keys === 7) own.push('chord sizes');
+  if (keys === 7 || ownChordKeys().includes(keys)) own.push('chord sizes');
   const learned = own.length ? `learned from ranked ${keys}K charts (${own.join(', ')})` : '';
-  const borrowed = keys >= 8 ? 'chords sized like ranked 7K' : !own.length ? `shapes from ranked ${nearestShapeKeys(keys)}K` : '';
+  const borrowed = keys >= 8 ? 'chords sized like ranked 7K' : !shapeKeys().includes(keys) ? `shapes from ranked ${nearestShapeKeys(keys)}K` : '';
   const hand = keys === 1 ? 'one column: rhythm only' : keys % 2 ? 'middle column: choose a hand under Advanced' : '';
   return [learned, borrowed, hand].filter(Boolean).join(' · ') || 'pattern rules for any key count';
 }

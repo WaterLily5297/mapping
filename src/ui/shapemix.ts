@@ -20,10 +20,12 @@ const rangeName = (b: number) => (b + 1 < SHAPE_STAR_BINS.length ? `${SHAPE_STAR
 export function rankedShapeDefault(keys: number, stars: number): ShapeDefault | null {
   const rows = Object.keys(RANKED_SHAPE_MIX).map((k) => k.split('|').map(Number));
   if (!rows.length) return null;
-  const haveKeys = [...new Set(rows.map((r) => r[0]))];
-  const k = [...haveKeys].sort((a, b) => Math.abs(a - keys) - Math.abs(b - keys) || b - a)[0];
   let want = 0;
   for (let i = 0; i < SHAPE_STAR_BINS.length; i++) if (stars >= SHAPE_STAR_BINS[i]) want = i;
+  const haveKeys = [...new Set(rows.map((r) => r[0]))];
+  // the nearest key count; of two equally near, the one with data at these stars, then the wider one
+  const hasBin = (k: number) => rows.some((r) => r[0] === k && r[1] === want);
+  const k = [...haveKeys].sort((a, b) => Math.abs(a - keys) - Math.abs(b - keys) || Number(hasBin(b)) - Number(hasBin(a)) || b - a)[0];
   const b = rows.filter((r) => r[0] === k).map((r) => r[1]).sort((x, y) => Math.abs(x - want) - Math.abs(y - want) || y - x)[0];
   const v = RANKED_SHAPE_MIX[`${k}|${b}`];
   return { mix: Object.fromEntries(MIX_SHAPES.map((s, i) => [s, v[i]])) as ShapeMix, fromKeys: k, range: rangeName(b), transferred: k !== keys };
