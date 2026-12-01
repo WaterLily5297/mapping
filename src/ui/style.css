@@ -577,3 +577,5 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .src-group .grow { flex: 1 1 10em; }
 .list .item.src-an .grow { flex: 1 1 100%; order: 3; }
 .list .item.src-an button { order: 4; }
+.src-sep { margin: 8px 0 10px; padding: 8px 10px; border: 1.5px dashed var(--line); border-radius: 10px; }
+.src-sep select { margin-left: 4px; }

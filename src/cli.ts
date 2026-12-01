@@ -41,6 +41,7 @@ import { runChecks, formatChecks } from './doctor';
 import { saveConfig } from './config';
 import { defaultAiDir } from './ai/mapperatorinator';
 import { defaultMugDir } from './ai/mug';
+import { defaultSeparationDir, findSeparationInstall, runSeparation, type SeparationJob, type SeparationResult } from './ai/separation';
 import { findMugInstall, runMug, mugPatternsForStyle, type MugOptions, type MugJob } from './ai/mug';
 
 const HELP = `maniamap ${VERSION} — osu!mania mapping tools for any key count (1K-18K)
@@ -50,7 +51,7 @@ usage: maniamap <command> [args] [options]
 start here:
   editor   [--port 5173] [--no-open]       start the app (local web app) and open it in the browser
   doctor                                    check what is installed and how to fix what is missing
-  setup    ai|mug [--cpu]                   install the AI mapper (best quality) or MuG Diffusion
+  setup    ai|mug|separation [--cpu]        install the AI mapper (best quality), MuG Diffusion, or voice/background separation
   update   [--check]                        update maniamap (git checkout: pull and rebuild;
                                     release package: download the latest release)
   version                                   print the version
@@ -130,6 +131,13 @@ weights and generated charts are non-commercial):
   mug      <song.mp3> [--stars 3.5] [--style stream|jumpstream|chordjack|tech|ln] [--ln 0..1]
            [--steps 50] [--cfg 5] [--seed S] [--timing map.osu] [--no-fit] [-o out.osz]
   mug-status                                is MuG Diffusion installed?
+
+Voice and background separation (Demucs, MIT; set it up with: maniamap setup separation):
+  separate <song.mp3> [--out DIR] [--parts voice|all] [--device auto|cpu|cuda]
+                                            write vocals.flac and background.flac (the mix minus the
+                                            vocals: the two add up to the song); --parts all also
+                                            writes drums.flac, bass.flac and other.flac
+  separation-status                         is separation installed?
   ai-status                                 is Mapperatorinator installed? list style tags
 
 training data (public dataset project-riz/osu-beatmaps on Hugging Face: ranked/loved maps
@@ -373,15 +381,28 @@ function readBody(req: IncomingMessage, limit = 120 * 1024 * 1024): Promise<stri
 }
 
 /** an engine setup started from the app (one at a time) */
-interface SetupJob { id: string; what: 'ai' | 'mug'; state: 'running' | 'done' | 'error' | 'cancelled'; log: string[]; started: number; child?: ReturnType<typeof spawn>; exit?: number | null }
+type SetupWhat = 'ai' | 'mug' | 'separation';
+interface SetupJob { id: string; what: SetupWhat; state: 'running' | 'done' | 'error' | 'cancelled'; log: string[]; started: number; child?: ReturnType<typeof spawn>; exit?: number | null }
 let setupJob: SetupJob | null = null;
 
-function startSetup(what: 'ai' | 'mug', cpu: boolean): SetupJob {
-  const script = scriptCommand(scriptsDir(dirname(fileURLToPath(import.meta.url))), what === 'ai' ? 'setup-mapperatorinator' : 'setup-mug-diffusion', cpu ? ['--cpu'] : []);
+/** the latest voice/background separation (one at a time; its files stay until the next one) */
+interface SepServerJob { id: string; state: 'running' | 'done' | 'error' | 'cancelled'; log: string[]; started: number; work: string; job?: SeparationJob; result?: SeparationResult; error?: string }
+let sepJob: SepServerJob | null = null;
+
+/** each engine's setup script, where it installs, the variable that says so, and the settings key */
+const SETUPS: Record<SetupWhat, { script: string; dir: () => string; dirVar: string; key: 'aiDir' | 'mugDir' | 'separationDir' }> = {
+  ai: { script: 'setup-mapperatorinator', dir: () => defaultAiDir(), dirVar: 'MAPPERATORINATOR_DIR', key: 'aiDir' },
+  mug: { script: 'setup-mug-diffusion', dir: () => defaultMugDir(), dirVar: 'MUG_DIFFUSION_DIR', key: 'mugDir' },
+  separation: { script: 'setup-separation', dir: () => defaultSeparationDir(), dirVar: 'MANIAMAP_SEPARATION_DIR', key: 'separationDir' },
+};
+
+function startSetup(what: SetupWhat, cpu: boolean): SetupJob {
+  const S = SETUPS[what];
+  const script = scriptCommand(scriptsDir(dirname(fileURLToPath(import.meta.url))), S.script, cpu ? ['--cpu'] : []);
   const job: SetupJob = { id: Math.random().toString(36).slice(2), what, state: 'running', log: [], started: Date.now() };
   // install where maniamap looks (environment, settings file or default) and remember it
-  const dir = what === 'ai' ? defaultAiDir() : defaultMugDir();
-  const dirVar = what === 'ai' ? 'MAPPERATORINATOR_DIR' : 'MUG_DIFFUSION_DIR';
+  const dir = S.dir();
+  const dirVar = S.dirVar;
   const child = spawn(script.cmd, script.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, [dirVar]: dir, PYTHONUNBUFFERED: '1' } });
   job.child = child;
   const push = (chunk: Buffer) => {
@@ -398,7 +419,7 @@ function startSetup(what: 'ai' | 'mug', cpu: boolean): SetupJob {
   child.on('close', (code) => {
     job.exit = code;
     if (job.state === 'running') job.state = code === 0 ? 'done' : 'error';
-    if (code === 0) saveConfig(what === 'ai' ? { aiDir: dir } : { mugDir: dir });
+    if (code === 0) saveConfig({ [S.key]: dir });
   });
   child.on('error', (e) => { job.log.push(String(e)); job.state = 'error'; });
   console.log(`setup ${what} started from the app`);
@@ -421,8 +442,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     }
     if (path === '/api/setup' && req.method === 'POST') {
       const body = JSON.parse(await readBody(req) || '{}');
-      const what = body.what === 'mug' ? 'mug' : body.what === 'ai' ? 'ai' : null;
-      if (!what) return sendJson(res, 400, { error: 'what must be ai or mug' });
+      const what: SetupWhat | null = body.what === 'mug' || body.what === 'ai' || body.what === 'separation' ? body.what : null;
+      if (!what) return sendJson(res, 400, { error: 'what must be ai, mug or separation' });
       if (setupJob?.state === 'running') return sendJson(res, 409, { error: `a setup (${setupJob.what}) is already running`, id: setupJob.id });
       setupJob = startSetup(what, !!body.cpu);
       return sendJson(res, 200, { id: setupJob.id });
@@ -433,6 +454,41 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       if (sm[2] && req.method === 'POST') { if (setupJob.state === 'running') { setupJob.state = 'cancelled'; killTree(setupJob.child); } return sendJson(res, 200, { state: setupJob.state }); }
       const since = Number(new URL(req.url ?? '', 'http://x').searchParams.get('since') ?? 0);
       return sendJson(res, 200, { state: setupJob.state, exit: setupJob.exit, what: setupJob.what, seconds: Math.round((Date.now() - setupJob.started) / 1000), log: setupJob.log.slice(-60), total: setupJob.log.length, since });
+    }
+    if (path === '/api/separation/status' && req.method === 'GET') {
+      const sp = findSeparationInstall();
+      return sendJson(res, 200, { available: sp.available, problem: sp.problem, busy: sepJob?.state === 'running', setup: setupJob?.what === 'separation' && setupJob.state === 'running' ? setupJob.id : null });
+    }
+    if (path === '/api/separation/jobs' && req.method === 'POST') {
+      if (sepJob?.state === 'running') return sendJson(res, 409, { error: 'a separation is already running' });
+      const sp = findSeparationInstall();
+      if (!sp.available) return sendJson(res, 400, { error: sp.problem });
+      const body = JSON.parse(await readBody(req));
+      if (sepJob) rmSync(sepJob.work, { recursive: true, force: true });
+      const work = mkdtempSync(join(tmpdir(), 'maniamap-sep-'));
+      const audioName = basename(String(body.audioName || 'audio.mp3')).replace(/[^\w.\- ]/g, '_') || 'audio.mp3';
+      const audioPath = join(work, audioName);
+      writeFileSync(audioPath, Buffer.from(String(body.audioBase64 || ''), 'base64'));
+      const j: SepServerJob = { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now(), work };
+      try {
+        j.job = runSeparation(audioPath, join(work, 'out'), sepRunner(), { parts: body.parts === 'all' ? 'all' : 'voice' }, (line) => { j.log.push(line); if (j.log.length > 200) j.log.shift(); }, sp);
+      } catch (e) { rmSync(work, { recursive: true, force: true }); return sendJson(res, 400, { error: (e as Error).message }); }
+      sepJob = j;
+      j.job.done.then((r) => { j.result = r; j.state = 'done'; }, (e: Error) => { if (j.state === 'running') { j.state = e.message === 'cancelled' ? 'cancelled' : 'error'; j.error = e.message; } });
+      return sendJson(res, 200, { id: j.id });
+    }
+    const spm = /^\/api\/separation\/jobs\/(\w+)(?:\/(cancel|vocals|background|drums|bass|other))?$/.exec(path);
+    if (spm) {
+      if (!sepJob || sepJob.id !== spm[1]) return sendJson(res, 404, { error: 'no such separation' });
+      const j = sepJob;
+      if (spm[2] === 'cancel' && req.method === 'POST') { if (j.state === 'running') { j.state = 'cancelled'; j.job?.cancel(); } return sendJson(res, 200, { state: j.state }); }
+      if (spm[2] && spm[2] !== 'cancel') {
+        const f = j.result?.files[spm[2]];
+        if (!f || !existsSync(f)) return sendJson(res, 404, { error: `no ${spm[2]} stem` });
+        res.writeHead(200, { 'content-type': 'audio/flac', 'cache-control': 'no-store' }).end(readFileSync(f));
+        return;
+      }
+      return sendJson(res, 200, { state: j.state, progress: j.job?.progress() ?? 0, seconds: Math.round((Date.now() - j.started) / 1000), parts: j.result ? Object.keys(j.result.files) : [], info: j.result?.info, error: j.error, log: j.log.slice(-8) });
     }
     if (path === '/api/ai/status' && req.method === 'GET') {
       const inst = findAiInstall((a['ai-dir'] as string) || undefined);
@@ -691,6 +747,7 @@ function quitEditor() {
   console.log('quit from the app');
   killTree(setupJob?.child);
   try { (currentJob?.job as { cancel?: () => void } | undefined)?.cancel?.(); } catch { /* gone */ }
+  try { sepJob?.job?.cancel(); if (sepJob) rmSync(sepJob.work, { recursive: true, force: true }); } catch { /* gone */ }
   editorServer?.close();
   setTimeout(() => process.exit(0), 300).unref();
 }
@@ -871,6 +928,10 @@ async function runAi(input: string, a: Args) {
 }
 
 /** MuG Diffusion (4K): the runner script that ships with maniamap */
+function sepRunner(): string {
+  return join(scriptsDir(dirname(fileURLToPath(import.meta.url))), 'sep', 'separate.py');
+}
+
 function mugRunner(): string {
   return join(scriptsDir(dirname(fileURLToPath(import.meta.url))), 'mug', 'mug_generate.py');
 }
@@ -940,14 +1001,15 @@ async function main() {
     case 'update': return void (await runUpdate(a));
     case 'setup': {
       const what = input;
-      if (what !== 'ai' && what !== 'mug') die('usage: maniamap setup ai|mug [--cpu]   (ai: Mapperatorinator, the best engine; mug: MuG Diffusion, 4K only)');
-      const script = scriptCommand(scriptsDir(dirname(fileURLToPath(import.meta.url))), what === 'ai' ? 'setup-mapperatorinator' : 'setup-mug-diffusion', a.cpu ? ['--cpu'] : []);
-      const dir = what === 'ai' ? defaultAiDir() : defaultMugDir();
-      const r = spawnSync(script.cmd, script.args, { stdio: 'inherit', env: { ...process.env, [what === 'ai' ? 'MAPPERATORINATOR_DIR' : 'MUG_DIFFUSION_DIR']: dir } });
+      if (what !== 'ai' && what !== 'mug' && what !== 'separation') die('usage: maniamap setup ai|mug|separation [--cpu]   (ai: Mapperatorinator, the best engine; mug: MuG Diffusion, 4K only; separation: voice and background for Editor > Sources)');
+      const S = SETUPS[what];
+      const script = scriptCommand(scriptsDir(dirname(fileURLToPath(import.meta.url))), S.script, a.cpu ? ['--cpu'] : []);
+      const dir = S.dir();
+      const r = spawnSync(script.cmd, script.args, { stdio: 'inherit', env: { ...process.env, [S.dirVar]: dir } });
       if (r.status !== 0) die(`setup stopped (exit ${r.status}). Run "maniamap doctor" to see what is missing; running the setup again continues where it stopped.`);
       // remembered for every launch, including the applications menu (which does not read ~/.bashrc)
-      saveConfig(what === 'ai' ? { aiDir: dir } : { mugDir: dir });
-      console.log('\n' + formatChecks(runChecks().filter((c) => ['ai', 'mug', 'gpu'].includes(c.id))));
+      saveConfig({ [S.key]: dir });
+      console.log('\n' + formatChecks(runChecks().filter((c) => ['ai', 'mug', 'separation', 'gpu'].includes(c.id))));
       return;
     }
     case 'editor': return void (await startEditor(a));
@@ -1174,6 +1236,25 @@ async function main() {
     }
     case 'ai': return void (await runAi(input, a));
     case 'mug': return void (await runMugCli(input, a));
+    case 'separation-status': {
+      const sp = findSeparationInstall();
+      console.log(sp.available ? `Voice and background separation found: ${sp.dir}\npython: ${sp.python}\nmodel: Demucs htdemucs_ft (MIT)` : sp.problem);
+      return;
+    }
+    case 'separate': {
+      if (!input) die('usage: maniamap separate <song.mp3> [--out DIR] [--parts voice|all] [--device auto|cpu|cuda]');
+      const out = (a.out as string) || join(dirname(input), `${basename(input).replace(/\.[^.]+$/, '')} stems`);
+      const parts = a.parts === 'all' ? 'all' : 'voice';
+      const device = a.device === 'cpu' || a.device === 'cuda' ? a.device : 'auto';
+      let last = -1;
+      const job = runSeparation(input, out, sepRunner(), { parts, device }, (line) => { if (!/Warning: You are sending/.test(line)) console.log(line); });
+      const tick = setInterval(() => { const p = Math.floor(job.progress() * 10); if (p !== last) { last = p; process.stdout.write(`  ${p * 10}%\r`); } }, 500);
+      try {
+        const r = await job.done;
+        console.log(`\nwrote ${Object.values(r.files).join(', ')}${r.info.seconds ? ` in ${r.info.seconds} s on the ${r.info.device}` : ''}`);
+      } catch (e) { die((e as Error).message); } finally { clearInterval(tick); }
+      return;
+    }
     case 'mug-status': {
       const m = findMugInstall((a['mug-dir'] as string) || undefined);
       console.log(m.available ? `MuG Diffusion found: ${m.dir}\npython: ${m.python}\nlicence: weights and generated charts are non-commercial` : m.problem);

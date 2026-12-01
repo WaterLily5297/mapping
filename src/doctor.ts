@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { hasCommand, installHint, toolsHome, exe, commandDir, onPath, IS_WINDOWS } from './paths';
 import { findAiInstall, listLoras } from './ai/mapperatorinator';
 import { findMugInstall } from './ai/mug';
+import { findSeparationInstall } from './ai/separation';
 
 export type CheckState = 'ok' | 'missing' | 'optional' | 'warn';
 export interface Check {
@@ -19,7 +20,7 @@ export interface Check {
   /** what to run or do to fix it */
   fix?: string;
   /** maniamap can do it: `maniamap setup <setup>` / the app's Set up button */
-  setup?: 'ai' | 'mug';
+  setup?: 'ai' | 'mug' | 'separation';
 }
 
 const has = hasCommand;
@@ -60,6 +61,8 @@ export function runChecks(): Check[] {
   checks.push({ id: 'gpu', label: 'NVIDIA GPU (much faster AI)', state: gpu ? 'ok' : 'optional', detail: gpu || 'none: the AI runs on the CPU (a few minutes per minute of song)' });
   const mug = findMugInstall();
   checks.push({ id: 'mug', label: 'MuG Diffusion (optional 4K engine, non-commercial weights)', setup: 'mug', state: mug.available ? 'ok' : 'optional', detail: mug.available ? `installed in ${mug.dir}` : 'not installed', fix: mug.available ? undefined : 'maniamap setup mug   (about 3 GB)' });
+  const sep = findSeparationInstall();
+  checks.push({ id: 'separation', label: 'Voice and background separation (optional, Editor > Sources)', setup: 'separation', state: sep.available ? 'ok' : 'optional', detail: sep.available ? `installed in ${sep.dir}` : 'not installed', fix: sep.available ? undefined : 'maniamap setup separation   (about 1.3 GB)' });
   const loras = listLoras();
   checks.push({ id: 'lora', label: 'AI style add-ons (LoRA)', state: loras.length ? 'ok' : 'optional', detail: loras.length ? loras.map((l) => l.name).join(', ') : 'none (train one with maniamap lora-train, or import one)' });
   try {

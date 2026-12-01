@@ -27,7 +27,7 @@ describe('supported systems', () => {
     // three independent server/CLI checks: start-up, server start, every API request
     expect(cli.match(/checkThisSystem\(\)/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
     expect(readFileSync('index.html', 'utf8')).toContain('/src/ui/boot.ts');
-    for (const f of ['install.sh', 'scripts/setup-mapperatorinator.sh', 'scripts/setup-mug-diffusion.sh', 'scripts/release.sh']) expect(readFileSync(f, 'utf8'), f).toContain('linux-only.sh');
+    for (const f of ['install.sh', 'scripts/setup-mapperatorinator.sh', 'scripts/setup-mug-diffusion.sh', 'scripts/setup-separation.sh', 'scripts/release.sh']) expect(readFileSync(f, 'utf8'), f).toContain('linux-only.sh');
     expect(JSON.parse(readFileSync('package.json', 'utf8')).os).toEqual(['linux', 'win32']);
   });
 });
@@ -54,17 +54,17 @@ describe('Linux and Windows paths', () => {
     }
   });
   it('every Linux setup script has a Windows version, and the Windows package has its installer', () => {
-    for (const f of ['install', 'scripts/setup-mapperatorinator', 'scripts/setup-mug-diffusion', 'scripts/lib/ensure-uv']) {
+    for (const f of ['install', 'scripts/setup-mapperatorinator', 'scripts/setup-mug-diffusion', 'scripts/setup-separation', 'scripts/lib/ensure-uv']) {
       expect(existsSync(`${f}.sh`), `${f}.sh`).toBe(true);
       expect(existsSync(`${f}.ps1`), `${f}.ps1`).toBe(true);
     }
     expect(existsSync('install.cmd')).toBe(true);
     expect(existsSync('assets/maniamap.ico')).toBe(true);
     const rel = readFileSync('scripts/release.sh', 'utf8');
-    for (const f of ['install.ps1', 'install.cmd', 'setup-mapperatorinator.ps1', 'setup-mug-diffusion.ps1', 'ensure-uv.ps1', 'windows.zip']) expect(rel, f).toContain(f);
+    for (const f of ['install.ps1', 'install.cmd', 'setup-mapperatorinator.ps1', 'setup-mug-diffusion.ps1', 'setup-separation.ps1', 'scripts/sep', 'ensure-uv.ps1', 'windows.zip']) expect(rel, f).toContain(f);
   });
   it('the Windows scripts are plain ASCII (Windows PowerShell 5.1 reads files without a BOM as ANSI)', () => {
-    for (const f of ['install.ps1', 'install.cmd', 'scripts/setup-mapperatorinator.ps1', 'scripts/setup-mug-diffusion.ps1', 'scripts/lib/ensure-uv.ps1']) {
+    for (const f of ['install.ps1', 'install.cmd', 'scripts/setup-mapperatorinator.ps1', 'scripts/setup-mug-diffusion.ps1', 'scripts/setup-separation.ps1', 'scripts/lib/ensure-uv.ps1']) {
       expect(/^[\x00-\x7f]*$/.test(readFileSync(f, 'utf8')), f).toBe(true);
     }
   });

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.8.0 — 2026-12-01
+
+### Editor
+- **Separate voice and background** (Editor > Sources). maniamap can now split the song into the human voice and everything else, on your computer, with Demucs:
+  - **Two exact halves.** The background is the song minus the voice, so the two add up to the song exactly.
+  - **Regions for both.** The voice gets regions where it sings and the background where it plays, each with its edge uncertainty and a confidence. They are labelled as separated, and the stem's faint leakage is not taken as singing.
+  - **Listen to the voice only** or **the background only** from the same position, to check an edge by ear. Chart, analysis and export keep the song.
+  - **Save the stems** as FLAC files.
+  - **Set it up once** from the panel or with `maniamap setup separation` (about 1.3 GB). After that it works offline and nothing is uploaded. It takes about half the song's length on a CPU and seconds on an NVIDIA GPU.
+  - On the command line, `maniamap separate song.mp3` writes `vocals.flac` and `background.flac`; `--parts all` also writes drums, bass and other.
+
 ## 1.7.0 — 2026-12-01
 
 ### Editor

@@ -12,7 +12,7 @@
  *   and at the scale of sections (a drop, a breakdown, where the bass stops). The mid-range part is
  *   "melody or vocals": a voice and a lead synth look alike here. We tried telling them apart by
  *   pitch movement (vibrato, glides): on real songs instrumental tracks moved as much as sung ones,
- *   so no vocal label is guessed from the mix. Load a vocal stem for that.
+ *   so no vocal label is guessed from the mix. Separate the voice (src/ai/separation.ts) or load a vocal stem for that.
  *
  * Everything here is an acoustic finding. It never changes the chart, and it knows nothing about
  * lanes: the same regions serve 1K and 18K.
@@ -166,6 +166,25 @@ export function stemRegions(pcm: Float32Array, rate: number, opts: { gapMs?: num
   const on = Math.max(loud - 35, -70);
   return activityRegions(lv, STEM_FRAME_MS, { on, off: on - 6, minMs: opts.minMs ?? 250, gapMs: opts.gapMs ?? 600, smoothMs: 60, cap: 0.95 })
     .map((r) => shift(r, opts.offsetMs ?? 0));
+}
+
+/**
+ * Settings for a part separated from the mix (voice or background, src/ai/separation.ts), tuned on
+ * held-out songs with true stems (scripts/bench/separation-bench.ts). A separated part plays within
+ * `below` dB of its loud parts (30 dB, a little tighter than a real stem's 35: a separator drops a
+ * voice's breaths) and only where it is at least `share` dB against the mix (−30: where the band is
+ * loud and the voice silent, the separated voice still holds a faint leakage of the band; −99 turns
+ * the gate off). `cap` is the most a separated region can be trusted.
+ */
+export const SEPARATED = { below: 30, share: -30, cap: 0.9 };
+
+export function separatedRegions(stem: Float32Array, mix: Float32Array, rate: number, opts: { gapMs?: number; below?: number; share?: number } = {}): Region[] {
+  const below = opts.below ?? SEPARATED.below, share = opts.share ?? SEPARATED.share;
+  const lv = levelCurve(stem, rate), lm = share > -99 ? levelCurve(mix, rate) : null;
+  const loud = percentile(lv, 0.95);
+  const gated = lm ? lv.map((l, i) => (l - (lm[i] ?? -120) >= share ? l : -120)) : lv;
+  const on = Math.max(loud - below, -70);
+  return activityRegions(gated, STEM_FRAME_MS, { on, off: on - 6, minMs: 250, gapMs: opts.gapMs ?? 600, smoothMs: 60, cap: SEPARATED.cap });
 }
 
 const shift = (r: Region, ms: number): Region => (ms ? { ...r, t0: r.t0 + ms, t1: r.t1 + ms } : r);

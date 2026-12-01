@@ -1086,6 +1086,9 @@ const sourcesPanel = initSourcesPanel({
   now: () => Math.round(audio.now()),
   durationMs: () => audio.durationMs,
   setRange: (lo, hi) => { editor.rangeA = Math.round(lo); editor.rangeB = Math.round(hi); renderRange(); },
+  song: () => (audio.bytes ? { bytes: audio.bytes, name: audio.fileName || 'audio.mp3' } : null),
+  listen: (bytes) => audio.listen(bytes),
+  download: (name, data, type) => download(name, data, type),
   status,
   fmtTime,
 });

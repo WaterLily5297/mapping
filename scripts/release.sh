@@ -14,7 +14,7 @@ rm -rf "$OUT" "release/$NAME-linux.tar.gz" "release/$NAME-windows.zip"
 mkdir -p "$OUT/scripts"
 cp -r dist assets install.sh LICENSE THIRD_PARTY_NOTICES.md README.md CHANGELOG.md package.json "$OUT/"
 # runtime scripts only (engine setup, LoRA training, MuG runner); not the benchmarks or tests
-cp -r scripts/lib scripts/lora scripts/mug scripts/setup-mapperatorinator.sh scripts/setup-mug-diffusion.sh "$OUT/scripts/"
+cp -r scripts/lib scripts/lora scripts/mug scripts/sep scripts/setup-mapperatorinator.sh scripts/setup-mug-diffusion.sh scripts/setup-separation.sh "$OUT/scripts/"
 find "$OUT" -name '__pycache__' -prune -exec rm -rf {} +
 tar -C release -czf "release/$NAME-linux.tar.gz" "$NAME"
 ( cd release && sha256sum "$NAME-linux.tar.gz" > "$NAME-linux.tar.gz.sha256" )
@@ -24,7 +24,7 @@ echo "==> release/$NAME-linux.tar.gz ($(du -h "release/$NAME-linux.tar.gz" | cut
 # Windows: the same prebuilt app with the PowerShell installer and setup scripts
 mkdir -p "$OUT/scripts/lib"
 cp -r dist assets install.ps1 install.cmd LICENSE THIRD_PARTY_NOTICES.md README.md CHANGELOG.md package.json "$OUT/"
-cp -r scripts/lora scripts/mug scripts/setup-mapperatorinator.ps1 scripts/setup-mug-diffusion.ps1 "$OUT/scripts/"
+cp -r scripts/lora scripts/mug scripts/sep scripts/setup-mapperatorinator.ps1 scripts/setup-mug-diffusion.ps1 scripts/setup-separation.ps1 "$OUT/scripts/"
 cp scripts/lib/ensure-uv.ps1 "$OUT/scripts/lib/"
 find "$OUT" -name '__pycache__' -prune -exec rm -rf {} +
 node scripts/lib/make-zip.mjs "$OUT" "release/$NAME-windows.zip"
