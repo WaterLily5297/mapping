@@ -54,6 +54,13 @@ describe('recurring phrases', () => {
     // AAAA repeats only within 4 bars (a loop, not a phrase repeat at least 4 bars later)
     expect(analyzePhrases(a, pcm, SR, [{ time: m.downbeat, beatLength: line.beatLength, meter: 4 }]).families).toHaveLength(0);
   });
+  it('handles a first bar that starts before 0 ms (a pickup before the first red line)', () => {
+    const pcm = song('AAAABBBBAAAA'), a = analyze(pcm, SR);
+    // charts can start their first red line at a negative time: its first bar starts before the audio
+    const r = analyzePhrases(a, pcm, SR, [{ time: 500 - 4 * 60000 / 128, beatLength: 60000 / 128, meter: 4 }]);
+    expect(r.bars[0].t0).toBeLessThan(0);
+    expect(r.bars.length).toBeGreaterThan(10);
+  });
   it('lays out bars across tempo and meter changes', () => {
     const bars = barsOf([{ time: 1000, beatLength: 500, meter: 4 }, { time: 9000, beatLength: 400, meter: 3 }], 15000);
     expect(bars[0].t0).toBe(1000); // a whole bar does not fit before the first red line, so bars start on it

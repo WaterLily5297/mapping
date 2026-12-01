@@ -116,7 +116,8 @@ export function barFeatures(a: Analysis, chroma: { frames: Float32Array[]; hopMs
     }
     const harmony: number[] = [];
     for (let k = 0; k < b.meter; k++) {
-      const c0 = Math.floor((b.t0 + k * b.beatLength) / chroma.hopMs), c1 = Math.max(c0 + 1, Math.floor((b.t0 + (k + 1) * b.beatLength) / chroma.hopMs));
+      // a bar can start before 0 ms (a pickup before the first red line): only frames that exist count
+      const c0 = Math.max(0, Math.floor((b.t0 + k * b.beatLength) / chroma.hopMs)), c1 = Math.max(c0 + 1, Math.floor((b.t0 + (k + 1) * b.beatLength) / chroma.hopMs));
       const acc = new Array(12).fill(0);
       for (let c = c0; c < c1 && c < chroma.frames.length; c++) for (let i = 0; i < 12; i++) acc[i] += chroma.frames[c][i];
       const m = acc.reduce((s, x) => s + x, 0) / 12;
