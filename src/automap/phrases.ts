@@ -35,7 +35,13 @@ export interface Family { id: number; occurrences: Occurrence[] }
 export interface PhraseAnalysis { bars: Bar[]; ssm: Float32Array; families: Family[]; threshold: number }
 
 /** tunables (scripts/bench/phrase-bench.ts) */
-export const PHRASES = { minBars: 4, minLag: 4, gap: 1, floor: 0.6, ceiling: 0.9, same: 0.9, weights: { rhythm: 0.45, harmony: 0.4, timbre: 0.15 } };
+/**
+ * Tuned on 120 training songs against their ranked charts (scripts/bench/phrase-bench.ts): the chart
+ * rhythm of two bars agrees more the more alike they sound (bars under 0.70: no more than random bar
+ * pairs; 0.80+: about 0.8-0.95 rhythm overlap). With the floor at 0.78 the repeats found are charted
+ * clearly alike (rhythm 0.81 vs 0.60 for random pairs; floor 0.6: 0.55 vs 0.52).
+ */
+export const PHRASES = { minBars: 4, minLag: 4, gap: 1, floor: 0.78, ceiling: 0.9, same: 0.8, weights: { rhythm: 0.45, harmony: 0.4, timbre: 0.15 } };
 
 /** the bars of a timing: each red line's section in bars of its meter */
 export function barsOf(lines: Line[], durationMs: number): Bar[] {
@@ -227,7 +233,9 @@ export function findFamilies(ssm: Float32Array, n: number, bars: Bar[], threshol
         const sim = o.sims.reduce((s, x) => s + x, 0) / Math.max(1, o.sims.length);
         const last = Math.min(bars.length - 1, bar + o.bars - 1);
         const perBar = Array.from({ length: o.bars }, (_, k) => ssm[(f.anchor + k) * n + Math.min(n - 1, bar + k)]);
-        return { bar, bars: o.bars, t0: bars[bar].t0, t1: bars[last].t1, similarity: sim, perBar, kind: o.bars < f.len * 0.75 ? 'partial' : sim >= PHRASES.same ? 'same' : 'changed' };
+        // "same": alike on the whole and in every bar; one rewritten bar makes it "changed"
+        const kind = o.bars < f.len * 0.75 ? 'partial' : sim >= PHRASES.same && Math.min(...perBar) >= threshold ? 'same' : 'changed';
+        return { bar, bars: o.bars, t0: bars[bar].t0, t1: bars[last].t1, similarity: sim, perBar, kind };
       });
       return { id, occurrences: [first, ...later] };
     });

@@ -76,6 +76,30 @@ MuG Diffusion is optional: `scripts/setup-mug-diffusion.sh` clones it, creates i
 
 **Grid check.** *Check the grid against the audio* compares the chart's red lines with the strong onsets (the upper half by strength) in 8 s windows, 4 s apart (`src/automap/timingcheck.ts`): the share within 20 ms of a 1/4 or 1/3 tick, the median offset of the onsets near a beat or half beat (+ = the music is later than the grid), and whether off-beats sit on the 1/3 grid. A window is flagged when the offset is beyond 12 ms, under 55% of its hits are on the grid, or most off-beats are triplets; neighbouring flagged windows are merged and described (a steady offset, a beat that moves against the grid, a loose grid, triplets). *Propose a fix* on a flagged part (`src/automap/timingfix.ts`) measures that part's tempo and phase on its own, places a red line on the beat where the whole song fits best (and one back to the previous grid after the part if that fits better still), and offers it only if the fit improves by 2%; it opens in the proposal table. The grid check also scans each red line's section in 32-beat windows (16 apart) for bars of another meter (`meterScan` in `meter.ts`); two confident windows in a row (confidence ≥ 0.4) are listed as "bars of 3 here; the red line says 4/4", and *Propose a fix* offers red lines at the same BPM in the heard meter from its bar start and back after the part. On 80 training songs (`scripts/bench/meter-scan-bench.ts`, the ranked red lines given with the first line's meter everywhere) it found the change in 21 of 40 songs that change meter, and flagged 2 of 40 steady songs. On a two-tempo click track with only the first red line, it finds the second tempo at the right beat on a 90 s song and on a 50 s clip.
 
+**Recurring phrases.** *Editor → Phrases → Find repeats* looks for passages the music repeats (`src/automap/phrases.ts`).
+
+- **Bars:** they come from the chart's own red lines and meters, so tempo and meter changes are followed.
+- **What each bar is described by:**
+  - rhythm: onset strength and the three bands at every 1/4 beat;
+  - harmony: a 12-pitch-class chroma per beat, computed from the audio;
+  - timbre: loudness and brightness.
+- **Finding repeats:** bars of the same meter are compared, giving a weighted cosine self-similarity. A repeat is a run of 4+ bars, each alike to the bar a fixed number of bars later (4 bars or more), with one unlike bar allowed inside. "Alike" is decided per song (Otsu split of the song's own bar similarities, kept between 0.78 and 0.9).
+- **Families:** runs of the same passage form a family. Each later occurrence is aligned bar by bar to the first and marked:
+  - *same*: alike on the whole (0.8+) and in every bar;
+  - *changed*: the bars below the threshold are named;
+  - *partial*.
+- **Tuning on ranked charts** (`scripts/bench/phrase-bench.ts`): two bars that sound more alike are charted more alike by ranked mappers. On 120 training songs, bar pairs under 0.70 had no more rhythm in common than random pairs, and pairs of 0.80 and up overlapped 0.8–0.95. With the floor at 0.78, the repeats found share 0.81 of their chart rhythm, against 0.60 for random bar pairs as far apart (pattern overlap 0.42 vs 0.26).
+
+The findings change nothing:
+
+- **Review:** you approve or dismiss repeats (cues kept for this editing session), and click one to jump there.
+- **Copy A here:** copies the first occurrence's notes onto a repeat (`src/tools/phrasecopy.ts`).
+  - The copy goes beat by beat through the red lines, so a repeat at another tempo lands on its own grid, and holds keep their length in beats.
+  - Columns can be mirrored.
+  - The merge stays local, like a generated range: notes outside the target and holds crossing into it stay. With *keep notes already there* (the default), the copy only fills free spots.
+  - It is one undoable step.
+- **Not yet:** adapting a phrase to a changed repeat, and saving cues with the project, are next steps.
+
 **Auto-map across tempo changes.** With *use the chart's timing* on, Quick rules gets every red line of the chart (presets and target stars alike), so each tempo section is mapped on its own grid, and holds end on the grid in force where they end. Off, a whole-song result uses the generator's own timing and its red lines replace the chart's (SV lines stay). A **range** is always mapped on the chart's timing and never changes it (a chart without red lines needs timing first), and the merge stays inside the range: notes that start and end in it are replaced; notes outside it and holds crossing either edge stay as they are; a new note that would land on or under one of them is left out, and a new hold is cut back to the last grid tick before the range end or the next note in its column (a plain note if less than a tick is left). Nothing else in the chart is cleaned up or moved, and the range must have the chart's key count. All of this works the same from 1K to 18K (`src/tools/timingedit.ts`).
 
 ### CLI
