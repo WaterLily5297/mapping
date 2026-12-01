@@ -8,7 +8,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { configHome } from './paths';
 
-export interface Config { aiDir?: string; mugDir?: string; loraDir?: string }
+export interface Config { aiDir?: string; mugDir?: string; loraDir?: string; separationDir?: string }
 
 export function configPath(): string {
   return join(configHome(), 'config.json');

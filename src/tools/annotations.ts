@@ -18,6 +18,8 @@ export type Origin =
   | { kind: 'mix-estimate' }
   | { kind: 'stem'; file: string; offsetMs: number }
   | { kind: 'midi'; file: string; part: string; offsetMs: number }
+  /** separated from the mix by a model run on this computer (src/ai/separation.ts) */
+  | { kind: 'separated'; model: string; part: string }
   | { kind: 'manual' };
 
 export interface SourceEvent extends Region { id: string; source: string; origin: Origin }
@@ -40,7 +42,7 @@ export const emptySet = (): AnnotationSet => ({ version: 1, events: [], annotati
 
 /** what a finding came from, as one key: re-finding from the same origin replaces these */
 export function originKey(o: Origin): string {
-  return o.kind === 'stem' ? `stem:${o.file}` : o.kind === 'midi' ? `midi:${o.file}` : o.kind;
+  return o.kind === 'stem' ? `stem:${o.file}` : o.kind === 'midi' ? `midi:${o.file}` : o.kind === 'separated' ? 'separated' : o.kind;
 }
 export function originText(o: Origin): string {
   const off = (ms: number) => (ms ? ` (moved ${ms > 0 ? '+' : ''}${Math.round(ms)} ms to line up)` : '');
@@ -48,6 +50,7 @@ export function originText(o: Origin): string {
     case 'mix-estimate': return 'estimate from the mix';
     case 'stem': return `stem ${o.file}${off(o.offsetMs)}`;
     case 'midi': return `MIDI ${o.file}: ${o.part}${off(o.offsetMs)}`;
+    case 'separated': return `separated from the mix (${o.model})`;
     case 'manual': return 'added by hand';
   }
 }
@@ -124,6 +127,7 @@ function okOrigin(o: unknown): o is Origin {
   if (v.kind === 'mix-estimate' || v.kind === 'manual') return true;
   if (v.kind === 'stem') return str(v.file) && num(v.offsetMs);
   if (v.kind === 'midi') return str(v.file) && str(v.part) && num(v.offsetMs);
+  if (v.kind === 'separated') return str(v.model) && str(v.part);
   return false;
 }
 

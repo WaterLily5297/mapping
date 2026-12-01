@@ -514,7 +514,16 @@
 
       <section data-panel="sources" hidden>
         <h3>Instruments and vocals <span class="ja" lang="ja" aria-hidden="true">パート</span></h3>
-        <p class="muted small">Where each part starts and stops. Stems you load are the most reliable, then a MIDI file; the estimate from the mix alone is rough and marked as such. Accept what is right into your annotations, correct the edges, add what is missing. None of this changes the chart.</p>
+        <p class="muted small">Where each part starts and stops. Stems you load are the most reliable, then the voice and background separated on this computer, then a MIDI file; the estimate from the mix alone is rough and marked as such. Accept what is right into your annotations, correct the edges, add what is missing. None of this changes the chart.</p>
+        <div class="src-sep">
+          <div class="row wrap">
+            <button id="src-sep" class="primary" title="Split the song into the human voice and everything else, on this computer (Demucs)">Separate voice and background</button>
+            <button id="src-sep-cancel" hidden>Cancel</button>
+            <label id="src-listen-wrap" hidden>Listen to <select id="src-listen"><option value="song">the song</option><option value="vocals">the voice only</option><option value="background">the background only</option></select></label>
+            <button id="src-sep-save" hidden title="Download the separated voice and background as FLAC files">Save the stems</button>
+          </div>
+          <p id="src-sep-note" class="muted small"></p>
+        </div>
         <div class="row wrap">
           <label class="btn" title="Audio files of single parts (vocals.wav, drums.wav…), exported from the same song">Load stems<input id="src-stems" type="file" accept="audio/*,.wav,.flac,.ogg,.mp3,.opus" multiple hidden /></label>
           <label class="btn" title="A MIDI file of the song: each track or channel becomes a part">Load MIDI<input id="src-midi" type="file" accept=".mid,.midi,audio/midi" hidden /></label>

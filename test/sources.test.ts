@@ -167,3 +167,39 @@ describe('annotations: findings, the mapper\'s annotations and chart notes stay 
     expect(JSON.stringify(set)).not.toMatch(/column|keys|lane/i);
   });
 });
+
+describe('voice and background separated from the mix', async () => {
+  const { separatedRegions, stemRegions: clean } = await import('../src/automap/sources');
+  const { parseSeparationLine } = await import('../src/ai/separation');
+  // a separated voice: sung 4–9 s and 13–19 s, with the faint leakage of the band (−32 dB) everywhere else
+  const voice = new Float32Array(24 * SR), band = new Float32Array(24 * SR);
+  tone(voice, 4, 9, 300, 0.3, 40);
+  tone(voice, 13, 19, 280, 0.3, 40);
+  tone(band, 0, 24, 110, 0.4);
+  drums(band, 0, 24);
+  const leak = 10 ** (-32 / 20);
+  for (let i = 0; i < voice.length; i++) voice[i] += band[i] * leak;
+  const mix = voice.map((v, i) => v + band[i]);
+  it('finds the sung parts and not the leakage (a clean-stem threshold would keep the leakage)', () => {
+    const r = separatedRegions(voice, mix, SR);
+    expect(r.map((x) => [Math.round(x.t0 / 100) / 10, Math.round(x.t1 / 100) / 10])).toEqual([[4, 9], [13, 19]]);
+    expect(r.every((x) => x.confidence <= 0.9 && x.confidence > 0.6)).toBe(true);
+    expect(clean(voice, SR).some((x) => x.t1 - x.t0 > 20000)).toBe(true);
+  });
+  it('reads what separate.py prints', () => {
+    expect(parseSeparationLine('SEP-PROGRESS 0.375')).toEqual({ progress: 0.375 });
+    expect(parseSeparationLine('SEP-OUTPUT /tmp/x y/out/vocals.flac')).toEqual({ output: { part: 'vocals', path: '/tmp/x y/out/vocals.flac' } });
+    expect(parseSeparationLine('SEP-OUTPUT C:\\Temp\\out\\background.flac')).toEqual({ output: { part: 'background', path: 'C:\\Temp\\out\\background.flac' } });
+    expect(parseSeparationLine('SEP-INFO {"device": "cpu", "seconds": 12.5}')).toEqual({ info: { device: 'cpu', seconds: 12.5 } });
+    expect(parseSeparationLine('Warning: something')).toEqual({});
+  });
+  it('separated regions are their own origin: separating again replaces them only', async () => {
+    const A = await import('../src/tools/annotations');
+    const origin = { kind: 'separated', model: 'Demucs htdemucs_ft', part: 'vocals' } as const;
+    let s = A.replaceEvents(A.emptySet(), 'separated', [{ origin, sources: [{ source: 'vocals', regions: [{ t0: 4000, t1: 9000, t0Err: 20, t1Err: 20, confidence: 0.8 }] }] }]);
+    s = A.replaceEvents(s, 'mix-estimate', [{ origin: { kind: 'mix-estimate' }, sources: [{ source: 'drums', regions: [{ t0: 0, t1: 24000, t0Err: 20, t1Err: 20, confidence: 0.5 }] }] }]);
+    expect(A.originText(origin)).toBe('separated from the mix (Demucs htdemucs_ft)');
+    expect(A.parseAnnotations(JSON.parse(JSON.stringify(s)))).toEqual(s);
+    expect(A.replaceEvents(s, 'separated', []).events.map((e) => e.source)).toEqual(['drums']);
+  });
+});

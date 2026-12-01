@@ -83,6 +83,27 @@ export class AudioPlayer {
     this.envelope = env;
   }
 
+  /**
+   * Play another version of the same song (a separated voice or background) in place of the song,
+   * from the same position; null goes back to the song. Analysis, waveform and export keep the song.
+   */
+  async listen(bytes: Uint8Array | null, type = 'audio/flac'): Promise<void> {
+    if (!this.bytes) return;
+    const t = this.now(), playing = this.playing;
+    if (playing) this.el.pause();
+    if (this.el.src) URL.revokeObjectURL(this.el.src);
+    this.el.src = URL.createObjectURL(new Blob([bytes ?? this.bytes], { type: bytes ? type : this.songType() }));
+    await new Promise<void>((r) => { const done = () => r(); this.el.addEventListener('loadedmetadata', done, { once: true }); this.el.addEventListener('error', done, { once: true }); });
+    this.el.currentTime = t / 1000;
+    this.pausedTime = t;
+    if (playing) await this.el.play().catch(() => {});
+  }
+
+  private songType(): string {
+    const n = this.fileName.toLowerCase();
+    return n.endsWith('.ogg') ? 'audio/ogg' : n.endsWith('.wav') ? 'audio/wav' : 'audio/mpeg';
+  }
+
   /** another file (a stem) decoded to mono at ANALYSIS_RATE, without touching what is loaded */
   async decodeMono(bytes: Uint8Array): Promise<Float32Array> {
     this.ctx ??= new AudioContext();
