@@ -18,7 +18,7 @@ import { fitDifficulty, rebirthToOfficial } from '../tools/difficultyfit';
 import { AudioPlayer } from './audio';
 import { initStudio } from './studio';
 import { initArtSlot } from './artslot';
-import { initPhrasesPanel } from './phrasespanel';
+import { initPhrasesPanel, CUES_FILE, type SavedCue } from './phrasespanel';
 import { MANIA_DESCRIPTORS } from '../ai/descriptors';
 import { Editor, defaultLayout, fmtTime } from './editor';
 import { classifyPatterns, notesOfType, summarize, describeTags, PATTERN_INFO, type PatternType } from '../analysis/patterns';
@@ -114,6 +114,9 @@ async function loadOsuFromOsz(name: string) {
     await audio.load(oszFiles[key], key);
     analysisCache = null;
   }
+  if (oszFiles[CUES_FILE]) {
+    try { phrasesPanel.importCues((JSON.parse(strFromU8(oszFiles[CUES_FILE])) as { cues: SavedCue[] }).cues ?? []); } catch { /* unreadable: ignore */ }
+  }
   status(`Opened ${name} (${getKeys(map)}K, ${map.notes.length} notes)`);
 }
 
@@ -160,6 +163,10 @@ $('export-osz').addEventListener('click', () => {
   const audioName = editor.map.general.get('AudioFilename') ?? '';
   if (audio.bytes && audioName && !files[audioName]) files[audioName] = audio.bytes;
   if (!audio.bytes && !oszFiles[audioName]) status('Warning: no audio loaded, so the .osz has no audio file.');
+  // the mapper's review marks on recurring phrases travel with the mapset
+  const cues = phrasesPanel.exportCues();
+  if (cues.length) files[CUES_FILE] = strToU8(JSON.stringify({ version: 1, cues }));
+  else delete files[CUES_FILE];
   const m = editor.map.metadata;
   download(`${m.get('Artist')} - ${m.get('Title')}.osz`.replace(/[\\/:*?"<>|]/g, ''), zipSync(files, { level: 6 }));
 });

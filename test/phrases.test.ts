@@ -133,3 +133,22 @@ describe('adapting a copy to a changed repeat', () => {
     expect(target).toEqual([[8000, 0, null], [9500, 1, 9999], [10500, 3, null], [12000, 3, null], [14000, 0, null]]);
   });
 });
+
+describe('adapting a copy to sounds the repeat adds', () => {
+  it('finds onsets the first passage does not have and gives each a note in a free column', async () => {
+    const { extraSounds } = await import('../src/tools/phrasecopy');
+    const reds = [{ time: 0, beatLength: 500 }];
+    // first passage: onsets on beats 0-3 (0-2000); repeat (2000-4000): the same plus beat 1.5 (2750)
+    const on = (t: number, s = 1) => ({ time: t, strength: s });
+    const onsets = [0, 500, 1000, 1500, 2000, 2500, 2750, 3000, 3500].map((t) => on(t));
+    const extra = extraSounds(onsets, reds, { t0: 0, t1: 2000 }, { t0: 2000, t1: 4000 }, (t) => Math.round(t / 125) * 125);
+    expect(extra).toEqual([2750]);
+    const m = createBeatmap({ keys: 4, bpm: 120, offset: 0 });
+    m.notes = [makeNote(0, 0), makeNote(500, 1), makeNote(1000, 2), makeNote(1500, 3)];
+    const r = carryOver(m, { t0: 0, t1: 2000 }, { t0: 2000, t1: 4000 }, { extra });
+    expect(r.extraAdded).toBe(1);
+    const added = r.map.notes.find((n) => n.time === 2750)!;
+    // beats 2500 (col 1) and 3000 (col 2) are next to it: a column away from both
+    expect([0, 3]).toContain(added.column);
+  });
+});

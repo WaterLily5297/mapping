@@ -8,7 +8,9 @@
  * Cues live for this editing session (saving them with the project is a later step).
  */
 import { analyzePhrases, type Family, type Occurrence, type PhraseAnalysis } from '../automap/phrases';
-import { carryOver } from '../tools/phrasecopy';
+import { carryOver, extraSounds } from '../tools/phrasecopy';
+import { detectOnsets } from '../automap/analysis';
+import { snapTime } from '../core/timing';
 import { chartRedLines } from '../tools/timingedit';
 import type { Analysis } from '../automap/analysis';
 import type { Beatmap } from '../core/beatmap';
@@ -26,11 +28,33 @@ const COLORS = ['#f19ab2', '#9ab4ff', '#f4c46a', '#8fd6a4', '#c7a6ff', '#ff9a7a'
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 type Cue = 'approved' | 'dismissed';
 
-export function initPhrasesPanel(d: PhrasesDeps): { refresh(): void } {
+/** a review mark as saved: the occurrence's span and what the mapper decided */
+export interface SavedCue { t0: number; t1: number; cue: Cue }
+export const CUES_FILE = 'maniamap-cues.json';
+
+export function initPhrasesPanel(d: PhrasesDeps): { refresh(): void; exportCues(): SavedCue[]; importCues(list: SavedCue[]): void } {
   const $ = (id: string) => document.getElementById(id)!;
   let result: { ph: PhraseAnalysis; key: string } | null = null;
   const cues = new Map<string, Cue>();
-  const occKey = (o: Occurrence) => `${o.t0}-${o.t1}`;
+  const occKey = (o: { t0: number; t1: number }) => `${o.t0}-${o.t1}`;
+  // review marks belong to a chart: kept per chart in this browser, and in the .osz on export
+  const chartId = () => { const m = d.editor.map; return `maniamap.cues.v1:${m.metadata.get('Title') ?? ''}|${m.metadata.get('Version') ?? ''}|${m.difficulty.get('CircleSize') ?? ''}`; };
+  let loadedFor = '';
+  const exportCues = (): SavedCue[] => [...cues.entries()].map(([k, cue]) => { const [t0, t1] = k.split('-').map(Number); return { t0, t1, cue }; });
+  const save = () => { try { if (cues.size) localStorage.setItem(chartId(), JSON.stringify(exportCues())); else localStorage.removeItem(chartId()); } catch { /* storage unavailable */ } };
+  const importCues = (list: SavedCue[]) => {
+    cues.clear();
+    for (const c of list) if (Number.isFinite(c.t0) && Number.isFinite(c.t1) && (c.cue === 'approved' || c.cue === 'dismissed')) cues.set(occKey(c), c.cue);
+    loadedFor = chartId();
+    save();
+  };
+  const loadIfNewChart = () => {
+    const id = chartId();
+    if (id === loadedFor) return;
+    loadedFor = id;
+    cues.clear();
+    try { const raw = localStorage.getItem(id); if (raw) for (const c of JSON.parse(raw) as SavedCue[]) cues.set(occKey(c), c.cue); } catch { /* none */ }
+  };
   /** what the findings belong to: the audio and the chart's red lines (meter included) */
   const timingKey = () => `${d.audioKey()}|${JSON.stringify(chartRedLines(d.editor.map).map((r) => [r.time, r.beatLength, r.meter]))}`;
 
@@ -43,9 +67,10 @@ export function initPhrasesPanel(d: PhrasesDeps): { refresh(): void } {
   const changedBars = (o: Occurrence, th: number) => o.perBar.map((s, i) => (s < th ? i + 1 : 0)).filter(Boolean);
 
   const render = () => {
+    loadIfNewChart();
     const list = $('ph-list');
     list.innerHTML = '';
-    if (!result) { $('ph-summary').textContent = ''; marks(); return; }
+    if (!result) { $('ph-summary').textContent = cues.size ? `${cues.size} saved review mark${cues.size === 1 ? '' : 's'} for this chart: Find repeats to see them.` : ''; marks(); return; }
     const stale = result.key !== timingKey();
     $('ph-stale').hidden = !stale;
     const { families, bars } = result.ph;
@@ -80,8 +105,8 @@ export function initPhrasesPanel(d: PhrasesDeps): { refresh(): void } {
       el.append(b);
       return b;
     };
-    btn(cue === 'approved' ? 'Unapprove' : 'Approve', 'mark this repeat as the same passage (a cue; the chart is not changed)', () => { if (cue === 'approved') cues.delete(occKey(o)); else cues.set(occKey(o), 'approved'); render(); });
-    btn(cue === 'dismissed' ? 'Restore' : 'Dismiss', 'not a repeat to you: grey it out', () => { if (cue === 'dismissed') cues.delete(occKey(o)); else cues.set(occKey(o), 'dismissed'); render(); });
+    btn(cue === 'approved' ? 'Unapprove' : 'Approve', 'mark this repeat as the same passage (a cue; the chart is not changed)', () => { if (cue === 'approved') cues.delete(occKey(o)); else cues.set(occKey(o), 'approved'); save(); render(); });
+    btn(cue === 'dismissed' ? 'Restore' : 'Dismiss', 'not a repeat to you: grey it out', () => { if (cue === 'dismissed') cues.delete(occKey(o)); else cues.set(occKey(o), 'dismissed'); save(); render(); });
     if (idx > 0) {
       const copy = btn(`Copy ${LETTERS[f.id % 26]} here`, `copy the notes of ${LETTERS[f.id % 26]} (${d.fmtTime(f.occurrences[0].t0)}) onto this repeat, beat by beat; one undoable step`, () => copyHere(f.occurrences[0], o));
       copy.disabled = stale;
@@ -98,9 +123,12 @@ export function initPhrasesPanel(d: PhrasesDeps): { refresh(): void } {
     // bars where the repeat sounds different are the mapper's to chart: by default they are left alone
     const skipChanged = ($('ph-skip') as HTMLInputElement).checked;
     const skip = skipChanged ? to.perBar.slice(0, bars).map((s, k) => (s < result!.ph.threshold ? result!.ph.bars[to.bar + k] : null)).filter((b): b is NonNullable<typeof b> => !!b).map((b) => ({ t0: b.t0, t1: b.t1 })) : [];
-    const r = carryOver(d.editor.map, span(from), span(to), { mirror, keepExisting, skip });
+    // sounds the repeat adds (extra percussion, a fill): a note each, if asked
+    const map = d.editor.map, a = d.getAnalysis();
+    const extra = ($('ph-extra') as HTMLInputElement).checked && a ? extraSounds(detectOnsets(a, 0.5), chartRedLines(map), span(from), span(to), (t) => snapTime(map, t, 4)) : [];
+    const r = carryOver(map, span(from), span(to), { mirror, keepExisting, skip, extra });
     if (!r.copied) { d.status(`${d.fmtTime(from.t0)}–${d.fmtTime(from.t1)} has no notes to copy yet.`); return; }
-    d.editor.commit(r.map, `Copied ${r.copied} notes from ${d.fmtTime(from.t0)} to ${d.fmtTime(to.t0)}${mirror ? ' (mirrored)' : ''}: ${r.added} placed${r.removed ? `, ${r.removed} replaced` : ''}${r.dropped ? `, ${r.dropped} left out where notes already were` : ''}${r.shortened ? `, ${r.shortened} holds shortened` : ''}${skip.length ? `; ${skip.length} bar${skip.length === 1 ? '' : 's'} that sound${skip.length === 1 ? 's' : ''} different left for you` : ''}. Ctrl+Z undoes it.`);
+    d.editor.commit(r.map, `Copied ${r.copied} notes from ${d.fmtTime(from.t0)} to ${d.fmtTime(to.t0)}${mirror ? ' (mirrored)' : ''}: ${r.added} placed${r.removed ? `, ${r.removed} replaced` : ''}${r.dropped ? `, ${r.dropped} left out where notes already were` : ''}${r.shortened ? `, ${r.shortened} holds shortened` : ''}${r.extraAdded ? `; ${r.extraAdded} note${r.extraAdded === 1 ? '' : 's'} added for sounds the repeat adds` : ''}${skip.length ? `; ${skip.length} bar${skip.length === 1 ? '' : 's'} that sound${skip.length === 1 ? 's' : ''} different left for you` : ''}. Ctrl+Z undoes it.`);
   };
 
   $('ph-find').addEventListener('click', () => {
@@ -120,5 +148,5 @@ export function initPhrasesPanel(d: PhrasesDeps): { refresh(): void } {
       } catch (e) { d.status(`Finding repeats failed: ${(e as Error).message}`); }
     }, 20);
   });
-  return { refresh: render };
+  return { refresh: render, exportCues, importCues: (list) => { importCues(list); render(); } };
 }

@@ -8,7 +8,7 @@
  * with keepExisting the notes already in the target stay (the copy only fills free spots).
  * Lane-count independent; mirror flips columns (keys - 1 - c).
  */
-import { type Beatmap, type Note, cloneBeatmap } from '../core/beatmap';
+import { type Beatmap, type Note, cloneBeatmap, makeNote } from '../core/beatmap';
 import { chartRedLines, mergeRange, type RangeMergeResult } from './timingedit';
 
 interface L { time: number; beatLength: number }
@@ -44,8 +44,10 @@ export interface CarryOptions {
   divisor?: number;
   /** target sub-spans (ms, [t0, t1)) to leave alone: bars where the repeat sounds different */
   skip?: { t0: number; t1: number }[];
+  /** target times of sounds the repeat adds (extraSounds): each gets a single note in a free column */
+  extra?: number[];
 }
-export interface CarryResult extends RangeMergeResult { copied: number }
+export interface CarryResult extends RangeMergeResult { copied: number; extraAdded: number }
 
 /** copy the notes starting in `from` (ms, [t0, t1)) to the same beat positions from `to.t0` */
 export function carryOver(map: Beatmap, from: { t0: number; t1: number }, to: { t0: number; t1: number }, opts: CarryOptions = {}): CarryResult {
@@ -64,8 +66,20 @@ export function carryOver(map: Beatmap, from: { t0: number; t1: number }, to: { 
       const s = (opts.skip ?? []).find((x) => x.t0 > n.time && x.t0 < n.endTime!);
       return s ? { ...n, endTime: s.t0 - 1 > n.time ? s.t0 - 1 : undefined } : n;
     });
+  // sounds the repeat adds: one note each, in the column least used around it (a jack-free choice
+  // where one exists); collisions with what stays are then handled by the merge
+  const extraNotes: Note[] = [];
+  for (const t of opts.extra ?? []) {
+    if (skipped(t) || copied.some((n) => Math.abs(n.time - t) < 2)) continue;
+    const near = [...copied, ...extraNotes, ...map.notes.filter((n) => n.time >= to.t0 - 2000 && n.time < to.t1 + 2000)];
+    const window = (reds.find((r) => r.time <= t)?.beatLength ?? 500) / 2;
+    const load = (c: number) => near.filter((n) => n.column === c && Math.abs(n.time - t) < window).length + (near.some((n) => n.column === c && n.time <= t && (n.endTime ?? n.time) >= t) ? 99 : 0);
+    let best = 0;
+    for (let c = 1; c < keys; c++) if (load(c) < load(best)) best = c;
+    extraNotes.push(makeNote(t, best));
+  }
   const gen = cloneBeatmap(map);
-  gen.notes = copied;
+  gen.notes = [...copied, ...extraNotes];
   // replace mode clears the target's own notes first, except in skipped bars (they keep what they
   // have) and except notes reaching outside the target (holds crossing its edges stay)
   const lo = to.t0 - 1, hi = to.t1 - 2;
@@ -73,5 +87,25 @@ export function carryOver(map: Beatmap, from: { t0: number; t1: number }, to: { 
   if (!opts.keepExisting) base.notes = map.notes.filter((n) => !(n.time >= lo && n.time <= hi && (n.endTime ?? n.time) <= hi && !skipped(n.time))).map((n) => ({ ...n }));
   // the target bar's end belongs to the next bar: merge up to just before it
   const r = mergeRange(base, gen, lo, hi, opts.divisor ?? 4, { keepExisting: true });
-  return { ...r, removed: map.notes.length - base.notes.length, copied: copied.length };
+  return { ...r, removed: map.notes.length - base.notes.length, copied: copied.length, extraAdded: extraNotes.filter((x) => r.map.notes.some((n) => n.time === x.time && n.column === x.column)).length };
+}
+
+/**
+ * Sounds a repeat adds: onsets in the target (snapped to the chart's grid) with no onset at the same
+ * beat position (within 1/8 beat) in the first passage. Presence, not loudness, decides: onset
+ * strengths wobble between repeats, and a kick can read as weak in spectral flux.
+ */
+export function extraSounds(onsets: { time: number; strength: number }[], reds: L[], from: { t0: number; t1: number }, to: { t0: number; t1: number }, snap: (t: number) => number, minStrength = 0.15): number[] {
+  const heard = onsets.filter((o) => o.strength >= minStrength);
+  const b0 = beatAt(reds, from.t0), bt = beatAt(reds, to.t0);
+  const beatLen = (t: number) => [...reds].sort((a, b) => a.time - b.time).filter((r) => r.time <= t + 0.5).pop()?.beatLength ?? reds[0]?.beatLength ?? 500;
+  const out: number[] = [];
+  for (const o of heard) {
+    if (o.time < to.t0 || o.time >= to.t1) continue;
+    const t = snap(o.time);
+    const src = timeAtBeat(reds, b0 + (beatAt(reds, t) - bt));
+    if (heard.some((x) => Math.abs(x.time - src) < beatLen(src) / 8)) continue;
+    if (!out.includes(t)) out.push(t);
+  }
+  return out.sort((a, b) => a - b);
 }

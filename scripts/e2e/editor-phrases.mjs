@@ -169,6 +169,41 @@ for (const keys of KEYS) {
   if (keys > 1) check(kept.notes.some((n) => n.time === at(16, 0) && n.column === keys - 1), 'mirrored: column 0 became the last column');
   await undo();
   check(JSON.stringify(await chartNow()) === JSON.stringify(original), 'Undo restores the chart');
+
+  // adapt to the changed repeat: copy every bar, plus notes for the sounds it adds (X's extra kicks)
+  await page.uncheck('#ph-skip');
+  await page.check('#ph-extra');
+  await page.uncheck('#ph-mirror').catch(() => {});
+  await page.click(`#ph-list .ph-occ >> nth=${bar16} >> text=/Copy A here/`);
+  const adapted = await chartNow();
+  const msg = await page.textContent('#status');
+  console.log(`  ${msg}`);
+  const kicks = [at(18, 0.5), at(18, 2.75)];
+  const fresh = adapted.notes.filter((n) => !original.notes.some((o) => o.time === n.time && o.column === n.column) && n.time >= at(16, 0) && n.time < at(20, 0));
+  console.log(`  bar 16-19 new notes: ${fresh.map((n) => `${n.time}/${n.column}`).join(' ')}; X's extra kicks at ${kicks.join(', ')}`);
+  check(/added for sounds the repeat adds/.test(msg) && adapted.notes.some((n) => kicks.some((k) => Math.abs(n.time - k) <= 2)), 'notes are added where the changed bar has kicks the first passage does not');
+  await undo();
+  check(JSON.stringify(await chartNow()) === JSON.stringify(original), 'Undo removes the adapted copy');
+  await page.check('#ph-skip');
+  await page.uncheck('#ph-extra');
+
+  // review marks travel with the mapset: export, forget this browser's copy, open it again
+  // set both marks exactly (row 8 may still be approved from above)
+  if (await page.$(`#ph-list .ph-occ >> nth=${bar8} >> button:text-is("Approve")`)) await page.click(`#ph-list .ph-occ >> nth=${bar8} >> button:text-is("Approve")`);
+  if (await page.$(`#ph-list .ph-occ >> nth=${bar16} >> button:text-is("Dismiss")`)) await page.click(`#ph-list .ph-occ >> nth=${bar16} >> button:text-is("Dismiss")`);
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#export-osz')]);
+  const osz = join(dir, `phrases-${keys}k.osz`);
+  await dl.saveAs(osz);
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.waitForSelector('#view-editor:not([hidden])');
+  await page.setInputFiles('#open-map', osz);
+  await page.waitForFunction(() => /Opened/.test(document.getElementById('status').textContent), null, { timeout: 60000 });
+  await page.click('[data-tab="phrases"]');
+  check(/2 saved review marks/.test(await page.textContent('#ph-summary')), 'the reopened .osz brings its 2 review marks');
+  await page.click('#ph-find');
+  await page.waitForFunction(() => /^Found \d+ recurring|No recurring phrases/.test(document.getElementById('status').textContent), null, { timeout: 120000 });
+  check(await page.$eval(`#ph-list .ph-occ >> nth=${bar8}`, (e) => e.classList.contains('approved')) && await page.$eval(`#ph-list .ph-occ >> nth=${bar16}`, (e) => e.classList.contains('dismissed')), 'after Find repeats the saved approve and dismiss are back');
   check(errors.length === 0, `no page errors${errors.length ? `: ${errors.join('; ')}` : ''}`);
   await page.close();
 }
