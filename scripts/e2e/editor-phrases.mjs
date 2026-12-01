@@ -163,6 +163,7 @@ for (const keys of KEYS) {
   const kept = await chartNow();
   console.log(`  ${await page.textContent('#status')}`);
   check(kept.notes.some((n) => n.time === at(17, 2) && n.column === keys - 1), 'the note already in the target stays');
+  check(!kept.notes.some((n) => n.time >= at(18, 0) - 1 && n.time < at(19, 0) - 1) && /left for you/.test(await page.textContent('#status')), 'the bar that sounds different (bar 18) is left for the mapper');
   const inTarget = kept.notes.filter((n) => n.time >= at(16, 0) && n.time < at(20, 0));
   check(inTarget.length > 1 && inTarget.every((n) => n.column >= 0 && n.column < keys), `the copy fills the target (${inTarget.length} notes, all in ${keys} columns)`);
   if (keys > 1) check(kept.notes.some((n) => n.time === at(16, 0) && n.column === keys - 1), 'mirrored: column 0 became the last column');

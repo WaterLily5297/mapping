@@ -98,7 +98,8 @@ The findings change nothing:
   - Columns can be mirrored.
   - The merge stays local, like a generated range: notes outside the target and holds crossing into it stay. With *keep notes already there* (the default), the copy only fills free spots.
   - It is one undoable step.
-- **Not yet:** adapting a phrase to a changed repeat, and saving cues with the project, are next steps.
+  - On a *changed* repeat, *skip bars that sound different* (on by default) leaves those bars as they are, for the mapper to chart. Holds that would run into them end before them.
+- **Not yet:** saving cues with the project is a next step.
 
 **Auto-map across tempo changes.** With *use the chart's timing* on, Quick rules gets every red line of the chart (presets and target stars alike), so each tempo section is mapped on its own grid, and holds end on the grid in force where they end. Off, a whole-song result uses the generator's own timing and its red lines replace the chart's (SV lines stay). A **range** is always mapped on the chart's timing and never changes it (a chart without red lines needs timing first), and the merge stays inside the range: notes that start and end in it are replaced; notes outside it and holds crossing either edge stay as they are; a new note that would land on or under one of them is left out, and a new hold is cut back to the last grid tick before the range end or the next note in its column (a plain note if less than a tick is left). Nothing else in the chart is cleaned up or moved, and the range must have the chart's key count. All of this works the same from 1K to 18K (`src/tools/timingedit.ts`).
 

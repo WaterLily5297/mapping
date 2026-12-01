@@ -120,3 +120,16 @@ describe('carrying a phrase over', () => {
     }
   });
 });
+
+describe('adapting a copy to a changed repeat', () => {
+  it('leaves the bars that sound different alone, and holds stop before them', () => {
+    const m = createBeatmap({ keys: 4, bpm: 120, offset: 0 });
+    m.notes = [makeNote(0, 0), makeNote(1500, 1, 2600), makeNote(2000, 2), makeNote(4000, 3), makeNote(6000, 0)];
+    m.notes.push(makeNote(10500, 3)); // already charted in the changed bar of the target
+    // phrase = bars 0-3 (0-8000), target = bars 4-7 (8000-16000); its bar 2 (10000-12000) differs
+    const r = carryOver(m, { t0: 0, t1: 8000 }, { t0: 8000, t1: 16000 }, { keepExisting: false, skip: [{ t0: 10000, t1: 12000 }] });
+    const target = r.map.notes.filter((n) => n.time >= 8000 && n.time < 16000).map((n) => [n.time, n.column, n.endTime ?? null]);
+    // 0->8000, 1500 hold to 2600 -> 9500 cut before the skipped bar (9999), 2000->10000 skipped, 4000->12000, 6000->14000
+    expect(target).toEqual([[8000, 0, null], [9500, 1, 9999], [10500, 3, null], [12000, 3, null], [14000, 0, null]]);
+  });
+});

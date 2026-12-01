@@ -95,9 +95,12 @@ export function initPhrasesPanel(d: PhrasesDeps): { refresh(): void } {
     const mirror = ($('ph-mirror') as HTMLInputElement).checked, keepExisting = ($('ph-keep') as HTMLInputElement).checked;
     const bars = Math.min(from.bars, to.bars);
     const span = (o: Occurrence) => ({ t0: o.t0, t1: result!.ph.bars[o.bar + bars - 1].t1 });
-    const r = carryOver(d.editor.map, span(from), span(to), { mirror, keepExisting });
+    // bars where the repeat sounds different are the mapper's to chart: by default they are left alone
+    const skipChanged = ($('ph-skip') as HTMLInputElement).checked;
+    const skip = skipChanged ? to.perBar.slice(0, bars).map((s, k) => (s < result!.ph.threshold ? result!.ph.bars[to.bar + k] : null)).filter((b): b is NonNullable<typeof b> => !!b).map((b) => ({ t0: b.t0, t1: b.t1 })) : [];
+    const r = carryOver(d.editor.map, span(from), span(to), { mirror, keepExisting, skip });
     if (!r.copied) { d.status(`${d.fmtTime(from.t0)}–${d.fmtTime(from.t1)} has no notes to copy yet.`); return; }
-    d.editor.commit(r.map, `Copied ${r.copied} notes from ${d.fmtTime(from.t0)} to ${d.fmtTime(to.t0)}${mirror ? ' (mirrored)' : ''}: ${r.added} placed${r.removed ? `, ${r.removed} replaced` : ''}${r.dropped ? `, ${r.dropped} left out where notes already were` : ''}${r.shortened ? `, ${r.shortened} holds shortened` : ''}. Ctrl+Z undoes it.`);
+    d.editor.commit(r.map, `Copied ${r.copied} notes from ${d.fmtTime(from.t0)} to ${d.fmtTime(to.t0)}${mirror ? ' (mirrored)' : ''}: ${r.added} placed${r.removed ? `, ${r.removed} replaced` : ''}${r.dropped ? `, ${r.dropped} left out where notes already were` : ''}${r.shortened ? `, ${r.shortened} holds shortened` : ''}${skip.length ? `; ${skip.length} bar${skip.length === 1 ? '' : 's'} that sound${skip.length === 1 ? 's' : ''} different left for you` : ''}. Ctrl+Z undoes it.`);
   };
 
   $('ph-find').addEventListener('click', () => {
