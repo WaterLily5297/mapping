@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import { createBeatmap, makeNote, sortNotes, type Beatmap, type Note } from '../src/core/beatmap';
 import {
   corruptChartForContrast,
@@ -134,10 +135,12 @@ describe('Standalone Mathematical Feel-Scoring module', () => {
   });
 
   it('CLI `maniamap feel --json` runs standalone on an .osu fixture', () => {
+    const root = join(__dirname, '..');
+    const tsxCli = join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
     const out = execFileSync(
-      'npx',
-      ['tsx', 'src/cli.ts', 'feel', 'test/fixtures/ppy-diffcalc-test.osu', '--json'],
-      { cwd: `${__dirname}/..`, encoding: 'utf8' },
+      process.execPath,
+      [tsxCli, 'src/cli.ts', 'feel', 'test/fixtures/ppy-diffcalc-test.osu', '--json'],
+      { cwd: root, encoding: 'utf8' },
     );
     const parsed = JSON.parse(out);
     expect(Array.isArray(parsed)).toBe(true);
