@@ -432,6 +432,31 @@ on its own frequencies instead:
 - **Masked:** if what is left of the sound is under 20% of its energy, a later sound took over its
   frequencies. The sound ends at that start, marked `masked` (not separable in the mix alone).
 
+**Measured.**
+- **Synthetic overlaps** (`npx tsx scripts/bench/vibe-bench.ts overlap`): 7 cases covering
+  - the same or another place and pitch;
+  - a louder or quieter later sound;
+  - a later sound that outlasts the first;
+  - a pitch struck again.
+
+  With the band level alone, the first sound ended 300–1,100 ms early and the second ran up to
+  800 ms late. Followed, both starts are within 6 ms and both ends within 15 ms in every case.
+  One limit remains: the same pitch on the other side at the same moment is placed at 0.4 instead
+  of 0.8, because the two waves interfere in the shared bins.
+- **Real music** (`scripts/bench/vibe-stem-bench.ts`): 8 MUSDB18-HQ test songs, 60 s excerpts.
+  - The reference is the sounds found on each isolated stem, with band-level ends. Stem sounds
+    under 10% of the mix's energy are left out, as inaudible in the mix.
+  - Following overlapping sounds moved early LN ends (mix end over 50 ms before the stem's) from
+    55.1% to 52.8% of 672 matched holds, and the median end error from −69 to −60 ms. Late ends
+    went from 33 to 50.
+  - Places marked `masked` (not separable in the mix) went from 72 to 43 per minute.
+  - Following every sustained sound, not just those in an overlap, cut early ends to 44%. But it
+    made 809 of 2,377 short stem sounds into holds over 100 ms too long, against 315: a sound's
+    bins also carry other instruments' sustained energy. So only overlaps are followed.
+  - The mix finds about a third of the sounds found on the separate stems (3,049 matched of 8,776).
+    Most misses are bass and accompaniment under drums and voice, which the mix alone does not
+    separate.
+
 **What ended a sound.** The preview's sound table says how each end was found:
 - `level`: the band fell 10 dB;
 - `own-bins`: followed through later sounds;
