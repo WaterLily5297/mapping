@@ -294,6 +294,18 @@
     </div>
   </header>
 
+  <nav id="modebar" aria-label="Editor workspaces">
+    <button data-editor-mode="compose" class="on">Compose <span class="ja" lang="ja" aria-hidden="true">作譜</span></button>
+    <button data-editor-mode="timing">Timing &amp; SV <span class="ja" lang="ja" aria-hidden="true">タイミング</span></button>
+    <button data-editor-mode="design">Design &amp; Replay <span class="ja" lang="ja" aria-hidden="true">デザイン</span></button>
+    <span id="mode-hint" class="muted small"></span>
+  </nav>
+  <div id="songbar-wrap">
+    <canvas id="songbar" title="The song: sections, the parts playing, Sound Priority marks. Click to seek, drag a boundary, right-click a section."></canvas>
+    <button id="songbar-redo" class="ghost small" title="Find the song's sections again">↻ sections</button>
+  </div>
+  <div id="songbar-menu" class="ctxmenu" hidden></div>
+
   <main>
     <aside id="sidebar">
       <nav id="tabs">
@@ -305,6 +317,8 @@
         <button data-tab="phrases">Phrases</button>
         <button data-tab="sources">Sources</button>
         <button data-tab="check">Check</button>
+        <button data-tab="sv">SV</button>
+        <button data-tab="design">Playtest         <button data-tab="design">Design &amp; Replay</button>amp; Replay</button>
         <button data-tab="help">Keys</button>
       </nav>
 
@@ -545,6 +559,37 @@
         <div id="src-notes" class="list"></div>
       </section>
 
+      <section data-panel="sv" hidden>
+        <h3>Scroll velocity <span class="ja" lang="ja" aria-hidden="true">SV</span></h3>
+        <p id="sv-summary" class="small"></p>
+        <div class="row wrap"><label>× <input id="sv-x" type="number" min="0.01" max="10" step="0.05" value="1" /></label><button id="sv-set">Set at the cursor</button></div>
+        <h4>Ramp over the auto-map range</h4>
+        <div class="row wrap">
+          <label>from × <input id="sv-x0" type="number" min="0.01" max="10" step="0.05" value="1" /></label>
+          <label>to × <input id="sv-x1" type="number" min="0.01" max="10" step="0.05" value="2" /></label>
+          <label>every <select id="sv-div"><option value="1">beat</option><option value="2">1/2</option><option value="4">1/4</option></select></label>
+          <select id="sv-shape"><option value="linear">linear</option><option value="ease">eased</option></select>
+          <button id="sv-ramp">Ramp</button>
+        </div>
+        <div class="row wrap"><button id="sv-clear">Remove SV in the range</button><label class="chk"><input id="sv-show" type="checkbox" checked /> SV on the overview</label></div>
+        <p class="muted small">Green lines only: red lines and notes stay. Each edit is one step you can undo. The overview shows the speed as a line (centre ×1, left slower, right faster).</p>
+        <div id="sv-list" class="list"></div>
+      </section>
+
+      <section data-panel="design" hidden>
+        <h3>Background <span class="ja" lang="ja" aria-hidden="true">背景</span></h3>
+        <div class="row wrap"><label class="btn">Choose image<input id="bg-file" type="file" accept="image/png,image/jpeg" hidden /></label><span id="bg-name" class="muted small"></span></div>
+        <p class="muted small">Saved in the .osz on export. A storyboard already in the mapset is kept as it is.</p>
+        <h3>Playtest <span class="ja" lang="ja" aria-hidden="true">テストプレイ</span></h3>
+        <div class="row wrap"><button id="pt-start" class="primary">Playtest from the cursor</button><button id="pt-stop" hidden>Stop (Esc)</button><label>OD <input id="pt-od" type="number" min="0" max="10" step="0.5" value="8" /></label></div>
+        <p class="muted small">Play with the live-mapping keys; every run is judged like osu!mania and kept below.</p>
+        <h3>Replays</h3>
+        <div class="row wrap"><label class="btn">Load .osr<input id="rp-file" type="file" accept=".osr" hidden /></label></div>
+        <div id="pt-runs" class="list"></div>
+        <canvas id="pt-heat" width="340" height="120"></canvas>
+        <p id="pt-sum" class="small">Playtest or load a replay to see where the hits are early or late.</p>
+      </section>
+
       <section data-panel="patterns" hidden>
         <div class="row wrap">
           <label class="chk"><input id="pat-lane" type="checkbox" checked /> show pattern lane</label>
@@ -609,6 +654,56 @@
     <div id="stage">
       <canvas id="field" tabindex="0"></canvas>
     </div>
+    <aside id="rightpanel">
+      <nav class="subtabs"><button data-rp="stems" class="on">Stems</button><button data-rp="patterns">Patterns</button><button data-rp="feel">Feel</button><button data-rp="generate">Generate</button></nav>
+      <section data-rpanel="stems">
+        <div class="row wrap">
+          <label class="chk"><input id="cw-on" type="checkbox" /> waveform in the lanes</label>
+          <label title="How strongly the waveform shows behind the notes">opacity <input id="cw-op" type="range" min="0.05" max="1" step="0.05" value="0.3" /></label>
+          <label class="chk" title="Ticks at the lanes' left edge where the song's sounds start"><input id="cw-atk" type="checkbox" /> attack marks</label>
+        </div>
+        <div id="stems-list" class="list"></div>
+        <p id="stems-note" class="muted small"></p>
+      </section>
+      <section data-rpanel="patterns" hidden>
+        <div class="field-head">Pattern Size</div>
+        <div class="seg" id="ps-size"><button data-size="micro" title="the sounds around the cursor">Micro</button><button data-size="phrase" title="two beats from the cursor's beat">Phrase</button><button data-size="bar" class="on" title="the bar at the cursor">Bar</button><button data-size="section" title="the song section at the cursor">Section</button></div>
+        <p class="muted small">The unit around the cursor that candidates and Generate work on. Notes always come from the song's sounds; patterns are what emerges, not a starting point.</p>
+        <h4>What emerged here</h4>
+        <div id="ps-emerged" class="list"></div>
+        <h4>Candidates <span id="ps-scope" class="muted small"></span></h4>
+        <div class="row"><button id="ps-cands">Make candidates</button><button id="ps-clear">Clear</button></div>
+        <p class="muted small">The same sounds weighed four ways (as heard, attack-led, timbre-led, voice-led). Preview outlines one in the lanes; Use puts it in (one undoable step).</p>
+        <div id="ps-list" class="list"></div>
+      </section>
+      <section data-rpanel="feel" id="rp-feel" hidden>
+        <p id="feel-scope" class="muted small"></p>
+        <div id="feel-nums" class="feelgrid"></div>
+        <div class="feelpics">
+          <figure><canvas id="feel-trans" width="120" height="120"></canvas><figcaption>lane to lane (from row to column)</figcaption></figure>
+          <figure><canvas id="feel-load" width="190" height="70"></canvas><figcaption>notes per second (pink), holds down (green)</figcaption></figure>
+        </div>
+      </section>
+      <section data-rpanel="generate" hidden>
+        <div class="row wrap">
+          <label>Scope <select id="gen-scope"><option value="size">Pattern Size at the cursor</option><option value="range">auto-map range</option><option value="priority">Sound Priority marks</option><option value="song">whole song</option></select></label>
+        </div>
+        <div class="row wrap">
+          <label>★ <input id="gen-stars" type="number" min="1" max="12" step="0.1" value="4" /></label>
+          <label title="How readily a lasting sound becomes a hold">holds <input id="gen-holds" type="range" min="0" max="1" step="0.05" value="0.5" /></label>
+        </div>
+        <div class="slider-row"><span title="w_A: how hard a sound hits and how much it stands out">w<sub>A</sub> attack</span><input id="gen-wa" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wa-v">1.0</span></div>
+        <div class="slider-row"><span title="w_T: a change of the kind of sound">w<sub>T</sub> timbre</span><input id="gen-wt" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wt-v">1.0</span></div>
+        <div class="slider-row"><span title="w_V: pitched sounds, and sounds where the voice sings (Sources)">w<sub>V</sub> voice</span><input id="gen-wv" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wv-v">1.0</span></div>
+        <div class="row wrap"><button id="gen-find" title="Find the song's sounds again">Find sounds</button><label title="Lower: only clear attacks; higher: softer ones too">sensitivity <input id="gen-sens" type="range" min="0" max="1" step="0.05" value="0.5" /></label></div>
+        <div class="row wrap"><button id="gen-preview">Preview</button><button id="gen-apply" class="primary">Regenerate</button><button id="gen-cancel">Clear</button></div>
+        <p id="gen-note" class="muted small">Notes at the song's own sounds (to the millisecond), lanes following the sound's direction. Notes outside the scope and holds crossing its edges stay.</p>
+        <h4>Sound Priority</h4>
+        <div class="row wrap"><button id="pri-suggest" title="Mark where the energy jumps, the sounds thicken or the voice enters">Suggest</button><button id="pri-add">Mark the scope</button><select id="pri-focus"><option value="any">any sound</option><option value="drums">drums (drive)</option><option value="voice">voice (inflection)</option><option value="melody">melody (flow)</option></select></div>
+        <p id="pri-empty" class="muted small">No marks. In a mark, its sounds count more (strong accents, chords); elsewhere a little less, leaving room.</p>
+        <div id="pri-list" class="list"></div>
+      </section>
+    </aside>
     <canvas id="overview" title="Click to seek"></canvas>
   </main>
   <footer id="status">Ready. Open a .osz / .osu and an audio file, or create a new map.</footer>

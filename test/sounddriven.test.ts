@@ -110,3 +110,35 @@ describe('Sound Priority, weights and local regeneration', () => {
     expect(r.map.notes.every((n) => n.time >= 5000 + SYNC_LEAD_MS - 1 && n.time <= 9000)).toBe(true);
   });
 });
+
+describe('every key count, 1K to 18K', () => {
+  const out = new Float32Array(20 * SR);
+  let t = 300;
+  while (t < 19500) { if (rnd() < 0.5) pluck(out, t, 200 + rnd() * 500, 0.3); else hat(out, t, 0.3); t += 120 + rnd() * 200; }
+  const atk = detectAttacks(out, SR, { detect: 'both', timeFrom: 'band', timePoint: 'slope' });
+  for (let keys = 1; keys <= 18; keys++) {
+    it(`${keys}K: valid lanes, measured limits kept, every note on a sound`, () => {
+      for (const stars of [2, 4]) {
+        const r = generateSoundDriven(atk, { keys, stars });
+        const lim = limits(stars, keys);
+        expect(getKeys(r.map)).toBe(keys);
+        expect(r.map.notes.length).toBeGreaterThan(10);
+        expect(r.map.notes.every((n) => n.column >= 0 && n.column < keys)).toBe(true);
+        expect(r.map.notes.every((n) => atk.some((a) => Math.abs(a.time + SYNC_LEAD_MS - n.time) <= 3))).toBe(true);
+        for (let c = 0; c < keys; c++) {
+          const l = r.map.notes.filter((n) => n.column === c).sort((a, b) => a.time - b.time);
+          for (let i = 1; i < l.length; i++) expect(l[i].time - l[i - 1].time).toBeGreaterThanOrEqual(lim.jackMs - 1);
+        }
+        const rows = new Map<number, number>();
+        for (const n of r.map.notes) rows.set(n.time, (rows.get(n.time) ?? 0) + 1);
+        expect(Math.max(...rows.values())).toBeLessThanOrEqual(lim.maxChord);
+      }
+    });
+  }
+  it('limits follow the key count as measured: longer lane repeats and bigger chords with more keys', () => {
+    expect(limits(4.5, 8).jackMs).toBeGreaterThan(limits(4.5, 4).jackMs);
+    expect(limits(7, 10).maxChord).toBeGreaterThan(limits(7, 4).maxChord);
+    expect(limits(1.5, 18).maxChord).toBe(2);
+    expect(limits(3, 1).maxChord).toBe(1);
+  });
+});

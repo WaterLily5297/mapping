@@ -143,14 +143,21 @@ export const streamOf = (a: Attack) => (a.pitch > 0 && a.flatness < 0.3 ? 'tonal
 // ------------------------------------------------------------------ playability limits by difficulty
 
 /**
- * Playability limits by target stars, measured on 456 ranked and loved 4K charts
+ * Playability limits by target stars, measured on ranked and loved charts of 1K to 18K
  * (scripts/bench/limits-bench.ts): per chart, the 5th percentile of the time between two notes in
- * one lane and between two rows, and the 98th percentile chord size, by star band (medians).
+ * one lane and between two rows, and the 98th percentile chord size, by key count and star band
+ * (medians). The 4K table is the base (456 charts); other key counts follow it:
+ * - the lane repeat grows with the lanes, about (keys / 4)^0.25 (4-5 stars: 4K 150 ms, 5K 172,
+ *   6K 184, 8K 182, 10K 206; 2-3 stars: 4K 273, 5K 326, 6K 343, 10K 324);
+ * - the gap between rows hardly depends on the key count;
+ * - chords grow with the keys as the stars rise (4K 3, 8K 5 at 6-7 stars, 10K 5-6 at 7-8) but stay
+ *   at 2 at low stars on every key count.
  */
 export const RANKED_LIMITS = {
   stars: [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5],
-  laneRepeatMs: [341, 273, 178, 150, 125, 117, 99, 88],
-  rowGapMs: [159, 125, 81, 65, 50, 43, 40, 37],
+  laneRepeatMs: [341, 273, 178, 150, 125, 115, 101, 85],
+  rowGapMs: [159, 125, 81, 68, 50, 47, 41, 37],
+  chord4K: [2, 2, 3, 3, 3, 3, 3, 4],
 };
 const interp = (xs: number[], ys: number[], x: number) => {
   if (x <= xs[0]) return ys[0];
@@ -159,13 +166,15 @@ const interp = (xs: number[], ys: number[], x: number) => {
 };
 /** the hard limits are this share of the ranked 5th percentiles: those are typical tightest spacings, not floors */
 export const LIMIT_SHARE = 0.75;
-/** shortest repeat of a lane (ms), shortest gap between rows (ms) and largest chord for the target */
+/** shortest repeat of a lane (ms), shortest gap between rows (ms) and largest chord, for the target and key count */
 export function limits(stars: number, keys: number) {
+  const scale = Math.pow(keys / 4, 0.25);
+  const chordGrowth = Math.pow(keys / 4, 0.7 * Math.max(0, Math.min(1, (stars - 1) / 5)));
+  const chord = Math.round(interp(RANKED_LIMITS.stars, RANKED_LIMITS.chord4K, stars) * chordGrowth);
   return {
-    jackMs: Math.round(LIMIT_SHARE * interp(RANKED_LIMITS.stars, RANKED_LIMITS.laneRepeatMs, stars)),
+    jackMs: Math.round(LIMIT_SHARE * scale * interp(RANKED_LIMITS.stars, RANKED_LIMITS.laneRepeatMs, stars)),
     rowMs: Math.round(LIMIT_SHARE * interp(RANKED_LIMITS.stars, RANKED_LIMITS.rowGapMs, stars)),
-    // ranked 4K: chords of 2 below 3 stars, 3 from there; more keys allow proportionally more
-    maxChord: Math.max(1, Math.min(keys - (keys > 2 ? 1 : 0), Math.round(((stars < 3 ? 2 : 3) * keys) / 4))),
+    maxChord: Math.max(1, Math.min(keys - (keys > 2 ? 1 : 0), chord)),
   };
 }
 

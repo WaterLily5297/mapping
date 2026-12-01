@@ -70,7 +70,7 @@ describe('song sections and priority suggestions', async () => {
     if (chorus) { hatAt(t + beat / 4, 0.25); hatAt(t + (3 * beat) / 4, 0.25); }
   }
   const a = analyze(out, SR);
-  const secs = songSections(a, bpm, 0, 64000);
+  const secs = songSections(a, bpm, 0, 64000, 4);
   it('names the parts by energy and order, and alike parts share a letter', () => {
     const at = (t: number) => secs.find((s) => t >= s.t0 && t < s.t1)!;
     expect(at(4000).name).toBe('Intro');
@@ -81,5 +81,45 @@ describe('song sections and priority suggestions', async () => {
   it('suggests priority where the energy jumps, with a focus', () => {
     const marks = suggestPriority(secs, detectAttacks(out, SR), 500);
     expect(marks.some((m) => Math.abs(m.t0 - 24000) < 2500 && m.focus === 'drums')).toBe(true);
+  });
+});
+
+describe('judging and replays', async () => {
+  const { judge, errorGrid, windows } = await import('../src/tools/judge');
+  const { parseOsr, lzmaDecoder } = await import('../src/tools/osr');
+  const notes = [makeNote(1000, 0), makeNote(1500, 1), makeNote(2000, 2, 2600), makeNote(3000, 3), makeNote(3500, 0)];
+  it('judges presses by OD windows, hold releases, misses, and builds the heatmap', () => {
+    const ev = [
+      { time: 1005, lane: 0, down: true }, { time: 1050, lane: 0, down: false },
+      { time: 1470, lane: 1, down: true }, { time: 1500, lane: 1, down: false },
+      { time: 2010, lane: 2, down: true }, { time: 2580, lane: 2, down: false },
+      { time: 3300, lane: 3, down: true }, // too late: a miss, and the press does nothing
+    ];
+    const r = judge(notes, ev, 8);
+    expect(r.results.map((x) => x.judgement)).toEqual(['MAX', '300', 'MAX', 'miss', 'miss']);
+    expect(r.results[1].error).toBe(-30);
+    expect(r.results[2].releaseError).toBe(-20);
+    expect(windows(8)['300']).toBe(40);
+    expect(r.counts.miss).toBe(2);
+    expect(r.meanError).toBeCloseTo((5 - 30 + 10) / 3);
+    const g = errorGrid(r.results, 4, 0, 4000, 4);
+    expect(g[0][1]).toBe(5);
+    expect(Number.isNaN(g[3][3])).toBe(true);
+  });
+  it('reads an osu!mania replay: header and key presses', async () => {
+    // build a small .osr: mode 3, frames pressing lane 0 at 1000 ms and lane 1 at 1500 ms
+    const frames = '0|0|0|0,1000|1|0|0,50|0|0|0,450|2|0|0,40|0|0|0,-12345|0|0|0';
+    const holder: Record<string, unknown> = {};
+    const { readFileSync } = await import('node:fs');
+    new Function(readFileSync('node_modules/lzma/src/lzma-c-min.js', 'utf8')).call(holder);
+    const comp = (holder.LZMA as { compress(s: string, mode: number): number[] }).compress(frames, 1);
+    const enc = new TextEncoder();
+    const s = (x: string) => { const b = enc.encode(x); return [0x0b, b.length, ...b]; };
+    const i16 = (v: number) => [v & 255, v >> 8], i32 = (v: number) => [v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255];
+    const bytes = Uint8Array.from([3, ...i32(20240101), ...s('abc'), ...s('player'), ...s('h'), ...i16(2), ...i16(0), ...i16(0), ...i16(0), ...i16(0), ...i16(0), ...i32(1000), ...i16(2), 1, ...i32(0), 0, ...new Array(8).fill(0), ...i32(comp.length), ...comp.map((b) => b & 255), ...new Array(8).fill(0)]);
+    const rep = parseOsr(bytes, 4);
+    expect(rep.player).toBe('player');
+    expect(rep.events).toEqual([{ time: 1000, lane: 0, down: true }, { time: 1050, lane: 0, down: false }, { time: 1500, lane: 1, down: true }, { time: 1540, lane: 1, down: false }]);
+    expect(lzmaDecoder()).toBeTruthy();
   });
 });

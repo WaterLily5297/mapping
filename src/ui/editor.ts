@@ -50,6 +50,16 @@ export class Editor {
   showPatterns = true;
   /** recurring-phrase occurrences marked on the overview strip (left edge), coloured per family */
   phraseMarks: { t0: number; t1: number; color: string; dim?: boolean }[] = [];
+  /** Compose: a waveform inside the lanes (envelope, ENVELOPE_MS per value), behind the notes */
+  laneWave: { on: boolean; opacity: number; env: Float32Array | null; color: string } = { on: false, opacity: 0.3, env: null, color: '160,150,200' };
+  /** Compose: detected attack times (ms, on the chart's clock), drawn as ticks at the lanes' left edge */
+  attackTicks: number[] = [];
+  /** Compose: Sound Priority marks, a band at the lanes' left edge */
+  priorityBands: { t0: number; t1: number; color: string }[] = [];
+  /** Timing & SV: the scroll speed drawn on the overview */
+  showSvCurve = true;
+  /** Compose: candidate notes to compare, drawn as outlines */
+  ghostNotes: Note[] = [];
   /** instrument/vocal regions (Sources panel): a strip beside the phrase marks */
   sourceMarks: { t0: number; t1: number; color: string; dim?: boolean }[] = [];
   live = false;
@@ -458,6 +468,9 @@ export class Editor {
     }
   }
 
+  /** the field's height in CSS pixels (for what is on screen) */
+  canvasHeight(): number { return this.H; }
+
   lastNoteTime(): number {
     return this.map.notes.reduce((m, n) => Math.max(m, n.endTime ?? n.time), 0);
   }
@@ -512,6 +525,37 @@ export class Editor {
       ctx.fillRect(fx + c * cw, 0, 1, H);
     }
     ctx.fillRect(fx + K * cw - 1, 0, 1, H);
+
+    // Compose: the waveform inside the lanes, low saturation and see-through, so notes stay readable
+    if (this.laneWave.on && (this.laneWave.env ?? this.audio.envelope)) {
+      const env = (this.laneWave.env ?? this.audio.envelope)!;
+      const per = 5, span = Math.max(1, Math.ceil(1 / this.pxPerMs / per)), mid = fx + (cw * K) / 2, half = (cw * K) / 2 - 2;
+      ctx.fillStyle = `rgba(${this.laneWave.color},${Math.max(0.05, Math.min(1, this.laneWave.opacity))})`;
+      for (let y = 0; y < H; y += 1) {
+        const i = Math.floor(this.yToTime(y, now) / per);
+        if (i < 0 || i >= env.length) continue;
+        let v = 0;
+        for (let j = i; j < Math.min(env.length, i + span); j++) v = Math.max(v, env[j]);
+        ctx.fillRect(mid - v * half, y, v * half * 2, 1);
+      }
+    }
+    // Compose: Sound Priority bands and detected attacks at the lanes' left edge
+    for (const b of this.priorityBands) {
+      if (b.t1 < tBottom || b.t0 > tTop) continue;
+      const y1 = this.timeToY(b.t1, now), y2 = this.timeToY(b.t0, now);
+      ctx.fillStyle = b.color;
+      ctx.fillRect(fx - 9, y1, 5, y2 - y1);
+      ctx.globalAlpha = 0.07;
+      ctx.fillRect(fx, y1, cw * K, y2 - y1);
+      ctx.globalAlpha = 1;
+    }
+    if (this.attackTicks.length) {
+      ctx.fillStyle = 'rgba(255,214,120,0.85)';
+      for (const t of this.attackTicks) {
+        if (t < tBottom || t > tTop) continue;
+        ctx.fillRect(fx - 4, Math.round(this.timeToY(t, now)), 4, 1);
+      }
+    }
 
     // grid
     const ticks = gridTicks(this.map, tBottom, tTop, this.divisor);
@@ -651,6 +695,20 @@ export class Editor {
       ctx.strokeRect(x1 + 0.5, y1 + 0.5, x2 - x1, y2 - y1);
     }
 
+    // Compose: candidates, outlined
+    if (this.ghostNotes.length) {
+      ctx.strokeStyle = 'rgba(255,214,120,0.9)';
+      ctx.lineWidth = 1.5;
+      for (const n of this.ghostNotes) {
+        const end = n.endTime ?? n.time;
+        if (end < tBottom - 50 || n.time > tTop + 50) continue;
+        const x = fx + n.column * cw + pad + 1, w = cw - pad * 2 - 2;
+        const y = this.timeToY(n.time, now), y0 = n.endTime !== undefined ? this.timeToY(n.endTime, now) : y - nh;
+        ctx.strokeRect(x, Math.min(y0, y - nh), w, Math.abs(y - y0) + (n.endTime !== undefined ? 0 : 0));
+      }
+      ctx.lineWidth = 1;
+    }
+
     // judgement line + key labels
     ctx.fillStyle = '#0a0c11';
     ctx.fillRect(fx, jy + 2, cw * K, H - jy);
@@ -720,6 +778,16 @@ export class Editor {
         const y1 = yOf(this.patterns.rows[sec.lastRow].time + 1);
         ctx.fillRect(W - 8, y1, 8, Math.max(1, yOf(sec.start) - y1));
       }
+    }
+    // scroll speed: a line on the overview, centre = ×1, left slower, right faster (log scale)
+    if (this.showSvCurve && this.map.timingPoints.some((p) => !p.uninherited)) {
+      ctx.strokeStyle = 'rgba(143,214,164,0.9)';
+      ctx.beginPath();
+      for (let y = H; y >= 0; y -= 2) {
+        const x = W / 2 + (Math.log2(Math.max(0.05, svAt(this.map, ((H - y) / H) * total))) / 2) * (W / 2 - 4);
+        if (y === H) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
     }
     for (const m of this.phraseMarks) {
       ctx.globalAlpha = m.dim ? 0.3 : 0.9;

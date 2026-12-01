@@ -20,8 +20,8 @@ import { inFocus } from './sounddriven';
 
 export interface SongSection { t0: number; t1: number; name: string; letter: string; energy: number }
 
-export function songSections(a: Analysis, bpm: number, offset: number, durationMs: number): SongSection[] {
-  const sa = analyzeSections(a, bpm, offset);
+export function songSections(a: Analysis, bpm: number, offset: number, durationMs: number, minBars = 8): SongSection[] {
+  const sa = analyzeSections(a, bpm, offset, { minLen: minBars });
   if (!sa.starts.length) return [{ t0: 0, t1: durationMs, name: 'Song', letter: 'A', energy: 1 }];
   const at = (i: number) => (i < sa.starts.length ? sa.starts[i] : durationMs);
   const frames = (t0: number, t1: number) => { let s = 0, c = 0; for (let f = Math.floor(t0 / 1000 / a.frameDur); f < Math.min(a.rms.length, t1 / 1000 / a.frameDur); f++) { s += a.rms[f]; c++; } return c ? s / c : 0; };
@@ -35,13 +35,17 @@ export function songSections(a: Analysis, bpm: number, offset: number, durationM
   for (let i = 2; i < n - 1; i++) {
     const before = (barE[i - 1] + barE[i - 2]) / 2, after = (barE[i] + barE[Math.min(n - 1, i + 1)]) / 2;
     const jump = Math.max(after, before) / Math.max(1e-9, Math.min(after, before));
-    if (jump < 1.4 || [...bounds].some((b) => Math.abs(b - i) < 4)) continue;
+    if (jump < 1.4 || [...bounds].some((b) => Math.abs(b - i) < minBars)) continue;
     bounds.add(i);
     extra.set(i, labelAt(i));
   }
   const starts = [...bounds].sort((x, y) => x - y);
   const secs = starts.map((b, i) => ({ t0: i === 0 ? 0 : at(b), t1: i === starts.length - 1 ? durationMs : at(starts[i + 1]), label: labelAt(b) }));
-  const energy = secs.map((s) => frames(s.t0, s.t1));
+  // intensity: loudness and onset activity together (a sustained pad is loud but calm; hits are not)
+  const fluxMean = (t0: number, t1: number) => { let x = 0, c = 0; for (let f = Math.floor(t0 / 1000 / a.frameDur); f < Math.min(a.flux.length, t1 / 1000 / a.frameDur); f++) { x += a.flux[f]; c++; } return c ? x / c : 0; };
+  const rmsE = secs.map((s) => frames(s.t0, s.t1)), fluxE = secs.map((s) => fluxMean(s.t0, s.t1));
+  const mr = Math.max(1e-9, ...rmsE), mf = Math.max(1e-9, ...fluxE);
+  const energy = secs.map((_, i) => 0.5 * (rmsE[i] / mr) + 0.5 * (fluxE[i] / mf));
   const sorted = [...energy].sort((x, y) => x - y);
   const q = (p: number) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
   const mid = q(0.5), hi = q(0.75), lo = q(0.25);

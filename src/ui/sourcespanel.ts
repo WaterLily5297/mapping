@@ -41,7 +41,13 @@ export const colorOf = (source: string) => {
   return `hsl(${h} 60% 70%)`;
 };
 
-export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet(): AnnotationSet | null; importSet(json: unknown): void } {
+/** an audio track of the song: a separated part or a stem the mapper loaded (for the Stems mixer) */
+export interface SongTrack { name: string; bytes: Uint8Array; type: string }
+
+export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet(): AnnotationSet | null; importSet(json: unknown): void; tracks(): SongTrack[]; voiceRegions(): { t0: number; t1: number }[]; parts(): { source: string; t0: number; t1: number }[]; onTracks(fn: () => void): void } {
+  const loadedStems: SongTrack[] = [];
+  const trackListeners: (() => void)[] = [];
+  const tracksChanged = () => trackListeners.forEach((f) => f());
   const $ = (id: string) => document.getElementById(id)!;
   let set: AnnotationSet = emptySet();
   const chartId = () => { const m = d.editor.map; return `maniamap.sources.v1:${m.metadata.get('Title') ?? ''}|${m.metadata.get('Version') ?? ''}|${m.general.get('AudioFilename') ?? ''}`; };
@@ -243,6 +249,7 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
       const get = async (part: string) => new Uint8Array(await (await fetch(`api/separation/jobs/${jobId}/${part}`, { headers: API })).arrayBuffer());
       const vocals = await get('vocals'), background = await get('background');
       stems = { song: song.name, vocals, background };
+      tracksChanged();
       const v = await d.decodeMono(vocals), b = await d.decodeMono(background);
       const gap = gapMs();
       const model = 'Demucs htdemucs_ft';
@@ -304,7 +311,12 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
     for (const f of files) {
       d.status(`Reading stem ${f.name}…`);
       try {
-        const pcm = await d.decodeMono(new Uint8Array(await f.arrayBuffer()));
+        const raw = new Uint8Array(await f.arrayBuffer());
+        const pcm = await d.decodeMono(raw);
+        const i = loadedStems.findIndex((t) => t.name === f.name);
+        if (i >= 0) loadedStems.splice(i, 1);
+        loadedStems.push({ name: f.name, bytes: raw, type: f.type || 'audio/wav' });
+        tracksChanged();
         const r = analyzeStem(mix.pcm, pcm, mix.rate, { gapMs: gapMs() });
         const origin: Origin = { kind: 'stem', file: f.name, offsetMs: r.offsetMs };
         next = replaceEvents(next, originKey(origin), [{ origin, sources: [{ source: stemName(f.name), regions: r.regions }] }]);
@@ -346,5 +358,22 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
     refresh: render,
     exportSet: () => (set.events.length || set.annotations.length ? set : null),
     importSet: (json) => { loadIfNewChart(); set = parseAnnotations(json); save(); render(); },
+    tracks: () => [
+      ...(stems && stems.song === d.song()?.name ? [{ name: 'voice (separated)', bytes: stems.vocals, type: 'audio/flac' }, { name: 'background (separated)', bytes: stems.background, type: 'audio/flac' }] : []),
+      ...loadedStems,
+    ],
+    // where a voice sings: the mapper's vocal annotations, else found vocal regions (separated or a vocals stem)
+    voiceRegions: () => {
+      const isVoice = (s: string) => /vocal|voice|vox|sing/i.test(s);
+      const mine = set.annotations.filter((a) => isVoice(a.source)).map((a) => ({ t0: a.t0, t1: a.t1 }));
+      if (mine.length) return mine;
+      return set.events.filter((e) => isVoice(e.source) && eventStatus(set, e) !== 'rejected').map((e) => ({ t0: e.t0, t1: e.t1 }));
+    },
+    onTracks: (fn) => { trackListeners.push(fn); },
+    // what plays where: the mapper's annotations, and found regions not rejected
+    parts: () => [
+      ...set.annotations.map((a) => ({ source: a.source, t0: a.t0, t1: a.t1 })),
+      ...set.events.filter((e) => eventStatus(set, e) !== 'rejected').map((e) => ({ source: e.source, t0: e.t0, t1: e.t1 })),
+    ],
   };
 }
