@@ -46,9 +46,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release
-          path: |
-            release/*
-            release-vibe-v2-suite.json
+          path: release/*
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vibe-v2-suite
+          path: release-vibe-v2-suite.json
           retention-days: 7
 
   # the unit tests from source on Windows
@@ -111,6 +114,8 @@ jobs:
           maniamap automap "$env:RUNNER_TEMP\song.wav" --keys 7 --stars 4 -o "$env:RUNNER_TEMP\song.osz"
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$env:RUNNER_TEMP\song.osz")) { throw 'automap failed' }
           maniamap sr "$env:RUNNER_TEMP\song.osz"
+          maniamap feel "$env:RUNNER_TEMP\song.osz"
+          if ($LASTEXITCODE -ne 0) { throw 'feel failed' }
       - name: Start the app (no browser) and check it answers
         shell: pwsh
         run: |
