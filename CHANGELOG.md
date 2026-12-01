@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 — 2026-12-01
 
 ### Windows
 - **maniamap runs on Windows 10 and 11.** Download `maniamap-<version>-windows.zip` from the releases, unzip it and double-click `install.cmd`: it installs for your user (no administrator rights), adds maniamap to the Start menu and the `maniamap` command to your PATH. The app, the editor, Quick rules, the command line, `maniamap update` and the AI engines' setup (PowerShell versions of the setup scripts, with CUDA PyTorch when there is an NVIDIA GPU) all work as on Linux. Data goes to `%LOCALAPPDATA%\maniamap`, settings to `%APPDATA%\maniamap`. Under WSL, use the Windows version.
