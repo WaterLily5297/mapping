@@ -16,7 +16,7 @@
  * and how long it lasts (until it falls well below its peak or another sound starts over it).
  * Nothing here is rounded to a beat.
  */
-import { fftInPlace } from './analysis';
+import { fftInPlace, analyze, detectOnsets, MAP_LEAD_MS } from './analysis';
 
 export interface Attack {
   /** ms, not rounded to anything */
@@ -167,6 +167,20 @@ export function detectAttacks(pcm: Float32Array, sr: number, o: AttackOptions = 
       // content is strong (half of the band's strong flux peaks): a hit inside a dense texture
       if (riseOf[f.band][best] < (f.strong ? 1 : 3)) continue;
       cands.push({ k: best, band: f.band, rise: riseOf[f.band][best], pre: preLevel(e, best, steps(50), steps(10)) });
+    }
+  }
+  if (mode !== 'rise') {
+    // beat-tracking onsets (46 ms spectral flux, analysis.ts): they hear a sound arriving inside a
+    // dense texture where no single band rises cleanly; their time is redone here on the band that
+    // rises most around them (steepest climb within 25 ms before to 10 ms after)
+    for (const on of detectOnsets(analyze(pcm, sr), 0.5)) {
+      const k = Math.round((on.time + MAP_LEAD_MS) / ATTACK_HOP_MS);
+      let bestB = 0, best = k, d = -Infinity;
+      for (let b = 0; b < 4; b++) {
+        const e = env[b];
+        for (let j = Math.max(1, k - steps(25)); j <= Math.min(n - 2, k + steps(10)); j++) { const sl = e[j + 1] - e[j - 1]; if (sl > d) { d = sl; best = j; bestB = b; } }
+      }
+      cands.push({ k: best, band: bestB, rise: Math.max(riseOf[bestB][best], 3), pre: preLevel(env[bestB], best, steps(50), steps(10)) });
     }
   }
   if (mode !== 'rise') {
