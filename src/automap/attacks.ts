@@ -308,6 +308,11 @@ export function swellCandidates(e: Float32Array, steps: (ms: number) => number):
     for (let j = i; j <= Math.min(sm.length - 1, i + ahead); j++) if (sm[j] > sm[top]) top = j;
     const rise = sm[top] - sm[i];
     if (rise < 9 || i - last < 40) continue;
+    // new energy, not a wobble: the top reaches the level of the 400 ms before (beating inside a
+    // fading chord tops out lower each time; a pulse in a texture keeps its height)
+    let before = -Infinity;
+    for (let j = Math.max(0, i - 200); j < i; j++) before = Math.max(before, sm[j]);
+    if (sm[top] < before - 1) continue;
     // the steepest point of the climb, back on the 0.5 ms curve
     let best = i, d = -Infinity;
     for (let j = i; j < top; j++) { const sl = sm[j + 1] - sm[j]; if (sl > d) { d = sl; best = j; } }

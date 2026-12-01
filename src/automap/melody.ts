@@ -102,9 +102,12 @@ export function melodyNotes(track: PitchTrack, attacks: number[] = []): MelodyNo
   const frameOf = (t: number) => Math.round((t - CENTRE) / hopMs);
   const isBoundary = new Uint8Array(n);
   for (const a of atk) { const f = frameOf(a); if (f >= 0 && f < n) isBoundary[Math.max(0, f)] = 1; }
-  let anchor = NaN, pend = -1;
+  let anchor = NaN, pend = -1, lastVoiced = NaN;
   for (let f = 0; f < n; f++) {
     if (!Number.isFinite(sm[f])) { anchor = NaN; pend = -1; continue; }
+    // after a short gap, a different pitch is a new note (a gap under 40 ms does not end a segment by itself)
+    if (!Number.isFinite(anchor) && Number.isFinite(lastVoiced) && Math.abs(sm[f] - lastVoiced) >= 0.6) isBoundary[f] = 1;
+    lastVoiced = sm[f];
     if (!Number.isFinite(anchor) || isBoundary[f]) { anchor = sm[f]; pend = -1; continue; }
     if (Math.abs(sm[f] - anchor) >= 0.6) {
       if (pend < 0) pend = f;
