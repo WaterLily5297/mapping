@@ -81,6 +81,15 @@ describe('melody', () => {
     expect(legato).toBeDefined();
     expect(legato!.articulated).toBe(false);
   });
+  it('keeps a sustained octave change at its start and ignores a brief register flip', () => {
+    const midi = new Float32Array(120).fill(60);
+    midi.fill(48, 35, 42);
+    midi.fill(72, 70);
+    const track = { hopMs: 10, midi, clarity: new Float32Array(120).fill(0.95), levelDb: new Float32Array(120).fill(-20) };
+    const expected = [[23, 60], [718, 72]];
+    expect(melodyNotes(track, [23]).map((n) => [n.t0, n.midi])).toEqual(expected);
+    expect(melodyNotes(track, [23, 723]).map((n) => [n.t0, n.midi])).toEqual([[23, 60], [723, 72]]);
+  });
   it('counts the notes of a chord', () => {
     const c = new Float32Array(SR);
     for (const m of [60, 64, 67]) tone(c, 100, 800, m, { attack: 3, decay: 6, harm: [1, 0.5, 0.3, 0.2] });

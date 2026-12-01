@@ -5,7 +5,7 @@
  * FFT autocorrelation) on the part's signal: a separated part (vocals, piano, guitar, bass, other)
  * gives its own line; the mix gives its loudest pitched line. Voiced frames (clear pitch, within 35
  * dB of the part's loud parts) are cut into notes where the pitch moves by 0.6 semitone or more for
- * 30 ms (a vibrato does not cut), where the part attacks again (a repeated note), or after 40 ms
+ * 30 ms (80 ms for an unarticulated leap), where the part attacks again (a repeated note), or after 40 ms
  * without pitch. A note starts at the attack that begins it when there is one within 40 ms (to the
  * millisecond), else at the pitch change (legato: a new note without a new attack).
  *
@@ -45,7 +45,7 @@ export function pitchTrack(pcm: Float32Array, rate: number): PitchTrack {
   const midi = new Float32Array(frames).fill(NaN), clarity = new Float32Array(frames), levelDb = new Float32Array(frames);
   const F = 1024, re = new Float64Array(F), im = new Float64Array(F);
   const tauMin = Math.floor(sr / 1100), tauMax = Math.min(N - 2, Math.floor(sr / 45));
-  const cs = new Float64Array(N + 1);
+  const cs = new Float64Array(N + 1), cm = new Float64Array(tauMax + 1);
   for (let f = 0; f < frames; f++) {
     const s0 = f * hop;
     re.fill(0); im.fill(0);
@@ -58,23 +58,25 @@ export function pitchTrack(pcm: Float32Array, rate: number): PitchTrack {
     for (let k = 0; k < F; k++) { re[k] = re[k] * re[k] + im[k] * im[k]; im[k] = 0; }
     fftInPlace(re, im); // real and symmetric: the forward FFT gives F * r
     // YIN difference d(tau) = sum x[i]^2 + sum x[i+tau]^2 - 2 r(tau) over the overlap, cumulative-mean normalised
-    let run = 0, best = -1, bestV = 1;
-    const cm = new Float64Array(tauMax + 1);
+    let run = 0;
     for (let tau = 1; tau <= tauMax; tau++) {
       const r = re[tau] / F;
-      const d = cs[N - tau] + (cs[N] - cs[tau]) - 2 * r;
+      const d = Math.max(0, cs[N - tau] + cs[N] - cs[tau] - 2 * r) / (N - tau);
       run += d;
       cm[tau] = run > 0 ? (d * tau) / run : 1;
     }
-    for (let tau = tauMin; tau <= tauMax; tau++) {
-      if (cm[tau] < 0.15) { while (tau + 1 <= tauMax && cm[tau + 1] < cm[tau]) tau++; best = tau; bestV = cm[tau]; break; }
-    }
-    if (best < 0) { for (let tau = tauMin; tau <= tauMax; tau++) if (cm[tau] < bestV) { bestV = cm[tau]; best = tau; } }
-    if (best <= 1 || best >= tauMax) continue;
+    // Prefer the shortest credible period. A deep trough at a multiple of that period
+    // can otherwise report a lower octave when the individual partials change strength.
+    let depth = 1;
+    for (let tau = tauMin; tau < tauMax; tau++) depth = Math.min(depth, cm[tau]);
+    const limit = Math.min(0.3, Math.max(0.15, depth + 0.05));
+    let best = tauMin;
+    while (best < tauMax && (cm[best] > limit || cm[best] > cm[best + 1] || cm[best] > cm[best - 1])) best++;
+    if (best === tauMax) continue;
     const a = cm[best - 1], b = cm[best], c = cm[best + 1], den = a - 2 * b + c, off = den > 0 ? (0.5 * (a - c)) / den : 0;
     const f0 = sr / (best + off);
     clarity[f] = Math.max(0, Math.min(1, 1 - b));
-    if (clarity[f] >= 0.55 && f0 > 40 && f0 < 1200) midi[f] = 69 + 12 * Math.log2(f0 / 440);
+    if (f0 > 40 && f0 < 1200) midi[f] = 69 + 12 * Math.log2(f0 / 440);
   }
   return { hopMs: hop * 1000 / sr, midi, clarity, levelDb };
 }
@@ -98,23 +100,30 @@ export function melodyNotes(track: PitchTrack, attacks: number[] = []): MelodyNo
     for (let g = Math.max(0, f - 3); g <= Math.min(n - 1, f + 3); g++) if (voiced(g)) w.push(midi[g]);
     sm[f] = median(w);
   }
-  const settleFrames = Math.round(30 / hopMs), minFrames = Math.round(40 / hopMs);
+  const settleFrames = Math.round(30 / hopMs), leapFrames = Math.round(80 / hopMs), minFrames = Math.round(40 / hopMs);
   // 2. boundaries: attacks, settled pitch moves (0.6 st for 30 ms, with hysteresis), silences of 40 ms
   const atk = [...attacks].sort((a, b) => a - b);
   const frameOf = (t: number) => Math.round((t - CENTRE) / hopMs);
   const isBoundary = new Uint8Array(n);
   for (const a of atk) { const f = frameOf(a); if (f >= 0 && f < n) isBoundary[Math.max(0, f)] = 1; }
-  let anchor = NaN, pend = -1, lastVoiced = NaN;
+  let anchor = NaN, pend = -1, unvoiced = 0;
   for (let f = 0; f < n; f++) {
-    if (!Number.isFinite(sm[f])) { anchor = NaN; pend = -1; continue; }
-    // after a short gap, a different pitch is a new note (a gap under 40 ms does not end a segment by itself)
-    if (!Number.isFinite(anchor) && Number.isFinite(lastVoiced) && Math.abs(sm[f] - lastVoiced) >= 0.6) isBoundary[f] = 1;
-    lastVoiced = sm[f];
+    if (!Number.isFinite(sm[f])) {
+      if (++unvoiced >= minFrames) anchor = NaN;
+      pend = -1;
+      continue;
+    }
+    unvoiced = 0;
     if (!Number.isFinite(anchor) || isBoundary[f]) { anchor = sm[f]; pend = -1; continue; }
-    if (Math.abs(sm[f] - anchor) >= 0.6) {
-      if (pend < 0) pend = f;
-      if (f - pend + 1 >= settleFrames) { isBoundary[pend] = 1; anchor = sm[f]; pend = -1; }
-    } else pend = -1;
+    const change = Math.abs(sm[f] - anchor);
+    if (change < 0.6) { pend = -1; continue; }
+    if (pend < 0 || Math.abs(sm[f] - sm[pend]) >= 1) pend = f;
+    // Confirm large changes over more frames. Keep the boundary at the first supporting frame.
+    if (f - pend + 1 >= (change >= 5 ? leapFrames : settleFrames)) {
+      isBoundary[pend] = 1;
+      anchor = sm[f];
+      pend = -1;
+    }
   }
   const segs: [number, number][] = [];
   let start = -1, gap = 0;
@@ -167,12 +176,17 @@ export function polyphonyAt(pcm: Float32Array, rate: number, timeMs: number): nu
   fftInPlace(re, im);
   const hz = rate / Np, mag = new Float64Array(Np / 2);
   for (let k = 1; k < Np / 2; k++) mag[k] = Math.hypot(re[k], im[k]);
+  const strongest = mag.reduce((top, value) => Math.max(top, value), 0);
   const out: number[] = [];
   let first = 0;
   for (let round = 0; round < 4; round++) {
     let best = -1, bestS = 0;
     for (let m = 40; m <= 96; m++) {
       const f0 = 440 * Math.pow(2, (m - 69) / 12);
+      const bin = Math.round(f0 / hz);
+      const peak = Math.max(mag[bin - 1], mag[bin], mag[bin + 1]);
+      // Each additional pitch needs its own residual peak at the fundamental.
+      if (peak < strongest * 0.16 || peak <= Math.max(mag[bin - 3], mag[bin + 3])) continue;
       let s = 0;
       for (let h = 1; h <= 6 && h * f0 < rate / 2; h++) { const k = Math.round((h * f0) / hz); s += Math.max(mag[k - 1] ?? 0, mag[k], mag[k + 1] ?? 0) / h; }
       if (s > bestS) { bestS = s; best = m; }

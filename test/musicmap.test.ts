@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { buildMusicMap, type PartInput } from '../src/automap/musicmap';
-import { generateFromMusic, bands } from '../src/automap/musicchart';
-import { SYNC_LEAD_MS, limits } from '../src/automap/sounddriven';
+import { generateFromMusic, musicEvents, bands } from '../src/automap/musicchart';
+import { SYNC_LEAD_MS, LIMIT_SHARE, limits } from '../src/automap/sounddriven';
 import { getKeys } from '../src/core/beatmap';
 
 const SR = 22050, LEN = 24, BEAT = 0.5;
@@ -120,6 +120,14 @@ describe('the chart from the music', () => {
     const starts = m.parts.flatMap((p) => [...p.sounds.map((s) => s.time), ...p.notes.map((n) => n.t0)]);
     expect(ns.every((n) => starts.some((t) => Math.abs(t + SYNC_LEAD_MS - n.time) <= 2))).toBe(true);
   });
+  it('leaves weak pitch-only fragments out of the chart and keeps the acoustic timing', () => {
+    const vocal = part('vocal'), onset = vocal.notes.find((n) => n.articulated)!;
+    const ghost = { ...onset, t0: 1137, t1: 1197, midi: 48, interval: -12, kind: 'leap' as const, clarity: 0.79, articulated: false };
+    const noisy = { ...m, parts: m.parts.map((p) => p === vocal ? { ...p, notes: [...p.notes, ghost] } : p) };
+    expect(musicEvents(noisy).some((event) => event.t === ghost.t0)).toBe(false);
+    expect(generateFromMusic(noisy, { keys: 7, stars: 3.5 }).map.notes).toEqual(ns);
+    expect(ns.some((note) => note.time === onset.t0 + SYNC_LEAD_MS)).toBe(true);
+  });
   it('the melody\'s contour: direction kept, leaps jump, sustained notes are holds that end with the note', () => {
     expect(r.report.melodyDirectionKept / r.report.melodySteps).toBeGreaterThan(0.85);
     expect(r.report.leaps).toBeGreaterThan(0);
@@ -145,6 +153,12 @@ describe('the chart from the music', () => {
       const rows = new Map<number, number>();
       for (const n of rr.map.notes) rows.set(n.time, (rows.get(n.time) ?? 0) + 1);
       expect(Math.max(...rows.values())).toBeLessThanOrEqual(lim.maxChord);
+      const rowGap = Math.round(lim.rowMs / LIMIT_SHARE), maxNotes = Math.ceil(1000 / rowGap) + lim.maxChord - 1;
+      const times = [...rows.keys()];
+      for (const t of times) {
+        expect(times.every((next) => next <= t + 8 || next >= t + rowGap)).toBe(true);
+        expect(rr.map.notes.filter((n) => n.time >= t && n.time < t + 1000).length).toBeLessThanOrEqual(maxNotes);
+      }
     });
   }
 });
