@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 — 2026-12-01
 
 ### Generate
 - **Sound-driven** engine, for music that does not fit the usual mould: odd meters, free rhythm, sudden changes, noise, dense electronic textures.
