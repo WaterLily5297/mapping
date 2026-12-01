@@ -9,6 +9,10 @@ on:
         description: 'Also set up the AI mapper on Windows (CPU, about 2 GB) and generate one chart'
         type: boolean
         default: false
+      separation:
+        description: 'Also set up voice and background separation (CPU, about 1.3 GB) on Linux and Windows and separate a clip'
+        type: boolean
+        default: false
 
 jobs:
   test:
@@ -143,3 +147,37 @@ jobs:
           node dist/cli.mjs ai "$env:RUNNER_TEMP\clip.wav" --keys 4 --stars 3 -o "$env:RUNNER_TEMP\clip.osz"
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$env:RUNNER_TEMP\clip.osz")) { throw 'AI generation failed' }
           node dist/cli.mjs sr "$env:RUNNER_TEMP\clip.osz"
+
+  separation:
+    if: github.event_name == 'workflow_dispatch' && inputs.separation
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: ffmpeg
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then choco install ffmpeg -y --no-progress > /dev/null; else sudo apt-get install -y ffmpeg > /dev/null; fi
+      - name: maniamap setup separation --cpu
+        shell: bash
+        run: |
+          node dist/cli.mjs setup separation --cpu
+          node dist/cli.mjs separation-status
+      - name: Separate a clip; voice + background add up to the clip
+        shell: bash
+        run: |
+          [ "$RUNNER_OS" = Windows ] && export PATH="$(cygpath -u 'C:\ProgramData\chocolatey\bin'):$PATH"
+          node scripts/e2e/click-track.mjs "$RUNNER_TEMP/clip.wav" 20
+          node dist/cli.mjs separate "$RUNNER_TEMP/clip.wav" --out "$RUNNER_TEMP/stems"
+          ls -la "$RUNNER_TEMP/stems"
+          test -s "$RUNNER_TEMP/stems/vocals.flac" && test -s "$RUNNER_TEMP/stems/background.flac"
