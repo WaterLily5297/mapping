@@ -41,6 +41,8 @@ import { runChecks, formatChecks } from './doctor';
 import { saveConfig } from './config';
 import { defaultAiDir } from './ai/mapperatorinator';
 import { defaultMugDir } from './ai/mug';
+import { detectAttacks } from './automap/attacks';
+import { generateSoundDriven } from './automap/sounddriven';
 import { defaultSeparationDir, findSeparationInstall, runSeparation, type SeparationJob, type SeparationResult } from './ai/separation';
 import { findMugInstall, runMug, mugPatternsForStyle, type MugOptions, type MugJob } from './ai/mug';
 
@@ -84,7 +86,9 @@ map tools (input: .osu file, output: -o FILE, default "<input>.<command>.osu"):
 
 auto-mapper:
   automap  <song.mp3|ogg|wav> --keys N [--stars X | --difficulty easy|normal|hard|insane|expert]
-           [--engine ai|mug|rules]  default: the AI model when installed (with --mapper auto), else rules;
+           [--engine ai|mug|sound|rules]  default: the AI model when installed (with --mapper auto), else rules;
+                                sound = sound-driven: notes at the song's own attack times (to the ms),
+                                lanes follow the sound's direction (--holds 0..1, --sensitivity 0..1)
                                 mug = MuG Diffusion (4K only)
            [--style auto|balanced|stream|jumpstream|chordjack|tech|ln]   (auto: learned, per section)
            [--timing map.osu]  use that map's timing (all red lines: songs with tempo changes)
@@ -142,7 +146,7 @@ Voice and background separation (Demucs, MIT; set it up with: maniamap setup sep
 
 training data (public dataset project-riz/osu-beatmaps on Hugging Face: ranked/loved maps
 with audio; osu! Terms of Service, research/personal use only, do not redistribute):
-  data-fetch -o DIR [--max-maps 200] [--keys 4,7] [--stars 2-5] [--mapper name1,name2]
+  data-fetch -o DIR [--max-maps 200] [--keys 4,7] [--stars 2-5] [--mapper name1,name2] [--sets ID,ID] [--complex-timing]
              [--mapper-id 123,456] [--ln 0-0.2] [--years 2018-2025] [--status 1,2,4]
              [--variant compressed|original] [--shard N] [--max-shards N]
                                                     stream shards, keep matching osu!mania maps
@@ -928,6 +932,32 @@ async function runAi(input: string, a: Args) {
 }
 
 /** MuG Diffusion (4K): the runner script that ships with maniamap */
+/** maniamap automap --engine sound: notes from the song's own sounds (sounddriven.ts) */
+function runSoundCli(input: string, keys: number, a: Args) {
+  const stars = num(a, 'stars') ?? 3.5;
+  console.log('engine: sound-driven (notes at the song\'s own attack times; lanes follow the sound)');
+  console.log('decoding audio...');
+  const sr = 22050;
+  const st = decodeStereoWithFfmpeg(input, sr);
+  const mono0 = st ? null : decodeWithFfmpeg(input, sr);
+  const [L, R] = st ?? [mono0!, mono0!];
+  const mono = new Float32Array(L.length);
+  for (let i = 0; i < L.length; i++) mono[i] = (L[i] + R[i]) / 2;
+  console.log('finding attacks...');
+  const atk = detectAttacks(mono, sr, { left: L, right: R, sensitivity: num(a, 'sensitivity') ?? 0.5, detect: 'both', timeFrom: 'band', timePoint: 'slope' });
+  const timing = typeof a.timing === 'string' ? loadMap(a.timing).timingPoints.filter((p) => p.uninherited) : detectTiming(analyze(mono, sr));
+  console.log(`${atk.length} sounds; searching for ${stars} stars...`);
+  const r = generateSoundDriven(atk, {
+    keys, stars, holds: num(a, 'holds') ?? 0.5, timing,
+    metadata: { title: (a.title as string) ?? basename(input, extname(input)), artist: a.artist as string, creator: (a.creator as string) ?? 'maniamap', version: `Sound-driven ${keys}K ${stars}`, audioFilename: basename(input) },
+  });
+  const out = (a.o as string) ?? join(dirname(input), `${basename(input, extname(input))}.${keys}k.sound.osz`);
+  writeChart(r.map, input, out);
+  const d = r.report;
+  console.log(`${r.stars} stars, ${r.map.notes.length} notes from ${d.chosen} of ${d.sounds} sounds (${d.chords} chords, ${d.holds} holds); direction kept on ${d.directionKept} of ${d.directionSteps} steps; ${d.moved} moved and ${d.dropped} left out for playability`);
+  console.log(`wrote ${out}`);
+}
+
 function sepRunner(): string {
   return join(scriptsDir(dirname(fileURLToPath(import.meta.url))), 'sep', 'separate.py');
 }
@@ -1136,8 +1166,9 @@ async function main() {
       if (!input || !existsSync(input)) die('missing audio file');
       // the AI model (Mapperatorinator V32 mania) when installed; quick rules only on request or as fallback
       const engine = (a.engine as string) ?? 'auto';
-      if (!['auto', 'ai', 'rules', 'mug'].includes(engine)) die('bad --engine (ai, mug, rules)');
+      if (!['auto', 'ai', 'rules', 'mug', 'sound'].includes(engine)) die('bad --engine (ai, mug, sound, rules)');
       if (engine === 'mug') return void (await runMugCli(input, a));
+      if (engine === 'sound') return void runSoundCli(input, keys, a);
       const ai = findAiInstall((a['ai-dir'] as string) || undefined);
       if (engine === 'ai' && !ai.available) die(ai.problem!);
       if (engine !== 'rules' && ai.available) {
@@ -1281,6 +1312,7 @@ async function main() {
         filter: {
           keys: list('keys')?.map(Number), minStars, maxStars, mappers: list('mapper'), mapperIds: list('mapper-id')?.map(Number),
           minLn, maxLn, fromYear, toYear, statuses: list('status')?.map(Number),
+          setIds: list('sets')?.map(Number), complexTiming: !!a['complex-timing'],
         },
         log: (s) => console.log(s),
       });

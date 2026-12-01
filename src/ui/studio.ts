@@ -43,7 +43,7 @@ const KEY_CHIPS = Array.from({ length: 18 }, (_, i) => i + 1);
 
 interface Result { report: Report; req: GenRequest; reached: boolean; notes: Note[]; engine: string; ai: boolean; /** asked-for style tags and whether the chart shows them */ tagCheck?: { tag: string; matched: boolean }[] }
 
-type Engine = 'builtin' | 'ai' | 'mug';
+type Engine = 'builtin' | 'ai' | 'mug' | 'sound';
 
 export function initStudio(deps: StudioDeps) {
   const { audio } = deps;
@@ -222,6 +222,8 @@ export function initStudio(deps: StudioDeps) {
     hint.classList.toggle('warn', e === 'builtin');
     hint.textContent = e === 'ai'
       ? 'Mapperatorinator V32, the osu!mania model trained on ranked maps (OliBomby, MIT). On a CPU a 1-minute song takes a few minutes. Disclose AI use when you share a map.'
+      : e === 'sound'
+      ? 'Sound-driven: every note is a sound of the song, at its own time to the millisecond (no beat grid), in a lane that follows the sound: up in pitch or brightness moves right, down moves left, the same sound stays. Holds last as long as the sound does. Made for unusual music: odd meters, free rhythm, noise. Not trained on any chart.'
       : e === 'mug'
       ? 'MuG Diffusion (Keytoyze): a diffusion model for osu!mania 4K, steered by stars, style (stream / jumpstream / chordjack / tech) and LN amount. Its weights and the charts it makes are non-commercial; charts keep its AIMode tag.'
       : aiReady
@@ -669,6 +671,11 @@ export function initStudio(deps: StudioDeps) {
 
   const generate = async (req: GenRequest): Promise<Result> => {
     if (state.engine === 'ai' || state.engine === 'mug') return generateAi(req);
+    if (state.engine === 'sound') {
+      const r = await call<{ report: Report; reached: boolean; sound: { attacks: number; chosen: number; directionKept: number; directionSteps: number } }>({ type: 'sound', keys: req.keys, stars: req.stars, holds: req.lnRatio !== undefined ? Math.min(1, req.lnRatio * 2) : 0.5, timing: req.timing, metadata: req.metadata });
+      const dirPct = r.sound.directionSteps ? Math.round((r.sound.directionKept / r.sound.directionSteps) * 100) : 100;
+      return { report: r.report, req, reached: r.reached, notes: parseOsu(r.report.osu).notes, engine: `Sound-driven · ${r.sound.chosen} of ${r.sound.attacks} sounds · direction kept ${dirPct}%`, ai: false };
+    }
     const r = await call<{ report: Report; reached: boolean }>({ type: 'generate', req });
     return { report: r.report, req, reached: r.reached, notes: parseOsu(r.report.osu).notes, engine: 'Quick rules (not the AI model)', ai: false };
   };

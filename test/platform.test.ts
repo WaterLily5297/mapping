@@ -69,3 +69,20 @@ describe('Linux and Windows paths', () => {
     }
   });
 });
+
+describe('fetching charts with irregular timing', async () => {
+  const { timingComplexity, matches } = await import('../src/data/fetch');
+  const chart = (lines: string[]) => `[General]\nMode: 3\n\n[TimingPoints]\n${lines.join('\n')}\n\n[HitObjects]\n`;
+  it('tells odd meters, many tempo changes and wide BPM ranges from a steady 4/4', () => {
+    expect(timingComplexity(chart(['0,500,4,1,0,60,1,0', '10000,-100,4,1,0,60,0,0'])).complex).toBe(false);
+    expect(timingComplexity(chart(['0,500,7,1,0,60,1,0'])).meters).toEqual([7]);
+    expect(timingComplexity(chart(['0,500,4,1,0,60,1,0', '9000,375,4,1,0,60,1,0'])).complex).toBe(true); // 120 -> 160 BPM
+    expect(timingComplexity(chart(Array.from({ length: 9 }, (_, i) => `${i * 1000},${500 + (i % 2)},4,1,0,60,1,0`))).redLines).toBe(9);
+  });
+  it('a listed set is always taken (mania only); otherwise complex timing is required when asked', () => {
+    const b = { beatmapset_id: 2629180, mode: 3, diff_size: 4, difficultyrating: 5, count_normal: 1, count_slider: 0, approved: 1, content: chart(['0,500,4,1,0,60,1,0']) } as never;
+    expect(matches(b, { setIds: [2629180], keys: [7], complexTiming: true })).toBe(true);
+    expect(matches({ ...(b as object), beatmapset_id: 1 } as never, { complexTiming: true })).toBe(false);
+    expect(matches({ ...(b as object), mode: 0 } as never, { setIds: [2629180] })).toBe(false);
+  });
+});

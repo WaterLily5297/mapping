@@ -12,6 +12,8 @@ import { type StyleChoice, loudnessForMap } from '../automap/generate';
 import { parseOsu, type TimingPoint } from '../core/beatmap';
 import { fitDifficulty } from '../tools/difficultyfit';
 import { report } from './report';
+import { detectAttacks, type Attack } from '../automap/attacks';
+import { generateSoundDriven } from '../automap/sounddriven';
 export type { Report } from './report';
 
 export interface GenRequest {
@@ -42,9 +44,14 @@ export type WorkerIn =
   | { id: number; type: 'analyze'; samples: Float32Array; rate: number; left?: Float32Array; right?: Float32Array }
   | { id: number; type: 'generate'; req: GenRequest }
   | { id: number; type: 'report'; osu: string }
-  | { id: number; type: 'fit'; osu: string; stars: number };
+  | { id: number; type: 'fit'; osu: string; stars: number }
+  /** sound-driven generation (sounddriven.ts): notes at the song's own attack times, lanes from the sound */
+  | { id: number; type: 'sound'; keys: number; stars: number; holds?: number; sensitivity?: number; timing?: TimingPoint[]; metadata: GenRequest['metadata'] };
 
 let analysis: Analysis | null = null;
+/** the song's samples, kept for the sound-driven engine, and its attacks once found (per sensitivity) */
+let song: { mono: Float32Array; rate: number; left?: Float32Array; right?: Float32Array } | null = null;
+let attackCache: { sensitivity: number; attacks: Attack[] } | null = null;
 
 const post = (msg: unknown) => (self as unknown as DedicatedWorkerGlobalScope).postMessage(msg);
 
@@ -53,6 +60,8 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
   try {
     if (m.type === 'analyze') {
       analysis = m.left && m.right ? analyzeStereo(m.left, m.right, m.rate) : analyze(m.samples, m.rate);
+      song = { mono: m.samples, rate: m.rate, left: m.left, right: m.right };
+      attackCache = null;
       const t = estimateTempo(analysis);
       const beat = 60000 / t.bpm;
       const lines = TEMPO_CHANGES ? detectTiming(analysis) : [];
@@ -68,6 +77,15 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
       });
       if (r.metadata.version) res.map.metadata.set('Version', r.metadata.version);
       post({ id: m.id, ok: true, reached: res.reached, report: report(res.map, { layout: r.layout }) });
+    } else if (m.type === 'sound') {
+      if (!song || !analysis) throw new Error('load a song first');
+      const sens = m.sensitivity ?? 0.5;
+      if (!attackCache || attackCache.sensitivity !== sens) {
+        attackCache = { sensitivity: sens, attacks: detectAttacks(song.mono, song.rate, { left: song.left, right: song.right, sensitivity: sens, detect: 'both', timeFrom: 'band', timePoint: 'slope' }) };
+      }
+      const r = generateSoundDriven(attackCache.attacks, { keys: m.keys, stars: m.stars, holds: m.holds, timing: m.timing?.filter((t) => t.uninherited) ?? detectTiming(analysis), metadata: m.metadata, durationMs: analysis.durationMs });
+      if (m.metadata.version) r.map.metadata.set('Version', m.metadata.version);
+      post({ id: m.id, ok: true, reached: Math.abs(r.stars - m.stars) <= 0.15, report: report(r.map), sound: { ...r.report, attacks: attackCache.attacks.length } });
     } else if (m.type === 'report') {
       post({ id: m.id, ok: true, report: report(parseOsu(m.osu)) });
     } else if (m.type === 'fit') {
