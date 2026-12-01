@@ -7,6 +7,10 @@
  *       sounds missed and sounds found that are not there;
  *     - writing: each written note against the detected sound it came from (start and end after
  *       rounding to the millisecond, lane against the lane of the measured position).
+ *   npx tsx scripts/bench/vibe-bench.ts overlap
+ *     The overlap song (vibe-song.ts: a sound still ringing when another comes in, in the same
+ *     band): each sound's start, end and position against the truth, with the band level alone
+ *     and with sounds followed on their own frequencies.
  *   npx tsx scripts/bench/vibe-bench.ts FILE... [--keys 4,7] [--json OUT]
  *     Real songs (decoded with ffmpeg to 22.05 kHz stereo). There is no truth here, so it reports
  *     what was picked up and where to listen: sounds per second, holds and what ended them, how
@@ -19,7 +23,8 @@ import { basename } from 'node:path';
 import { detectAttacks } from '../../src/automap/attacks';
 import { analyze, detectOnsets } from '../../src/automap/analysis';
 import { generateVibe, laneForPan, VIBE_ATTACKS, type VibeSource } from '../../src/automap/vibemapping';
-import { vibeTestSong, SR } from './vibe-song';
+import { vibeSounds } from '../../src/automap/vibemapping';
+import { vibeTestSong, overlapTestSong, SR } from './vibe-song';
 
 const args = process.argv.slice(2);
 const opt = (k: string) => { const i = args.indexOf(k); return i >= 0 ? args.splice(i, 2)[1] : undefined; };
@@ -32,7 +37,20 @@ const source = (name: string, L: Float32Array, R: Float32Array): VibeSource => {
   return { name, attacks: detectAttacks(mono, SR, { left: L, right: R, ...VIBE_ATTACKS }), pcm: mono, rate: SR, left: L, right: R };
 };
 
-if (args[0] === 'synthetic') {
+if (args[0] === 'overlap') {
+  const { L, R, cases } = overlapTestSong(), src = source('overlap', L, R);
+  for (const followEnds of [false, true]) {
+    const s = vibeSounds([src], { keys: 7, followEnds });
+    console.log(followEnds ? 'followed on its own frequencies' : 'band level alone');
+    for (const c of cases) {
+      const cell = (t: typeof c.a, end: number) => {
+        const m = s.filter((x) => Math.abs(x.detected - t.t) <= 8).sort((p, q) => Math.abs(p.pan - t.pan) - Math.abs(q.pan - t.pan))[0];
+        return m ? `start ${(m.detected - t.t).toFixed(1)} end ${(m.detected + m.sustainMs - end).toFixed(0)} pos ${(m.pan - t.pan).toFixed(2)} ${m.endBy}` : 'missed';
+      };
+      console.log(`  ${c.what.padEnd(26)} first: ${cell(c.a, c.maskedA ? c.b.t : c.a.t + c.a.len).padEnd(44)} second: ${cell(c.b, c.b.t + c.b.len)}`);
+    }
+  }
+} else if (args[0] === 'synthetic') {
   const song = vibeTestSong(), src = source('test', song.L, song.R);
   const r = generateVibe([src], { keys: 7, holdFromMs: 100 });
   const det = { start: [] as number[], end: [] as number[], pan: [] as number[] };
