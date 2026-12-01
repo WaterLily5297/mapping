@@ -3,8 +3,8 @@
 Voice and background separation for maniamap (Editor > Sources), with Demucs (MIT licence,
 https://github.com/facebookresearch/demucs). Runs on this computer; nothing is uploaded.
 
-    .venv/bin/python separate.py SONG --out DIR [--parts voice|all] [--model htdemucs_ft] [--device auto|cpu|cuda] [--shifts 1]
-    .venv/bin/python separate.py --fetch [--model htdemucs_ft]     download the model once (setup does this)
+    .venv/bin/python separate.py SONG --out DIR [--parts voice|all|instruments] [--model htdemucs_ft] [--device auto|cpu|cuda] [--shifts 1]
+    .venv/bin/python separate.py --fetch [--parts instruments]     download the model once (setup does this)
 
 The model files are kept in the install folder (DIR/models, next to .venv), not in a shared cache.
 

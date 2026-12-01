@@ -25,6 +25,8 @@ import { parseOsu, getKeys, type Note, type Beatmap } from '../core/beatmap';
 import { redLines } from '../core/timing';
 import { mergeRange } from '../tools/timingedit';
 import type { SongTrack } from './sourcespanel';
+import { windowAt, type MusicMap, type PartInput } from '../automap/musicmap';
+import { musicRole } from '../automap/musicchart';
 
 export interface ComposeDeps {
   editor: Editor;
@@ -60,6 +62,8 @@ export function initCompose(d: ComposeDeps) {
   let state: ComposeState = { sections: null, marks: [] };
   let attacks: Attack[] = [];
   let attacksFor = '';
+  let music: MusicMap | null = null;
+  let musicPending: Promise<MusicMap> | null = null;
   let size: PatternSize = 'bar';
 
   // ------------------------------------------------------------------ persistence (per chart, and in the .osz)
@@ -130,6 +134,33 @@ export function initCompose(d: ComposeDeps) {
     return true;
   };
 
+  const instruments = $<HTMLInputElement>('gen-instruments');
+  const findMusic = async (): Promise<boolean> => {
+    const pcm = d.audio.samples;
+    if (!pcm) { d.status('Open the song\'s audio first.'); return false; }
+    if (music) return true;
+    const parts = d.sources.tracks().flatMap((t) => t.analysis ? [t.analysis] : []);
+    // A loaded stem takes precedence where the separator supplied the same instrument.
+    const inputs = parts.filter((p) => p.source === 'stem' || !parts.some((q) => q.source === 'stem' && q.instrument === p.instrument));
+    const fallback: PartInput = { instrument: 'other', pcm, rate: 22050, left: d.audio.stereo?.[0], right: d.audio.stereo?.[1], source: 'mix-guess' };
+    if (!musicPending) {
+      $('gen-music').textContent = inputs.length ? 'Analysing instrument stems…' : 'Estimating instruments from the mix…';
+      musicPending = call<{ music: MusicMap }>({ type: 'music', parts: inputs.length ? inputs : [fallback] }).then((r) => r.music);
+    }
+    const pending = musicPending;
+    try {
+      const result = await pending;
+      if (musicPending !== pending) return music === result;
+      music = result;
+      if (!state.sections && d.getAnalysis()) analyzeSongSections();
+      drawBar();
+      return true;
+    } catch (e) {
+      if (musicPending === pending) $('gen-music').textContent = `Instrument analysis failed. ${(e as Error).message}`;
+      throw e;
+    } finally { if (musicPending === pending) musicPending = null; }
+  };
+
   // ------------------------------------------------------------------ sections and the song bar
   const beatAt = (t: number) => { const reds = redLines(ed.map); let r = reds[0]; for (const x of reds) { if (x.time <= t) r = x; else break; } return r ? { time: r.time, beat: r.beatLength, meter: r.meter || 4 } : { time: 0, beat: 500, meter: 4 }; };
   const analyzeSongSections = () => {
@@ -158,7 +189,12 @@ export function initCompose(d: ComposeDeps) {
     c.fillRect(0, 0, W, H);
     const dur = d.audio.durationMs;
     if (!dur) { c.fillStyle = '#8a94a8'; c.font = '11px system-ui'; c.fillText('Open a song to see its sections', 8, 20); return; }
-    const parts = d.sources.parts();
+    const parts = [...d.sources.parts(), ...(music?.windows.flatMap((w) => w.active.map((source) => ({ source, t0: w.t0, t1: w.t1 }))) ?? [])];
+    if (music) {
+      c.beginPath();
+      music.tension.values.forEach((v, i) => c.lineTo(barX(i * music!.tension.stepMs), H - 7 - v * 10));
+      c.strokeStyle = '#8fd6a4'; c.stroke();
+    }
     for (const [i, s] of (state.sections ?? []).entries()) {
       const x0 = barX(s.t0), x1 = barX(s.t1);
       c.fillStyle = SECTION_COLORS[(s.letter.charCodeAt(0) - 65 + SECTION_COLORS.length) % SECTION_COLORS.length];
@@ -171,7 +207,7 @@ export function initCompose(d: ComposeDeps) {
       c.font = '600 11px system-ui';
       if (x1 - x0 > 30) c.fillText(`${s.name} ${s.letter}`, x0 + 4, 14, x1 - x0 - 8);
       // the parts playing through most of the section
-      const here = [...new Set(parts.filter((p) => Math.min(p.t1, s.t1) - Math.max(p.t0, s.t0) > 0.4 * (s.t1 - s.t0)).map((p) => p.source))];
+      const here = [...new Set(parts.filter((p) => Math.min(p.t1, s.t1) - Math.max(p.t0, s.t0) > 0.4 * (s.t1 - s.t0)).map((p) => p.source === 'vocal' ? 'vocals' : p.source))];
       if (here.length && x1 - x0 > 40) { c.fillStyle = '#b9c2d6'; c.font = '10px system-ui'; c.fillText(here.slice(0, 4).join(' · '), x0 + 4, 31, x1 - x0 - 8); }
       void i;
     }
@@ -305,19 +341,23 @@ export function initCompose(d: ComposeDeps) {
     priority: state.marks,
     range: sc,
   });
-  type GenResult = { name: string; osu: string; stars: number; report: { chosen: number; directionKept: number; directionSteps: number; moved: number; dropped: number }; notes?: Note[] };
+  type GenResult = { instruments: boolean; name: string; osu: string; stars: number; report: { chosen: number; directionKept: number; directionSteps: number; moved: number; dropped: number }; notes?: Note[] };
   const generate = async (sc: { lo: number; hi: number }, variants?: { name: string; patch: Partial<SoundDrivenOptions> }[]) => {
-    if (!(await findSounds())) return null;
-    const r = await call<{ results: GenResult[] }>({ type: 'generate', opts: options(sc), variants });
-    return r.results.map((x) => ({ ...x, notes: parseOsu(x.osu).notes.filter((n) => n.time >= sc.lo - 1 + SYNC_LEAD_MS && n.time <= sc.hi) }));
+    const useMusic = instruments.checked;
+    const audio = d.audio.samples;
+    if (!(await (useMusic ? findMusic() : findSounds())) || d.audio.samples !== audio) return null;
+    const currentMusic = music;
+    const r = await call<{ results: GenResult[] }>({ type: 'generate', instruments: useMusic, opts: options(sc), variants });
+    if (d.audio.samples !== audio || instruments.checked !== useMusic || (useMusic && currentMusic !== music)) return null;
+    return r.results.map((x) => ({ ...x, instruments: useMusic, notes: parseOsu(x.osu).notes.filter((n) => n.time >= Math.round(sc.lo + SYNC_LEAD_MS) && n.time <= sc.hi) }));
   };
-  const apply = (notes: Note[], sc: { lo: number; hi: number }, label: string) => {
+  const apply = (notes: Note[], sc: { lo: number; hi: number }, label: string, exactHolds: boolean) => {
     const gen: Beatmap = { ...ed.map, notes } as Beatmap;
-    const r = mergeRange(ed.map, gen, Math.round(sc.lo + SYNC_LEAD_MS), Math.round(sc.hi), 4);
+    const r = mergeRange(ed.map, gen, Math.round(sc.lo + SYNC_LEAD_MS), Math.round(sc.hi), 4, { exactHolds });
     ed.commit(r.map, `${label}: ${r.added} notes from the song's sounds${r.removed ? `, ${r.removed} replaced` : ''}${r.dropped ? `, ${r.dropped} left out where notes stay` : ''}. Ctrl+Z undoes it.`);
     ed.ghostNotes = [];
   };
-  let preview: { notes: Note[]; sc: { lo: number; hi: number } } | null = null;
+  let preview: { notes: Note[]; sc: { lo: number; hi: number }; instruments: boolean } | null = null;
   const describe = (x: GenResult) => `${x.notes?.length ?? 0} notes (★ ${x.stars.toFixed(2)} for these notes alone), direction kept ${x.report.directionSteps ? Math.round((x.report.directionKept / x.report.directionSteps) * 100) : 100}%`;
   $('gen-preview').addEventListener('click', async () => {
     const sc = scopeFor($<HTMLSelectElement>('gen-scope').value); if (!sc) return;
@@ -325,7 +365,7 @@ export function initCompose(d: ComposeDeps) {
     try {
       const r = await generate(sc);
       if (!r) return;
-      preview = { notes: r[0].notes, sc };
+      preview = { notes: r[0].notes, sc, instruments: r[0].instruments };
       ed.ghostNotes = r[0].notes;
       $('gen-note').textContent = `Preview ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}: ${describe(r[0] as GenResult & { notes: Note[] })}. Outlined in the lanes; Regenerate puts it in.`;
     } catch (e) { d.status(`Generation failed: ${(e as Error).message}`); }
@@ -333,9 +373,9 @@ export function initCompose(d: ComposeDeps) {
   $('gen-apply').addEventListener('click', async () => {
     const sc = preview?.sc ?? scopeFor($<HTMLSelectElement>('gen-scope').value); if (!sc) return;
     try {
-      const notes = preview?.notes ?? (await generate(sc))?.[0].notes;
-      if (!notes) return;
-      apply(notes, sc, `Regenerated ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`);
+      const result = preview ?? (await generate(sc))?.[0];
+      if (!result?.notes) return;
+      apply(result.notes, sc, `Regenerated ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, result.instruments);
       preview = null; scope = null; drawBar();
     } catch (e) { d.status(`Generation failed: ${(e as Error).message}`); }
   });
@@ -367,7 +407,7 @@ export function initCompose(d: ComposeDeps) {
         const pv = document.createElement('button'); pv.textContent = 'Preview';
         pv.addEventListener('click', (e) => { e.stopPropagation(); ed.ghostNotes = r.notes; list.querySelectorAll('.cand').forEach((x) => x.classList.toggle('on', x === row)); });
         const use = document.createElement('button'); use.textContent = 'Use';
-        use.addEventListener('click', (e) => { e.stopPropagation(); apply(r.notes, sc, `${r.name} for ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`); scope = null; drawBar(); });
+        use.addEventListener('click', (e) => { e.stopPropagation(); apply(r.notes, sc, `${r.name} for ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, r.instruments); scope = null; drawBar(); });
         row.append(t, pv, use);
         row.addEventListener('click', () => ed.seek(sc.lo));
         list.append(row);
@@ -447,7 +487,7 @@ export function initCompose(d: ComposeDeps) {
   };
   const renderStems = () => {
     const tracks = d.sources.tracks();
-    strips = [{ name: 'song (mix)', track: null, mute: false, solo: false, vol: 1 }, ...tracks.map((t) => strips.find((s) => s.name === t.name) ?? { name: t.name, track: t, mute: true, solo: false, vol: 1 })];
+    strips = [{ name: 'song (mix)', track: null, mute: false, solo: false, vol: 1 }, ...tracks.map((t) => ({ mute: true, solo: false, vol: 1, ...strips.find((s) => s.track === t), name: t.name, track: t }))];
     const list = $('stems-list');
     list.innerHTML = '';
     for (const s of strips) {
@@ -503,10 +543,27 @@ export function initCompose(d: ComposeDeps) {
     if ($<HTMLInputElement>('cw-atk').checked) { if (await findSounds()) ed.attackTicks = attacks.map((a) => a.time + SYNC_LEAD_MS); }
     else ed.attackTicks = [];
   });
-  d.sources.onTracks(() => { buffers.clear(); envelopes.clear(); renderStems(); });
+  const clearMusic = () => { music = null; musicPending = null; preview = null; ed.ghostNotes = []; $('gen-music').textContent = ''; };
+  instruments.addEventListener('change', () => {
+    preview = null; ed.ghostNotes = [];
+    if (instruments.checked && d.audio.samples) void findMusic().catch((e: Error) => d.status(e.message));
+  });
+  d.sources.onTracks(() => { buffers.clear(); envelopes.clear(); renderStems(); clearMusic(); });
+  const showMusic = () => {
+    if (!music) return;
+    const time = d.audio.now(), w = windowAt(music, time);
+    const nearest = music.parts.flatMap((part) => part.sounds.filter((s) => Math.abs(s.time - time) <= 100).map((sound) => ({ part, sound })))
+      .sort((a, b) => Math.abs(a.sound.time - time) - Math.abs(b.sound.time - time) || b.sound.salience - a.sound.salience)[0];
+    const heading = music.guessed ? 'Instrument guesses from mix' : 'Instrument stems';
+    const line = w?.main ? `Lead ${w.main} · ${w.relation}${w.second ? ` with ${w.second}` : ''}` : 'No lead detected';
+    const t = nearest?.sound.timbre;
+    const sound = nearest && t ? ` · ${nearest.part.instrument} (${musicRole(w, nearest.part.instrument)}) · ${t.hardness >= 0.5 ? 'hard' : 'soft'} attack ${t.attackMs} ms · brightness ${t.centroid} Hz · decay ${t.decayDbPerS} dB/s · distortion ${Math.round(t.distortion * 100)}%` : '';
+    const text = `${heading} · ${line}${sound}`;
+    if ($('gen-music').textContent !== text) $('gen-music').textContent = text;
+  };
 
   // ------------------------------------------------------------------ keep things fresh
-  setInterval(() => { if (mode === 'compose') { drawBar(); renderFeel(); } }, 250);
+  setInterval(() => { if (mode === 'compose') { drawBar(); renderFeel(); showMusic(); } }, 250);
   let startMode: EditorMode = 'compose';
   try { const m = localStorage.getItem('maniamap.editorMode'); if (m === 'timing' || m === 'design') startMode = m; } catch { /* none */ }
   setMode(startMode);
@@ -516,7 +573,7 @@ export function initCompose(d: ComposeDeps) {
     setMode,
     exportState: (): ComposeState | null => (state.sections || state.marks.length ? state : null),
     importState: (j: unknown) => { loadIfNew(); state = sanitize(j); save(); marksChanged(); drawBar(); },
-    songChanged: () => { attacks = []; attacksFor = ''; ed.attackTicks = []; buffers.clear(); envelopes.clear(); state.sections = state.sections ?? null; drawBar(); },
+    songChanged: () => { clearMusic(); renderStems(); attacks = []; attacksFor = ''; ed.attackTicks = []; buffers.clear(); envelopes.clear(); state.sections = state.sections ?? null; drawBar(); },
   };
 }
 

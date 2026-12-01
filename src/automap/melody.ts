@@ -4,7 +4,7 @@
  * The pitch is tracked every 10 ms (YIN on 46 ms at 11.025 kHz, its difference function computed by
  * FFT autocorrelation) on the part's signal: a separated part (vocals, piano, guitar, bass, other)
  * gives its own line; the mix gives its loudest pitched line. Voiced frames (clear pitch, within 35
- * dB of the part's loud parts) are cut into notes where the pitch moves by 0.8 semitone or more for
+ * dB of the part's loud parts) are cut into notes where the pitch moves by 0.6 semitone or more for
  * 30 ms (a vibrato does not cut), where the part attacks again (a repeated note), or after 40 ms
  * without pitch. A note starts at the attack that begins it when there is one within 40 ms (to the
  * millisecond), else at the pitch change (legato: a new note without a new attack).
@@ -75,14 +75,14 @@ export function pitchTrack(pcm: Float32Array, rate: number): PitchTrack {
     clarity[f] = Math.max(0, Math.min(1, 1 - b));
     if (clarity[f] >= 0.55 && f0 > 40 && f0 < 1200) midi[f] = 69 + 12 * Math.log2(f0 / 440);
   }
-  return { hopMs: HOP_MS, midi, clarity, levelDb };
+  return { hopMs: hop * 1000 / sr, midi, clarity, levelDb };
 }
 
 const median = (a: number[]) => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 
 /** the part's notes; `attacks` (ms) are where the part attacks again (repeated notes, articulation) */
 export function melodyNotes(track: PitchTrack, attacks: number[] = []): MelodyNote[] {
-  const { midi, levelDb, hopMs } = track;
+  const { midi, clarity, levelDb, hopMs } = track;
   const n = midi.length;
   const CENTRE = 23; // a frame describes the 46 ms from its start: its time is the centre
   const tOf = (f: number) => f * hopMs + CENTRE;
@@ -97,6 +97,7 @@ export function melodyNotes(track: PitchTrack, attacks: number[] = []): MelodyNo
     for (let g = Math.max(0, f - 3); g <= Math.min(n - 1, f + 3); g++) if (voiced(g)) w.push(midi[g]);
     sm[f] = median(w);
   }
+  const settleFrames = Math.round(30 / hopMs), minFrames = Math.round(40 / hopMs);
   // 2. boundaries: attacks, settled pitch moves (0.6 st for 30 ms, with hysteresis), silences of 40 ms
   const atk = [...attacks].sort((a, b) => a - b);
   const frameOf = (t: number) => Math.round((t - CENTRE) / hopMs);
@@ -111,14 +112,14 @@ export function melodyNotes(track: PitchTrack, attacks: number[] = []): MelodyNo
     if (!Number.isFinite(anchor) || isBoundary[f]) { anchor = sm[f]; pend = -1; continue; }
     if (Math.abs(sm[f] - anchor) >= 0.6) {
       if (pend < 0) pend = f;
-      if ((f - pend + 1) * hopMs >= 30) { isBoundary[pend] = 1; anchor = sm[f]; pend = -1; }
+      if (f - pend + 1 >= settleFrames) { isBoundary[pend] = 1; anchor = sm[f]; pend = -1; }
     } else pend = -1;
   }
   const segs: [number, number][] = [];
   let start = -1, gap = 0;
   for (let f = 0; f <= n; f++) {
     const v = f < n && Number.isFinite(sm[f]);
-    if (start >= 0 && (f === n || (v && isBoundary[f]) || (!v && ++gap * hopMs >= 40))) {
+    if (start >= 0 && (f === n || (v && isBoundary[f]) || (!v && ++gap >= minFrames))) {
       const end = v || f === n ? f - 1 : f - gap;
       if (end >= start) segs.push([start, end]);
       start = v && f < n ? f : -1;
@@ -130,9 +131,10 @@ export function melodyNotes(track: PitchTrack, attacks: number[] = []): MelodyNo
   const attackNear = (t: number, w: number) => { let best = NaN; for (const a of atk) { if (a < t - w) continue; if (a > t + w) break; if (!Number.isFinite(best) || Math.abs(a - t) < Math.abs(best - t)) best = a; } return best; };
   const notes: MelodyNote[] = [];
   for (const [f0, f1] of segs) {
-    if ((f1 - f0 + 1) * hopMs < 40) continue;
+    if (f1 - f0 + 1 < minFrames) continue;
     const ps: number[] = [];
-    for (let f = f0; f <= f1; f++) if (voiced(f)) ps.push(midi[f]);
+    let confidence = 0;
+    for (let f = f0; f <= f1; f++) if (voiced(f)) { ps.push(midi[f]); confidence += clarity[f]; }
     if (!ps.length) continue;
     const m = median(ps);
     const vib = Math.sqrt(ps.reduce((s, p) => s + ((p - m) * 100) ** 2, 0) / ps.length);
@@ -146,7 +148,7 @@ export function melodyNotes(track: PitchTrack, attacks: number[] = []): MelodyNo
     const near = prev && t0 - prev.t1 < 600;
     const interval = near ? Math.round(m) - Math.round(prev.midi) : 0;
     const kind: IntervalKind = !near ? 'first' : interval === 0 ? 'repeat' : Math.abs(interval) <= 2 ? 'step' : Math.abs(interval) <= 4 ? 'skip' : 'leap';
-    notes.push({ t0: Math.round(t0), t1: Math.round(Math.max(t1, t0 + hopMs)), midi: +m.toFixed(2), clarity: 1, vibratoCents: Math.round(vib), interval, kind, sustained: t1 - t0 >= 400, ornament: false, articulated });
+    notes.push({ t0: Math.round(t0), t1: Math.round(Math.max(t1, t0 + hopMs)), midi: +m.toFixed(2), clarity: confidence / ps.length, vibratoCents: Math.round(vib), interval, kind, sustained: t1 - t0 >= 400, ornament: false, articulated });
   }
   // ornaments: short notes a step from a neighbour (grace notes, trills, turns)
   for (let i = 0; i < notes.length; i++) {

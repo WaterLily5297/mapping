@@ -245,6 +245,48 @@ Review and correction:
 - the measured limits on every key count from 1K to 18K;
 - Sound Priority and its focus, the weights, and range-only regeneration.
 
+### Instrument-based generation
+
+In Sources, **Separate all instruments (6 parts)** runs Demucs locally and makes drums, bass, guitar,
+piano, vocals and other available for playback, region review and analysis. Background is available
+for listening. The six-part weights download on first use and run from cache afterward. Compose →
+Generate → **Build from instruments** uses these stems or named stems the mapper loaded. With just
+the mix, timbre rules give labelled instrument guesses and the pitch tracker follows the dominant
+line. Synthesizers are part of Demucs' other stem. A named synth stem supplies an independent track.
+The standalone Generate screen uses the separated stems when Demucs is installed. The CLI offers
+`automap --engine sound --instruments` and `separate --parts instruments`.
+
+`musicmap.ts` keeps attacks, timbre, pitched notes and estimated polyphony for each part. Overlapping
+four-second windows track the lead and its relationship to other parts. The song bar shows active
+parts and the tension curve. The Generate panel shows the lead near the cursor and the instrument,
+role, attack, brightness, decay and distortion estimate for a nearby sound. Distortion is a feature
+of the spectrum, so overtones and several simultaneous pitches can also raise it.
+
+`musicchart.ts` selects events by their articulation, timbre, role and musical tension and applies
+Sound Priority marks. Notes use detected attacks or settled pitch changes with the 18 ms sync lead.
+The main line gets the widest lane band where key count permits. Continuing pitched lines follow
+the direction of the pitch change, and unpitched sounds can follow brightness. When a direction or
+repeat has no playable lane, the event is skipped. Chords need simultaneous parts or detected
+polyphony. Holds keep the tracked end. Analysis and charting remain separate so the same music map
+can generate 1K through 18K, with the reached stars reported.
+
+**Real-audio spot check.** `scripts/bench/instrument-bench.ts` evaluated seconds 30–65 of the first two
+complete test tracks in the first published MUSDB18-HQ validation shard. It used htdemucs_6s on CPU
+with zero random shifts and 22.05 kHz mono input to the TypeScript analysis. Guitar, piano and other
+were summed for the four reference classes. Results apply to these two excerpts.
+
+| Measurement | Result |
+| --- | ---: |
+| Mix attacks attributed to the dominant stem in the following 40 ms | 513/547 (93.8%) |
+| Separated-vocal note precision | 251/391 (64.2%) |
+| Separated-vocal note recall | 251/399 (62.9%) |
+| Vocal chosen as lead in windows with at least 25% reference singing | 30/31 (96.8%) |
+
+Vocal note matching uses the tracker on the original vocal stem as its reference, with one-to-one
+matches within 50 ms and half a semitone. The corpus groups guitars, piano and synths into other,
+so it cannot verify those labels individually. [MUSDB18-HQ](https://doi.org/10.5281/zenodo.3338373)
+
+
 ### Editor workspaces: Compose, Timing & SV, Design & Replay
 
 The editor has three workspaces, after osu!stable's top tabs (`src/ui/compose.ts`, `src/ui/timingdesign.ts`). Each shows its own sidebar tabs, and nothing that existed was removed.

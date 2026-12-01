@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Instrument-based charting** in Compose → Generate and `automap --engine sound --instruments`. The Generate screen uses the same analysis when local separation is installed.
+- **Six-part separation** in Sources, with stem playback, instrument regions, lead and counter-melody analysis, and a tension curve on the song bar.
+
 ## 1.9.1 — 2026-12-01
 
 ### AI

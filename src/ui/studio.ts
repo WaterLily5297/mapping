@@ -23,6 +23,9 @@ import type { AudioPlayer } from './audio';
 import { drawPlayfield } from './playfield';
 import { starColor, starTextColor, starGradient, tierName } from './stars';
 import type { Report, GenRequest, WorkerIn } from './worker';
+import type { PartInput } from '../automap/musicmap';
+import { INSTRUMENT_PARTS, instrumentName } from '../automap/instrumentparts';
+import { separateSong, separationStatus } from './separationclient';
 
 export interface StudioDeps {
   audio: AudioPlayer;
@@ -669,12 +672,29 @@ export function initStudio(deps: StudioDeps) {
     };
   };
 
+  let soundPartsSong: Uint8Array | null = null;
+  const findSoundParts = async () => {
+    const bytes = audio.bytes;
+    if (!bytes || bytes === soundPartsSong || !(await separationStatus())?.available) return;
+    if (audio.bytes !== bytes) throw new Error('The song changed during generation.');
+    const { files } = await separateSong({ bytes, name: state.songName }, 'instruments', () => {}, (j) => {
+      busy(true, 'Separating instruments…', `${Math.round(j.progress * 100)}% · ${j.seconds}s`);
+    });
+    busy(true, 'Analysing instrument stems…');
+    const parts: PartInput[] = [];
+    for (const name of INSTRUMENT_PARTS) parts.push({ instrument: instrumentName(name), pcm: await audio.decodeMono(files[name]), rate: 22050, source: 'separated' });
+    if (audio.bytes !== bytes) throw new Error('The song changed during instrument analysis.');
+    await call({ type: 'sound-parts', parts });
+    soundPartsSong = bytes;
+  };
+
   const generate = async (req: GenRequest): Promise<Result> => {
     if (state.engine === 'ai' || state.engine === 'mug') return generateAi(req);
     if (state.engine === 'sound') {
-      const r = await call<{ report: Report; reached: boolean; sound: { attacks: number; chosen: number; directionKept: number; directionSteps: number } }>({ type: 'sound', keys: req.keys, stars: req.stars, holds: req.lnRatio !== undefined ? Math.min(1, req.lnRatio * 2) : 0.5, timing: req.timing, metadata: req.metadata });
+      await findSoundParts();
+      const r = await call<{ report: Report; reached: boolean; sound: { attacks: number; chosen: number; directionKept: number; directionSteps: number; instruments?: boolean } }>({ type: 'sound', keys: req.keys, stars: req.stars, holds: req.lnRatio !== undefined ? Math.min(1, req.lnRatio * 2) : 0.5, timing: req.timing, metadata: req.metadata });
       const dirPct = r.sound.directionSteps ? Math.round((r.sound.directionKept / r.sound.directionSteps) * 100) : 100;
-      return { report: r.report, req, reached: r.reached, notes: parseOsu(r.report.osu).notes, engine: `Sound-driven · ${r.sound.chosen} of ${r.sound.attacks} sounds · direction kept ${dirPct}%`, ai: false };
+      return { report: r.report, req, reached: r.reached, notes: parseOsu(r.report.osu).notes, engine: `Sound-driven${r.sound.instruments ? ' from instruments' : ''} · ${r.sound.chosen} of ${r.sound.attacks} sounds · direction kept ${dirPct}%`, ai: false };
     }
     const r = await call<{ report: Report; reached: boolean }>({ type: 'generate', req });
     return { report: r.report, req, reached: r.reached, notes: parseOsu(r.report.osu).notes, engine: 'Quick rules (not the AI model)', ai: false };
@@ -731,7 +751,7 @@ export function initStudio(deps: StudioDeps) {
 
   const run = async (seed = state.seed) => {
     if (!state.analysed || !state.tempo) return;
-    busy(true, state.engine === 'builtin' ? 'Generating…' : 'Starting the AI…', `${state.keys}K · ★ ${state.stars.toFixed(2)} · ${styleLabel(state.style)}`);
+    busy(true, state.engine === 'ai' || state.engine === 'mug' ? 'Starting the AI…' : 'Generating…', `${state.keys}K · ★ ${state.stars.toFixed(2)} · ${styleLabel(state.style)}`);
     const t0 = performance.now();
     try {
       const res = await generate(request(state.stars, seed));

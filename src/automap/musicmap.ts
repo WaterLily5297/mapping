@@ -54,12 +54,26 @@ export function drumHit(a: Attack, t: Timbre): DrumHit {
   return 'snare';
 }
 
-function analyzePart(p: PartInput, onlyHere?: (t: number) => boolean): Part {
+function analyzePart(p: PartInput): Part {
   const level = levelCurve(p.pcm, p.rate);
   const sorted = Float32Array.from(level).sort(), loud = sorted[Math.floor(sorted.length * 0.95)] ?? 0;
+  const rms = (from: number, to: number) => {
+    const lo = Math.max(0, Math.round(from * p.rate / 1000));
+    const hi = Math.min(p.pcm.length, Math.round(to * p.rate / 1000));
+    let sum = 0;
+    for (let i = lo; i < hi; i++) sum += p.pcm[i] ** 2;
+    return sum / Math.max(1, hi - lo);
+  };
   const atk = detectAttacks(p.pcm, p.rate, { left: p.left, right: p.right, detect: 'both', timeFrom: 'band', timePoint: 'slope' })
     // a separated part carries faint bleed from the others: only its own audible sounds count
-    .filter((a) => (level[Math.floor(a.time / LEVEL_MS)] ?? -120) > loud - 30 && (!onlyHere || onlyHere(a.time)));
+    .filter((a) => {
+      const f = Math.floor(a.time / LEVEL_MS);
+      if (Math.max(level[f] ?? -120, level[f + 1] ?? -120) <= loud - 30) return false;
+      // Flux also responds to sustained vibrato and decays. A weak candidate in an isolated
+      // pitched part needs a new rise on the broadband envelope to mark a fresh articulation.
+      return p.instrument === 'drums' || p.source === 'mix-guess' || a.rise > 3
+        || rms(a.time + 2, a.time + 22) > 1.6 * rms(a.time - 24, a.time - 4);
+    });
   const sounds: PartSound[] = atk.map((a) => {
     const timbre = timbreAt(p.pcm, p.rate, a.time);
     return { ...a, timbre, polyphony: 1, ...(p.instrument === 'drums' ? { drum: drumHit(a, timbre) } : {}) };
@@ -105,7 +119,7 @@ function agreement(a: MelodyNote[], b: MelodyNote[], t0: number, t1: number): nu
 }
 /** turns: one line ends and the other starts within 800 ms while the first stays silent */
 function turns(a: MelodyNote[], b: MelodyNote[], t0: number, t1: number): number {
-  const ends = (ns: MelodyNote[]) => ns.filter((n, i) => n.t1 >= t0 && n.t1 < t1 && (!ns[i + 1] || ns[i + 1].t0 - n.t1 > 200)).map((n) => n.t1);
+  const ends = (ns: MelodyNote[]) => ns.filter((n, i) => n.t1 >= t0 - 800 && n.t1 < t1 && (!ns[i + 1] || ns[i + 1].t0 - n.t1 > 200)).map((n) => n.t1);
   const starts = (ns: MelodyNote[]) => ns.filter((n, i) => n.t0 >= t0 && n.t0 < t1 && (i === 0 || n.t0 - ns[i - 1].t1 > 200)).map((n) => n.t0);
   const k = (e: number[], s: number[]) => e.filter((x) => s.some((y) => y - x >= -50 && y - x < 800)).length;
   return k(ends(a), starts(b)) + k(ends(b), starts(a));
@@ -128,8 +142,8 @@ export function buildMusicMap(inputs: PartInput[]): MusicMap {
     let relation: RoleWindow['relation'] = main ? (second ? 'accompanied' : 'solo') : 'none';
     if (main && second) {
       const ag = agreement(main.notes, second.notes, t0, t1), tk = turns(main.notes, second.notes, t0, t1);
-      const overlap = Math.min(active(main, t0, t1), active(second, t0, t1));
-      if (tk >= 2 && overlap < 0.35) relation = 'call-response';
+      const overlap = main.notes.filter((n) => n.t1 > t0 && n.t0 < t1).reduce((total, a) => total + second.notes.reduce((sum, b) => sum + Math.max(0, Math.min(a.t1, b.t1, t1) - Math.max(a.t0, b.t0, t0)), 0), 0) / (t1 - t0);
+      if (tk >= 1 && overlap < 0.1) relation = 'call-response';
       else if (Number.isFinite(ag) && ag >= 0.75) relation = 'doubling';
       else if (Number.isFinite(ag) && ag < 0.6 && active(second, t0, t1) >= 0.3) relation = 'counter';
     }

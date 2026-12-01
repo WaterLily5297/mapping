@@ -12,11 +12,10 @@
  * - Lanes: the keyboard is shared out between the roles playing in each moment, in register order
  *   (low left, high right): the bass, the drums, the accompaniment, a counter-melody or answer, the
  *   main line with the widest band. Within its band each line follows its own pitch: a step moves
- *   one lane, a leap jumps in proportion to its size, a repeated note stays; a line that runs off
- *   its band restarts at the other end. Kick, snare and hats sit low, middle and high in the drum
+ *   one lane, a leap jumps in proportion to its size and a repeated note stays. Kick, snare and hats sit low, middle and high in the drum
  *   band. With three keys or fewer every role uses the whole keyboard.
  * - Chords: parts attacking together are a chord, one note each in its own band; a piano or guitar
- *   chord adds notes in its band, and a tension peak one more, within the measured limits.
+ *   chord adds notes in its band, within the measured limits.
  * - Holds: a sustained note (vocal, synth, pad, a held piano or bass note) is a hold that ends when
  *   the note ends.
  * - Playability last, with the limits measured on ranked charts per key count (sounddriven.ts).
@@ -24,7 +23,7 @@
 import { type Beatmap, type Note, createBeatmap, sortNotes } from '../core/beatmap';
 import { starRating } from '../analysis/difficulty';
 import { limits, SYNC_LEAD_MS, type PriorityMark } from './sounddriven';
-import type { MusicMap, Part, PartSound, Role, Instrument, DrumHit } from './musicmap';
+import type { MusicMap, Part, PartSound, Role, RoleWindow, Instrument, DrumHit } from './musicmap';
 import { tensionAt, windowAt } from './musicmap';
 import type { MelodyNote } from './melody';
 
@@ -37,7 +36,6 @@ export interface MusicChartOptions {
   weights?: { attack?: number; timbre?: number; voice?: number };
   priority?: PriorityMark[];
   range?: { lo: number; hi: number };
-  leadMs?: number;
 }
 
 export interface MusicEvent {
@@ -50,6 +48,7 @@ export interface MusicEvent {
   interval: number;
   kind: MelodyNote['kind'] | 'hit';
   drum?: DrumHit;
+  sound?: PartSound;
   poly: number;
   /** the note's end (ms), when it is sustained */
   end?: number;
@@ -70,19 +69,20 @@ const ROLE_BONUS: Record<Role, number> = { main: 0.3, response: 0.2, counter: 0.
 const DRUM_BONUS: Record<DrumHit, number> = { kick: 0.1, snare: 0.1, tom: 0.05, hat: -0.1 };
 const SUSTAINING: Instrument[] = ['vocal', 'synth', 'pad', 'other', 'guitar'];
 
+export function musicRole(w: RoleWindow | null, inst: Instrument): Role {
+  if (inst === 'drums' || inst === 'bass') return inst;
+  if (w?.main === inst) return 'main';
+  if (w?.second === inst) {
+    if (w.relation === 'call-response') return 'response';
+    if (w.relation === 'counter' || w.relation === 'doubling') return w.relation;
+  }
+  return 'accompaniment';
+}
+
 /** the musical events, with their role and weight */
 export function musicEvents(m: MusicMap, o: Pick<MusicChartOptions, 'weights' | 'priority'> = {}): MusicEvent[] {
   const wA = o.weights?.attack ?? 1, wT = o.weights?.timbre ?? 1, wV = o.weights?.voice ?? 1;
   const ev: MusicEvent[] = [];
-  const roleOf = (inst: Instrument, t: number): Role => {
-    if (inst === 'drums') return 'drums';
-    if (inst === 'bass') return 'bass';
-    const w = windowAt(m, t);
-    if (!w) return 'accompaniment';
-    if (w.main === inst) return 'main';
-    if (w.second === inst) return w.relation === 'counter' ? 'counter' : w.relation === 'call-response' ? 'response' : w.relation === 'doubling' ? 'doubling' : 'accompaniment';
-    return 'accompaniment';
-  };
   for (const p of m.parts) {
     const used = new Set<PartSound>();
     const near = (t: number) => { let best: PartSound | null = null; for (const s of p.sounds) if (Math.abs(s.time - t) <= 25 && (!best || Math.abs(s.time - t) < Math.abs(best.time - t))) best = s; return best; };
@@ -90,11 +90,11 @@ export function musicEvents(m: MusicMap, o: Pick<MusicChartOptions, 'weights' | 
       const s = near(n.t0);
       if (s) used.add(s);
       const strength = s ? 0.55 * s.salience + 0.3 * Math.min(1, s.rise / 30) : 0.45;
-      ev.push({ t: n.t0, part: p, inst: p.instrument, role: roleOf(p.instrument, n.t0), weight: wA * strength, midi: n.midi, interval: n.interval, kind: n.kind, poly: s?.polyphony ?? 1, end: n.sustained || (p.instrument === 'bass' && n.t1 - n.t0 >= 600) ? n.t1 : undefined, ornament: n.ornament });
+      ev.push({ t: n.t0, part: p, inst: p.instrument, role: musicRole(windowAt(m, n.t0), p.instrument), weight: wA * strength, midi: n.midi, interval: n.interval, kind: n.kind, sound: s ?? undefined, poly: s?.polyphony ?? 1, end: n.sustained || (p.instrument === 'bass' && n.t1 - n.t0 >= 600) ? n.t1 : undefined, ornament: n.ornament });
     }
     for (const s of p.sounds) {
       if (used.has(s)) continue;
-      ev.push({ t: s.time, part: p, inst: p.instrument, role: roleOf(p.instrument, s.time), weight: wA * (0.55 * s.salience + 0.3 * Math.min(1, s.rise / 30)), midi: null, interval: 0, kind: 'hit', drum: s.drum, poly: s.polyphony, ornament: false });
+      ev.push({ t: s.time, part: p, inst: p.instrument, role: musicRole(windowAt(m, s.time), p.instrument), weight: wA * (0.55 * s.salience + 0.3 * Math.min(1, s.rise / 30)), midi: null, interval: 0, kind: 'hit', drum: s.drum, sound: s, poly: s.polyphony, ornament: false });
     }
   }
   ev.sort((a, b) => a.t - b.t);
@@ -108,7 +108,7 @@ export function musicEvents(m: MusicMap, o: Pick<MusicChartOptions, 'weights' | 
     const prev = lastOfPart.get(e.part);
     if (!prev || e.t - prev.t > 600) w += 0.12;
     // a change of timbre within the part (a new articulation, a new sound)
-    const sp = prev && e.part.sounds.find((s) => Math.abs(s.time - prev.t) <= 25), sc = e.part.sounds.find((s) => Math.abs(s.time - e.t) <= 25);
+    const sp = prev?.sound, sc = e.sound;
     if (sp && sc) w += wT * Math.min(0.1, Math.abs(sp.timbre.hardness - sc.timbre.hardness) * 0.1 + Math.abs(Math.log2((sp.timbre.centroid + 50) / (sc.timbre.centroid + 50))) * 0.05);
     for (const mk of o.priority ?? []) if (e.t >= mk.t0 && e.t <= mk.t1) {
       const f = mk.focus ?? 'any';
@@ -146,7 +146,7 @@ export function bands(roles: Role[], K: number): Map<Role, { lo: number; hi: num
 }
 
 function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: MusicMap) {
-  const K = o.keys, lim = limits(o.stars, K), lead = o.leadMs ?? SYNC_LEAD_MS, holdsAmt = o.holds ?? 0.5;
+  const K = o.keys, lim = limits(o.stars, K), lead = SYNC_LEAD_MS, holdsAmt = o.holds ?? 0.5;
   const inRange = (t: number) => !o.range || (t >= o.range.lo && t <= o.range.hi);
   // choose: the heaviest events, rows at least rowMs apart (events within 8 ms are one row)
   const order = ev.map((_, i) => i).filter((i) => ev[i].weight >= threshold && inRange(ev[i].t)).sort((a, b) => ev[b].weight - ev[a].weight);
@@ -168,8 +168,7 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
   };
   const notes: Note[] = [];
   const laneLast = new Array(K).fill(-Infinity), laneFree = new Array(K).fill(-Infinity);
-  const laneHold: (Note | null)[] = new Array(K).fill(null);
-  const lastLane = new Map<Part, number>();
+  const lastLane = new Map<Part, { lane: number; event: MusicEvent }>();
   let moved = 0, dropped = 0, chords = 0, holds = 0, steps = 0, kept = 0, leaps = 0, jumped = 0;
   const byRole: Record<string, number> = {}, byInst: Record<string, number> = {};
   let rowT = -Infinity, rowCount = 0, rowLanes: number[] = [];
@@ -179,59 +178,47 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
     if (t < 0) continue;
     if (t - rowT > 8) { if (rowCount > 1) chords++; rowT = t; rowCount = 0; rowLanes = []; }
     const w = windowAt(m, e.t);
-    const roles: Role[] = [];
-    if (w) for (const inst of w.active) roles.push(inst === 'drums' ? 'drums' : inst === 'bass' ? 'bass' : inst === w.main ? 'main' : inst === w.second ? (w.relation === 'counter' ? 'counter' : w.relation === 'call-response' ? 'response' : w.relation === 'doubling' ? 'doubling' : 'accompaniment') : 'accompaniment');
+    const roles = w?.active.map((inst) => musicRole(w, inst)) ?? [];
     if (!roles.includes(e.role)) roles.push(e.role);
     const band = bands(roles, K).get(e.role)!;
     const bw = band.hi - band.lo + 1;
-    // where in its band
-    let lane: number;
     const prev = lastLane.get(e.part);
-    if (e.drum) lane = e.drum === 'kick' ? band.lo : e.drum === 'hat' ? band.hi : e.drum === 'snare' ? band.lo + Math.floor(bw / 2) : band.lo + Math.min(bw - 1, 1);
+    const continuing = prev && t - Math.round(prev.event.t + lead) < 1000 && e.kind !== 'first';
+    let delta: number | null = null;
+    if (continuing && K > 1 && !e.drum) {
+      if (e.midi !== null && prev.event.midi !== null) delta = Math.round(e.midi) - Math.round(prev.event.midi);
+      else if (e.midi === null && prev.event.midi === null && e.sound && prev.event.sound) {
+        const brightness = Math.log2((e.sound.timbre.centroid + 50) / (prev.event.sound.timbre.centroid + 50));
+        delta = Math.abs(brightness) < 0.12 ? 0 : Math.sign(brightness);
+      }
+    }
+    let lane = band.lo + Math.round((bw - 1) / 2);
+    if (e.drum) lane = e.drum === 'kick' ? band.lo : e.drum === 'hat' ? band.hi : e.drum === 'snare' ? lane : band.lo + Math.min(bw - 1, 1);
     else if (e.midi !== null) {
       const [lo, hi] = rangeOf(e.part, e.t);
-      const p = hi - lo > 0.5 ? Math.max(0, Math.min(1, (e.midi - lo) / (hi - lo))) : 0.5;
-      lane = band.lo + Math.round(p * (bw - 1));
-      if (prev !== undefined && prev >= band.lo && prev <= band.hi && e.kind !== 'first' && e.kind !== 'hit') {
-        // strict contour: a step moves one lane, a leap in proportion, a repeat stays
-        const span = Math.max(2, hi - lo);
-        const d = e.interval === 0 ? 0 : Math.sign(e.interval) * Math.max(1, Math.round((Math.abs(e.interval) / span) * (bw - 1)) || 1);
-        lane = prev + d;
-        if (lane > band.hi) lane = band.lo; // a line running off its band restarts at the other end
-        if (lane < band.lo) lane = band.hi;
+      const span = Math.max(2, hi - lo);
+      lane = band.lo + Math.round(Math.max(0, Math.min(1, (e.midi - lo) / span)) * (bw - 1));
+      if (delta !== null) {
+        const steps = Math.abs(delta) >= 5 ? Math.max(2, Math.round(Math.abs(delta) / span * (bw - 1))) : Math.min(1, Math.abs(delta));
+        lane = prev!.lane + Math.sign(delta) * steps;
       }
-    } else lane = band.lo + Math.round((bw - 1) / 2);
-    // notes of this event: a chord on a polyphonic part, one more at a tension peak
-    const extra = Math.max(0, Math.min(bw - 1, e.poly - 1)) + (tensionAt(m, e.t) > 0.85 && e.role === 'main' ? 1 : 0);
-    const want = [lane];
-    for (let d = 1; want.length < 1 + extra && d < bw; d++) for (const c of [lane - d, lane + d]) if (c >= band.lo && c <= band.hi && want.length < 1 + extra) want.push(c);
-    const cutGap = Math.max(40, lim.jackMs * 0.5);
-    const placed: number[] = [];
-    const free = (x: number) => !rowLanes.includes(x) && !placed.includes(x) && t - laneLast[x] >= lim.jackMs && (laneFree[x] <= t || (!!laneHold[x] && t - cutGap - laneHold[x]!.time >= 120));
-    for (const c0 of want) {
-      if (rowLanes.length + placed.length >= lim.maxChord) break;
-      let c = c0;
-      if (!free(c)) {
-        const inBand = Array.from({ length: bw }, (_, k) => band.lo + k).filter(free).sort((a, b) => Math.abs(a - c0) - Math.abs(b - c0));
-        const any = Array.from({ length: K }, (_, k) => k).filter(free).sort((a, b) => Math.abs(a - c0) - Math.abs(b - c0));
-        const pick = inBand[0] ?? any[0];
-        if (pick === undefined) continue;
-        c = pick;
-        moved++;
-      }
-      const h = laneHold[c];
-      if (h && h.endTime !== undefined && h.endTime > t - cutGap) h.endTime = Math.round(t - cutGap);
-      placed.push(c);
+    } else if (delta !== null) lane = prev!.lane + delta;
+    const free = (x: number) => !rowLanes.includes(x) && t - laneLast[x] >= lim.jackMs && laneFree[x] <= t;
+    const inBand = (x: number) => x >= band.lo && x <= band.hi;
+    const available = Array.from({ length: K }, (_, k) => k).filter(free);
+    const primary = available.filter((x) => delta === null || Math.sign(x - prev!.lane) === Math.sign(delta))
+      .sort((a, b) => Number(!inBand(a)) - Number(!inBand(b)) || Math.abs(a - lane) - Math.abs(b - lane));
+    if (e.inst === 'bass' && K > 3 && primary.length && primary[0] > Math.max(Math.ceil(K / 3) - 1, band.hi)) primary.length = 0;
+    if (!primary.length || rowLanes.length >= lim.maxChord) { dropped++; continue; }
+    const head = primary[0];
+    if (head !== lane) moved++;
+    const extra = available.filter((x) => x !== head && inBand(x)).sort((a, b) => Math.abs(a - head) - Math.abs(b - head));
+    const placed = [head, ...extra.slice(0, Math.min(e.poly - 1, lim.maxChord - rowLanes.length - 1))];
+    if (e.midi !== null && delta) {
+      steps++; kept++;
+      if (Math.abs(delta) >= 5) { leaps++; if (Math.abs(head - prev!.lane) >= 2 || bw < 3) jumped++; }
     }
-    if (!placed.length) { dropped++; continue; }
-    // contour bookkeeping (main lines)
-    if (e.midi !== null && prev !== undefined && e.kind !== 'first' && e.kind !== 'hit' && e.interval !== 0) {
-      steps++;
-      const dl = placed[0] - prev;
-      if (Math.sign(dl) === Math.sign(e.interval) || (e.interval > 0 && placed[0] === band.lo && prev === band.hi) || (e.interval < 0 && placed[0] === band.hi && prev === band.lo)) kept++;
-      if (Math.abs(e.interval) >= 5) { leaps++; if (Math.abs(dl) >= 2 || bw < 3) jumped++; }
-    }
-    lastLane.set(e.part, placed[0]);
+    if (e.midi !== null || e.drum || e.sound) lastLane.set(e.part, { lane: head, event: e });
     const holdMin = 1250 - 1050 * holdsAmt;
     for (const c of placed) {
       const note: Note = { time: t, column: c } as Note;
@@ -239,7 +226,6 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
       notes.push(note);
       laneLast[c] = t;
       laneFree[c] = note.endTime !== undefined ? note.endTime + lim.jackMs * 0.5 : t;
-      laneHold[c] = note.endTime !== undefined ? note : null;
       rowLanes.push(c);
       rowCount++;
     }
@@ -247,14 +233,6 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
     byInst[e.inst] = (byInst[e.inst] ?? 0) + 1;
   }
   if (rowCount > 1) chords++;
-  // holds end before the next note in their lane
-  for (let c = 0; c < K; c++) {
-    const lane = notes.filter((n) => n.column === c).sort((a, b) => a.time - b.time);
-    for (let j = 0; j < lane.length - 1; j++) {
-      const n = lane[j];
-      if (n.endTime !== undefined && n.endTime > lane[j + 1].time - 40) { const end = lane[j + 1].time - Math.max(40, lim.jackMs * 0.5); if (end - n.time >= 80) n.endTime = end; else { delete n.endTime; holds--; } }
-    }
-  }
   const map = createBeatmap({ keys: K, ...o.metadata, bpm: 120, offset: 0 });
   if (o.timing?.length) map.timingPoints = o.timing.map((l) => ({ time: Math.round(l.time), beatLength: l.beatLength, meter: l.meter ?? 4, sampleSet: 0, sampleIndex: 0, volume: 70, uninherited: true, effects: 0 }));
   map.notes = sortNotes(notes);
@@ -265,13 +243,14 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
 export function generateFromMusic(m: MusicMap, o: MusicChartOptions): MusicChartResult {
   const ev = musicEvents(m, o);
   let lo = 0, hi = 1.5, best: ReturnType<typeof build> | null = null, bestStars = 0, bestErr = Infinity;
-  for (let it = 0; it < 14; it++) {
-    const th = (lo + hi) / 2;
+  for (let it = 0; it < 15; it++) {
+    const th = it === 0 ? 0 : (lo + hi) / 2;
     const b = build(ev, th, o, m);
     const st = b.map.notes.length ? starRating(b.map).stars : 0;
     const err = Math.abs(st - o.stars);
     if (err < bestErr) { best = b; bestStars = st; bestErr = err; }
     if (err < 0.03) break;
+    if (it === 0) continue;
     if (st > o.stars) lo = th; else hi = th;
   }
   return { map: best!.map, stars: +bestStars.toFixed(2), report: best!.report };

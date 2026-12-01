@@ -49,13 +49,17 @@ export function timbreAt(pcm: Float32Array, sr: number, timeMs: number, lengthMs
   const s0 = Math.max(0, Math.round((timeMs / 1000) * sr));
   const hop = Math.max(1, Math.round(sr * 0.002));
   const e = env(pcm, s0, Math.round((lengthMs / 1000) * sr), hop);
+  // Average power across adjacent frames so the first cycles of a chord do not masquerade
+  // as a slow rise. Use the first near-peak crossing even when its partials beat later.
+  const power = e.map((db) => 10 ** (db / 10));
+  const envelope = power.map((v, i) => Math.sqrt((v + (power[i + 1] ?? v) + (power[i + 2] ?? v)) / 3));
   // rise: 10%..90% of the peak's amplitude within the first 120 ms
   let pk = 0;
-  for (let i = 0; i < Math.min(e.length, 60); i++) if (e[i] > e[pk]) pk = i;
-  const floor = e[0] ?? -120;
-  const lin = (db: number) => Math.pow(10, db / 20);
-  const a0 = lin(floor), a1 = lin(e[pk]);
-  const at = (frac: number) => { const target = a0 + (a1 - a0) * frac; for (let i = 0; i <= pk; i++) if (lin(e[i]) >= target) return i; return pk; };
+  for (let i = 0; i < Math.min(envelope.length, 60); i++) if (envelope[i] > envelope[pk]) pk = i;
+  const a0 = Math.sqrt(power[0] ?? 0);
+  const early = envelope.findIndex((v, i) => i > 0 && i < pk && v >= envelope[pk] * 0.5 && v >= envelope[i + 1]);
+  const a1 = envelope[early < 0 ? pk : early] ?? 0;
+  const at = (frac: number) => { const target = a0 + Math.max(0, a1 - a0) * frac; for (let i = 0; i <= pk; i++) if (envelope[i] >= target) return i; return pk; };
   const attackMs = Math.max(0.5, (at(0.9) - at(0.1)) * 2);
   // decay: a line through the level from the peak to the end (only while it is above the floor)
   const tail = e.slice(pk).map((v, i) => [i * 2, v] as const).filter(([, v]) => v > e[pk] - 40);
@@ -88,11 +92,10 @@ export function timbreAt(pcm: Float32Array, sr: number, timeMs: number, lengthMs
   const f0 = y.clarity >= 0.5 ? y.f0 : 0;
   if (f0 > 0) {
     const band = (f: number) => { let m = 0; const c = Math.round(f / hz); for (let k = Math.max(1, c - 2); k <= Math.min(N / 2 - 1, c + 2); k++) m = Math.max(m, mag[k]); return m * m; };
-    let harm = 0, low = 0, high = 0, odd = 0, even = 0, between = 0;
+    let harm = 0, odd = 0, even = 0, between = 0;
     for (let h = 1; h * f0 < Math.min(sr / 2 - 100, 6000); h++) {
       const e2 = band(h * f0);
       harm += e2;
-      if (h <= 4) low += e2; else high += e2;
       if (h > 1) { if (h % 2) odd += e2; else even += e2; }
       // energy between this harmonic and the next
       const mid = Math.round(((h + 0.5) * f0) / hz);
@@ -101,7 +104,7 @@ export function timbreAt(pcm: Float32Array, sr: number, timeMs: number, lengthMs
     // overdrive and clipping flatten the spectrum (rich overtones, a tilt near -6 dB/oct where clean
     // instruments fall 15-35 dB/oct) and add energy between the harmonics
     const richness = Math.max(0, Math.min(1, (tilt + 30) / 24));
-    distortion = Math.max(0, Math.min(1, 0.6 * richness + 0.4 * Math.min(1, (between / Math.max(1e-12, harm)) * 8) + 0 * (high / Math.max(1e-12, low))));
+    distortion = Math.max(0, Math.min(1, 0.6 * richness + 0.4 * Math.min(1, (between / Math.max(1e-12, harm)) * 8)));
     oddEven = even > 0 ? odd / even : 1;
   }
   // vibrato: pitch wobble over the first 300 ms (pitched sounds only)
@@ -131,7 +134,7 @@ export function guessInstrument(t: Timbre, flatness: number): InstrumentGuess {
   if (t.f0 === 0 || flatness > 0.35) return t.harmonicity < 0.5 ? 'drums' : 'other';
   if (t.f0 < 110 || (t.f0 < 220 && t.distortion < 0.3 && t.centroid < 900)) return 'bass';
   if (t.vibratoCents > 15) return 'vocal';
-  if (t.attackMs > 40 && t.decayDbPerS < 6) return 'pad';
+  if (t.attackMs > 40 && t.decayDbPerS < 6 && t.distortion < 0.35) return 'pad';
   if (t.hardness > 0.55 && t.decayDbPerS > 8) return t.distortion > 0.35 || t.centroid > 2500 ? 'guitar' : 'piano';
   if (t.decayDbPerS < 6) return 'synth';
   return 'other';
