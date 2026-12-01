@@ -19,6 +19,8 @@ import { AudioPlayer } from './audio';
 import { initStudio } from './studio';
 import { initArtSlot } from './artslot';
 import { initPhrasesPanel, CUES_FILE, type SavedCue } from './phrasespanel';
+import { initSourcesPanel } from './sourcespanel';
+import { ANNOTATIONS_FILE } from '../tools/annotations';
 import { MANIA_DESCRIPTORS } from '../ai/descriptors';
 import { Editor, defaultLayout, fmtTime } from './editor';
 import { classifyPatterns, notesOfType, summarize, describeTags, PATTERN_INFO, type PatternType } from '../analysis/patterns';
@@ -117,6 +119,9 @@ async function loadOsuFromOsz(name: string) {
   if (oszFiles[CUES_FILE]) {
     try { phrasesPanel.importCues((JSON.parse(strFromU8(oszFiles[CUES_FILE])) as { cues: SavedCue[] }).cues ?? []); } catch { /* unreadable: ignore */ }
   }
+  if (oszFiles[ANNOTATIONS_FILE]) {
+    try { sourcesPanel.importSet(JSON.parse(strFromU8(oszFiles[ANNOTATIONS_FILE]))); } catch { /* unreadable: ignore */ }
+  }
   status(`Opened ${name} (${getKeys(map)}K, ${map.notes.length} notes)`);
 }
 
@@ -167,6 +172,10 @@ $('export-osz').addEventListener('click', () => {
   const cues = phrasesPanel.exportCues();
   if (cues.length) files[CUES_FILE] = strToU8(JSON.stringify({ version: 1, cues }));
   else delete files[CUES_FILE];
+  // instrument/vocal findings and the mapper's annotations too (the chart's notes are in the .osu)
+  const ann = sourcesPanel.exportSet();
+  if (ann) files[ANNOTATIONS_FILE] = strToU8(JSON.stringify(ann));
+  else delete files[ANNOTATIONS_FILE];
   const m = editor.map.metadata;
   download(`${m.get('Artist')} - ${m.get('Title')}.osz`.replace(/[\\/:*?"<>|]/g, ''), zipSync(files, { level: 6 }));
 });
@@ -1070,6 +1079,17 @@ const phrasesPanel = initPhrasesPanel({
   fmtTime,
 });
 
+const sourcesPanel = initSourcesPanel({
+  editor,
+  samples: () => (audio.samples ? { pcm: audio.samples, rate: AudioPlayer.ANALYSIS_RATE } : null),
+  decodeMono: (bytes) => audio.decodeMono(bytes),
+  now: () => Math.round(audio.now()),
+  durationMs: () => audio.durationMs,
+  setRange: (lo, hi) => { editor.rangeA = Math.round(lo); editor.rangeB = Math.round(hi); renderRange(); },
+  status,
+  fmtTime,
+});
+
 function refreshUI() {
   $$('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === editor.mode));
   $('live').classList.toggle('on', editor.live);
@@ -1082,6 +1102,7 @@ function refreshUI() {
   renderTiming();
   renderProposal();
   phrasesPanel.refresh();
+  sourcesPanel.refresh();
   renderRange();
   if (!$('issues').closest('section')!.hidden) renderCheck();
 }

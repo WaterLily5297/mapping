@@ -83,6 +83,19 @@ export class AudioPlayer {
     this.envelope = env;
   }
 
+  /** another file (a stem) decoded to mono at ANALYSIS_RATE, without touching what is loaded */
+  async decodeMono(bytes: Uint8Array): Promise<Float32Array> {
+    this.ctx ??= new AudioContext();
+    const buf = await this.ctx.decodeAudioData(bytes.slice().buffer);
+    const rate = AudioPlayer.ANALYSIS_RATE;
+    const off = new OfflineAudioContext(1, Math.ceil(buf.duration * rate), rate);
+    const src = off.createBufferSource();
+    src.buffer = buf;
+    src.connect(off.destination);
+    src.start();
+    return (await off.startRendering()).getChannelData(0).slice();
+  }
+
   /** current time in ms (smooth while playing) */
   now(): number {
     if (!this.playing) return this.pausedTime;

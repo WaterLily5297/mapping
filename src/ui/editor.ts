@@ -50,6 +50,8 @@ export class Editor {
   showPatterns = true;
   /** recurring-phrase occurrences marked on the overview strip (left edge), coloured per family */
   phraseMarks: { t0: number; t1: number; color: string; dim?: boolean }[] = [];
+  /** instrument/vocal regions (Sources panel): a strip beside the phrase marks */
+  sourceMarks: { t0: number; t1: number; color: string; dim?: boolean }[] = [];
   live = false;
   layout = defaultLayout(4);
   /** range for range-based tools (auto-map into range) */
@@ -724,6 +726,12 @@ export class Editor {
       ctx.fillStyle = m.color;
       const y1 = yOf(m.t1);
       ctx.fillRect(0, y1, 6, Math.max(2, yOf(m.t0) - y1));
+    }
+    for (const m of this.sourceMarks) {
+      ctx.globalAlpha = m.dim ? 0.35 : 0.9;
+      ctx.fillStyle = m.color;
+      const y1 = yOf(m.t1);
+      ctx.fillRect(8, y1, 5, Math.max(2, yOf(m.t0) - y1));
     }
     ctx.globalAlpha = 1;
     ctx.fillStyle = 'rgba(255,255,255,0.12)';
