@@ -948,6 +948,48 @@ test/                    vitest: round trip, every key pair 1..18, tempo detecti
 
 Research for 4K also includes *Time-based Chart Partitioning* (AIIDE 2025) and *Mania Archetype*; DDC / GenéLive! (StepMania, Love Live!) and TaikoNation (Taiko) target other games.
 
+## Drum hits against annotated data
+
+How well do the attack detector (`attacks.ts`) and the kick/snare/hat/tom rules (`drumHit` in `musicmap.ts`) agree with human-annotated drums, and does a small learned classifier do better? `npx tsx scripts/bench/drum-bench.ts "<MDB Drums>/" --cache hits.json` measures it, `scripts/bench/train-drum-class.ts hits.json [--write]` fits and cross-validates the classifier.
+
+**Data.** [MDB Drums](https://github.com/CarlSouthall/MDBDrums) (Southall et al., ISMIR 2017): 23 MedleyDB tracks (all "Music Delta" stems, rock, jazz, country, reggae, metal...), with a drum-only mix and the full mix per track and 7994 annotated onsets in 6 classes: KD 1539, SD 2654, HH 2639, CY 1002, TT 90, OT 70. Licence CC BY-NC-SA 4.0: research use only; the audio and annotations are never committed, the bench reads a local clone. Audio is decoded to 22.05 kHz stereo (as the app does) and analysed with the app's settings (`detect: 'both'`, `timeFrom: 'band'`, `timePoint: 'slope'`).
+
+**Scoring.** A detected attack matches an annotation within 30 ms, one to one (closest pairs first). Onset P/R/F1 count every detection and annotation; timing error is detected minus annotated. Classes are scored on matched hits: KD, SD, HH, TT as kick, snare, hat, tom; cymbals (CY) count as "hat" (the app has no cymbal kind); OT is shown in the confusion but not scored. On the full mix every attack is classified, without the "is it a drum" gate of `partsFromMix`.
+
+**Split.** Leave-one-track-out: each track is classified by a model fitted on the other 22 (both its versions held out together). Artists cannot be kept apart: all 23 tracks are from the same label. The L2 strength (0.01) was fixed before the runs; a `--balance` variant (class-weighted) was tried and was worse on the mix (46.6 % accuracy), so the default is unweighted.
+
+### Onsets (same for rules and learned)
+
+| audio | precision | recall | F1 | median abs error | p90 abs error | median signed error |
+|---|---|---|---|---|---|---|
+| drum-only | 87.8 % | 76.8 % | 81.9 % | 5.0 ms | 12.4 ms | -4.5 ms |
+| full mix | 60.3 % | 71.3 % | 65.3 % | 5.2 ms | 19.6 ms | -3.4 ms |
+
+Per track, drum-only F1 runs from 69 % (Grunge) to 88 % (Disco), mix F1 from 45 % (Country1) to 82 % (SpeedMetal). Detections come about 4 ms before the annotation. In the mix the precision drops because other instruments' attacks count as false positives.
+
+### Classes (held-out tracks), 4 kinds, over matched KD/SD/HH/CY/TT hits
+
+| audio | classifier | accuracy | macro-F1 kick/snare/hat | F1 kick | snare | hat | tom |
+|---|---|---|---|---|---|---|---|
+| drum-only | rules | 24.4 % | 17.2 % | 0.0 | 40.8 | 10.9 | 4.6 |
+| drum-only | learned | **76.1 %** | **76.6 %** | 77.4 | 80.9 | 71.5 | 0.0 |
+| full mix | rules | 11.4 % | 10.1 % | 0.5 | 29.7 | 0.1 | 2.5 |
+| full mix | learned | **61.6 %** | **61.2 %** | 56.7 | 61.5 | 65.5 | 0.0 |
+
+Confusion, drum-only (rows: annotated, columns: predicted), rules then learned:
+
+| | kick | snare | hat | tom | | kick | snare | hat | tom |
+|---|---|---|---|---|---|---|---|---|---|
+| KD | 0 | 702 | 0 | 454 | | 1085 | 25 | 45 | 1 |
+| SD | 0 | 1290 | 0 | 921 | | 82 | 1944 | 176 | 9 |
+| HH | 0 | 1663 | 49 | 222 | | 314 | 475 | 1145 | 0 |
+| CY | 0 | 434 | 102 | 162 | | 161 | 89 | 445 | 3 |
+| TT | 0 | 29 | 0 | 43 | | 7 | 63 | 2 | 0 |
+
+The rules were written for separated stems and do not transfer: in the hits inspected, a kick's spectral centroid after the attack is about 2-4 kHz (the beater click), not under 600 Hz, so a kick is never called a kick (it becomes a tom when its low thump reads as pitched, f0 about 55 Hz, otherwise a snare), and most hats fall through to "snare" because their treble is not 12 dB above the body. The learned classifier (`src/automap/drumclass.ts`, softmax regression on 24 features of `Attack` and `Timbre`: band levels relative to the loudest band, band rises, centroids, flatness, rise and sustain times, hardness, attack time, tilt, harmonicity, decay) separates kick from the rest well and confuses hat with snare and cymbals with hats. Toms (90 annotations) are too few to learn and are never predicted: `drumHit` should keep its tom rule or toms be dropped. Weights are in `src/automap/drum-model.json` (fitted on all 23 tracks); `classifyDrum(a, t)` is not wired into `musicmap.ts`.
+
+Limits: 23 tracks of one label and one drum-recording style, so the absolute numbers are optimistic for other music; no rule thresholds were re-tuned, so "rules" means the shipped rules only; the full-mix numbers skip the drum gate; onset recall is capped by what `detectAttacks` finds (23 % of annotated hits are missed even in the drum-only audio).
+
 ## Related projects worth studying
 
 | Project | Why it's useful here |
