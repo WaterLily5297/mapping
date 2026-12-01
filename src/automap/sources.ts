@@ -169,19 +169,20 @@ export function stemRegions(pcm: Float32Array, rate: number, opts: { gapMs?: num
 }
 
 /**
- * Settings for a part separated from the mix (voice or background, src/ai/separation.ts): a separated
- * stem carries faint leakage where its part is silent, so it plays within `below` dB of its loud
- * parts and only where it is at least `share` dB against the mix. Tuned on held-out songs with true
- * stems (scripts/bench/separation-bench.ts); `cap` is the most a separated region can be trusted.
+ * Settings for a part separated from the mix (voice or background, src/ai/separation.ts), tuned on
+ * held-out songs with true stems (scripts/bench/separation-bench.ts). A separated part plays within
+ * `below` dB of its loud parts: 30 dB, a little tighter than a real stem's 35, because a separator
+ * drops a voice's breaths and keeps a faint leakage of the band. `share` optionally also asks for
+ * the part to be that many dB against the mix (-99: off; measured, it only cost sung frames).
+ * `cap` is the most a separated region can be trusted.
  */
-export const SEPARATED = { below: 25, share: -24, cap: 0.9 };
+export const SEPARATED = { below: 30, share: -99, cap: 0.9 };
 
 export function separatedRegions(stem: Float32Array, mix: Float32Array, rate: number, opts: { gapMs?: number; below?: number; share?: number } = {}): Region[] {
   const below = opts.below ?? SEPARATED.below, share = opts.share ?? SEPARATED.share;
-  const lv = levelCurve(stem, rate), lm = levelCurve(mix, rate);
+  const lv = levelCurve(stem, rate), lm = share > -99 ? levelCurve(mix, rate) : null;
   const loud = percentile(lv, 0.95);
-  const gated = new Float32Array(lv.length);
-  for (let i = 0; i < lv.length; i++) gated[i] = lv[i] - (lm[i] ?? -120) >= share ? lv[i] : -120;
+  const gated = lm ? lv.map((l, i) => (l - (lm[i] ?? -120) >= share ? l : -120)) : lv;
   const on = Math.max(loud - below, -70);
   return activityRegions(gated, STEM_FRAME_MS, { on, off: on - 6, minMs: 250, gapMs: opts.gapMs ?? 600, smoothMs: 60, cap: SEPARATED.cap });
 }

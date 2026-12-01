@@ -169,22 +169,26 @@ describe('annotations: findings, the mapper\'s annotations and chart notes stay 
 });
 
 describe('voice and background separated from the mix', async () => {
-  const { separatedRegions, stemRegions: clean } = await import('../src/automap/sources');
+  const { separatedRegions } = await import('../src/automap/sources');
   const { parseSeparationLine } = await import('../src/ai/separation');
-  // a separated voice: sung 4–9 s and 13–19 s, with the faint leakage of the band (−32 dB) everywhere else
+  // a separated voice: sung 4–9 s and 13–19 s, with a faint leakage of the band (−40 dB) everywhere else
   const voice = new Float32Array(24 * SR), band = new Float32Array(24 * SR);
   tone(voice, 4, 9, 300, 0.3, 40);
   tone(voice, 13, 19, 280, 0.3, 40);
   tone(band, 0, 24, 110, 0.4);
   drums(band, 0, 24);
-  const leak = 10 ** (-32 / 20);
+  const leak = 10 ** (-40 / 20);
   for (let i = 0; i < voice.length; i++) voice[i] += band[i] * leak;
   const mix = voice.map((v, i) => v + band[i]);
-  it('finds the sung parts and not the leakage (a clean-stem threshold would keep the leakage)', () => {
+  it('finds the sung parts and not the leakage; a stronger leak is held back by the optional gate against the mix', () => {
     const r = separatedRegions(voice, mix, SR);
     expect(r.map((x) => [Math.round(x.t0 / 100) / 10, Math.round(x.t1 / 100) / 10])).toEqual([[4, 9], [13, 19]]);
     expect(r.every((x) => x.confidence <= 0.9 && x.confidence > 0.6)).toBe(true);
-    expect(clean(voice, SR).some((x) => x.t1 - x.t0 > 20000)).toBe(true);
+    // a leak of −25 dB: the threshold alone takes it for singing; the gate (the voice no more than 20 dB under the mix) does not
+    const loud = voice.map((v, i) => v + band[i] * (10 ** (-25 / 20) - leak));
+    const mix2 = loud.map((v, i) => v + band[i]);
+    expect(separatedRegions(loud, mix2, SR).some((x) => x.t1 - x.t0 > 20000)).toBe(true);
+    expect(separatedRegions(loud, mix2, SR, { share: -20 }).map((x) => [Math.round(x.t0 / 100) / 10, Math.round(x.t1 / 100) / 10])).toEqual([[4, 9], [13, 19]]);
   });
   it('reads what separate.py prints', () => {
     expect(parseSeparationLine('SEP-PROGRESS 0.375')).toEqual({ progress: 0.375 });
