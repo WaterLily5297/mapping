@@ -35,6 +35,11 @@ export interface Timbre {
   f0: number;
 }
 
+export function timbreChange(before: Timbre, after: Timbre) {
+  return Math.abs(before.hardness - after.hardness) * 0.1
+    + Math.abs(Math.log2((before.centroid + 50) / (after.centroid + 50))) * 0.05;
+}
+
 const env = (x: Float32Array, s0: number, n: number, hop: number) => {
   const out: number[] = [];
   for (let i = 0; i < n; i += hop) {

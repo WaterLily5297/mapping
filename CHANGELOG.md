@@ -5,6 +5,7 @@
 - **Instrument-based charting** in Compose → Generate and `automap --engine sound --instruments`. The Generate screen uses the same analysis when local separation is installed.
 - **Compose Workbench** brings separation, stem listening, instrument analysis, and preview into one panel alongside the chart. The mixer can exclude individual stems from analysis. Preview markers let you listen to dense sections and suspected pitch jumps.
 - **Cleaner instrument charts** keep sustained pitch changes at their original times, reject brief register flips, and cap dense bursts without moving detected attacks.
+- **Ranked lane placement** learns 4K and 7K arrangements from human charts and keeps the sound-derived notes and direction. Compare both layouts in Compose, where the preview also marks audible changes in timbre.
 - **Six-part separation** in Sources, with stem playback, instrument regions, lead and counter-melody analysis, and a tension curve on the song bar.
 
 ## 1.9.1 — 2026-12-01

@@ -623,6 +623,7 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .preview-track::after { content: ""; position: absolute; inset-block: 0; left: var(--preview-cursor, 0); visibility: var(--preview-cursor-visible, hidden); width: 1px; background: var(--text); pointer-events: none; }
 .preview-track button { position: absolute; top: 3px; bottom: 3px; min-height: 0; min-width: 14px; padding: 0; border: 0; border-radius: 3px; background: var(--warn); }
 .preview-track[data-preview-track="pitch"] button { background: var(--info); }
+.preview-track[data-preview-track="timbre"] button { background: var(--ok); }
 .preview-track button:hover, .preview-track button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; z-index: 1; }
 .preview-times { grid-column: 2; display: flex; justify-content: space-between; color: var(--muted); font-variant-numeric: tabular-nums; }
 .workbench-details { border-top: 1px solid var(--line-2); padding: 7px 0; }

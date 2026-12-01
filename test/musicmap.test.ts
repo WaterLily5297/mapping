@@ -136,6 +136,17 @@ describe('the chart from the music', () => {
     expect(sus).toBeDefined();
     expect(Math.abs(sus!.endTime! - (2750 + 1200 + SYNC_LEAD_MS))).toBeLessThan(80);
   });
+  it('learned lanes preserve the fixed timing, hold releases and contour at 4K and 7K', () => {
+    const timing = (chart: ReturnType<typeof generateFromMusic>) => chart.map.notes.map((n) => [n.time, n.endTime ?? -1])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    for (const keys of [4, 7]) {
+      const plain = generateFromMusic(m, { keys, stars: 3.5, learnedLanes: false });
+      const trained = generateFromMusic(m, { keys, stars: 3.5, learnedLanes: true });
+      expect(timing(trained)).toEqual(timing(plain));
+      expect(trained.report.laneArrangement?.pitchLinks).toBeGreaterThan(0);
+      expect(trained.report.laneArrangement?.violations).toBe(0);
+    }
+  });
   it('lanes by role: the bass left, the voice right of it; chords where parts play together', () => {
     const bassNotes = ns.filter((n) => m.parts.find((p) => p.instrument === 'bass')!.notes.some((x) => Math.abs(x.t0 + SYNC_LEAD_MS - n.time) <= 2) && !part('vocal').notes.some((x) => Math.abs(x.t0 + SYNC_LEAD_MS - n.time) <= 2) && !part('drums').sounds.some((x) => Math.abs(x.time + SYNC_LEAD_MS - n.time) <= 2));
     if (bassNotes.length) expect(bassNotes.every((n) => n.column <= 2)).toBe(true);

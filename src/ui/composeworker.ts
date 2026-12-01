@@ -7,12 +7,14 @@ import { detectAttacks, type Attack } from '../automap/attacks';
 import { generateSoundDriven, type SoundDrivenOptions } from '../automap/sounddriven';
 import { writeOsu } from '../core/beatmap';
 import { buildMusicMap, type MusicMap, type PartInput } from '../automap/musicmap';
-import { generateFromMusic } from '../automap/musicchart';
+import { generateFromMusic, type MusicChartOptions } from '../automap/musicchart';
+
+export type ComposeOptions = SoundDrivenOptions & Pick<MusicChartOptions, 'learnedLanes'>;
 
 export type ComposeIn =
   | { id: number; type: 'attacks'; mono: Float32Array; rate: number; left?: Float32Array; right?: Float32Array; sensitivity: number }
   | { id: number; type: 'music'; parts: PartInput[] }
-  | { id: number; type: 'generate'; instruments?: boolean; opts: SoundDrivenOptions; variants?: { name: string; patch: Partial<SoundDrivenOptions> }[] };
+  | { id: number; type: 'generate'; instruments?: boolean; opts: ComposeOptions; variants?: { name: string; patch: Partial<ComposeOptions> }[] };
 
 let attacks: Attack[] = [];
 let music: MusicMap | null = null;

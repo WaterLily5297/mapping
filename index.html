@@ -698,6 +698,7 @@
           <div class="preview-tracks">
             <span>Density</span><div class="preview-track" data-preview-track="density"></div>
             <span>Pitch jumps</span><div class="preview-track" data-preview-track="pitch"></div>
+            <span>Timbre shifts</span><div class="preview-track" data-preview-track="timbre"></div>
             <div class="preview-times"><span data-preview-start></span><span data-preview-end></span></div>
           </div>
         </section>
@@ -713,6 +714,7 @@
         </details>
         <details class="workbench-details">
           <summary>Generation settings</summary>
+          <label id="gen-learned-wrap" class="chk" hidden><input id="gen-learned-lanes" type="checkbox" checked /> Ranked lane placement (4K and 7K)</label>
           <div class="slider-row"><span title="w_A: how hard a sound hits and how much it stands out">w<sub>A</sub> attack</span><input id="gen-wa" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wa-v">1.0</span></div>
           <div class="slider-row"><span title="w_T: a change of the kind of sound">w<sub>T</sub> timbre</span><input id="gen-wt" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wt-v">1.0</span></div>
           <div class="slider-row"><span title="w_V: pitched sounds, and sounds where the voice sings (Sources)">w<sub>V</sub> voice</span><input id="gen-wv" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wv-v">1.0</span></div>

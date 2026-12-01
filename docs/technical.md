@@ -251,8 +251,9 @@ In Sources, **Separate all instruments (6 parts)** runs Demucs locally and makes
 piano, vocals and other available for playback, region review and analysis. Background is available
 for listening. The six-part weights download on first use and run from cache afterward. In the Compose Workbench,
 separate or load stems, audition them in the mixer, exclude individual parts, and preview or apply
-the chart. The preview timeline marks dense seconds and short pitch excursions rejected by the tracker.
-Click a marker to listen in the current mix. **Build from instruments** uses the selected stems. With just
+the chart. The preview timeline marks dense seconds, short pitch excursions rejected by the tracker,
+and strong changes in brightness or attack within a part. Timbre markers show both measurements for
+the two sounds and start playback at the earlier sound. **Build from instruments** uses the selected stems. With just
 the mix, timbre rules give labelled instrument guesses and the pitch tracker follows the dominant
 line. Synthesizers are part of Demucs' other stem. A named synth stem supplies an independent track.
 The standalone Generate screen uses the separated stems when Demucs is installed. The CLI offers
@@ -328,6 +329,50 @@ Run `npx tsx scripts/bench/instrument-chart-bench.ts STEM_DIR 4 3.5` to repeat t
 at 22.05 kHz mono, in little-endian float32 format. Generate the six stems with
 `scripts/sep/separate.py SONG --out STEM_DIR --parts instruments --shifts 0` in the Demucs Python
 environment and convert each FLAC with `ffmpeg -i INPUT.flac -ac 1 -ar 22050 -f f32le OUTPUT.f32`.
+
+#### Ranked lane placement for 4K and 7K
+
+The music analysis chooses the notes and their timing. Once that chart is complete, a small model
+scores playable lane alternatives using patterns learned from human Ranked rows. The pass preserves
+every start, hold release, chord size, and pitch or brightness direction. Instrument bands and
+playability limits still apply. Larger changes in brightness or attack hardness give the original
+lane more weight. In Compose, toggle **Ranked lane placement** under **Generation settings** and
+preview the same scope again. The model ships with the app and runs offline.
+
+Training used the first ten compressed partial-train Parquet shards (3,000 recording records) from
+the dataset below. The trainer selected osu!mania Ranked charts approved in 2014–2022, with a
+community rating of at least 8/10, rated 2.5–8★, and at least 180 notes. It kept one chart per
+recording hash per key count, capped each mapper at five charts, and held out mappers and their
+recordings by mapper ID. [project-riz/osu-beatmaps](https://huggingface.co/datasets/project-riz/osu-beatmaps)
+
+| Keys | Training recordings | Held-out recordings | Held-out loss, uniform → fitted (nats per row) |
+| --- | ---: | ---: | ---: |
+| 4K | 133 | 19 | 1.521 → 1.105 |
+| 7K | 34 | 7 | 2.620 → 2.232 |
+
+To reproduce the fit, read the Parquet `json` column, flatten each record's `beatmaps` array, and
+give each beatmap its parent record's `audio_hash`. Write the beatmaps as JSONL with non-finite
+metadata values converted to null. Run
+`npx tsx scripts/bench/train-lane-model.ts OUTPUT.json CHARTS.jsonl`. The repository ships the fitted
+weights only.
+
+For Falaise, both passes used the same separated stems and 3.5★ target. Mean travel is the distance
+between successive row centers as a fraction of keyboard width, for rows within 800 ms. Fast
+same-hand overload counts rows with three or more notes for one hand within a quarter beat of
+the preceding row (120 BPM benchmark timing).
+
+| Keys | Notes / holds | Mean travel | Fast same-hand overloads | Stars |
+| --- | ---: | ---: | ---: | ---: |
+| 4K | 1,173 / 20 | 0.391 → 0.384 | 0 → 0 | 3.14 → 3.14 |
+| 7K | 874 / 10 | 0.322 → 0.289 | 7 → 2 | 2.83 → 2.90 |
+
+All starts and releases matched, and the 580 pitch and brightness direction checks passed. Both
+layouts can be previewed in the Workbench for a hands-on comparison. To repeat the measurements,
+run `npx tsx scripts/bench/instrument-chart-bench.ts STEM_DIR 4 3.5 --compare-lanes`.
+
+The Falaise preview marked the other stem near 1:29.17, where spectral centroid rose from 896 to
+1,453 Hz and the measured attack shortened from 64 to 2 ms. Near 2:13.29, the drum stem's centroid
+fell from 3,200 to 383 Hz between two attacks. These are estimates from the separated audio.
 
 ### Editor workspaces: Compose, Timing & SV, Design & Replay
 
