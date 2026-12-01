@@ -1,6 +1,6 @@
 {
   "name": "maniamap",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "description": "osu!mania mapping tool for any key count: editor, toolkit and auto-mapper",
   "scripts": {
     "dev": "vite",
@@ -27,7 +27,8 @@
   "dependencies": {
     "@fontsource/ibm-plex-sans": "^5.3.0",
     "@fontsource/m-plus-rounded-1c": "^5.3.0",
-    "fflate": "^0.8.2"
+    "fflate": "^0.8.2",
+    "lzma": "^2.3.2"
   },
   "type": "module",
   "bin": {

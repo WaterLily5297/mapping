@@ -36,6 +36,20 @@ export interface FetchFilter {
   toYear?: number;
   /** osu! status: 1 ranked, 2 approved, 3 qualified, 4 loved */
   statuses?: number[];
+  /** beatmap sets always taken (when mania), whatever the other filters say */
+  setIds?: number[];
+  /** only charts with irregular timing: odd meters, many tempo changes or a wide BPM range (timingComplexity) */
+  complexTiming?: boolean;
+}
+
+/** how irregular a chart's timing is, from its [TimingPoints] */
+export function timingComplexity(content: string): { redLines: number; meters: number[]; bpmRatio: number; complex: boolean } {
+  const sec = /\[TimingPoints\]\s*\n([\s\S]*?)(\n\s*\[|$)/.exec(content)?.[1] ?? '';
+  const reds = sec.split(/\r?\n/).map((l) => l.split(',')).filter((p) => p.length >= 2 && Number(p[1]) > 0 && (p.length < 7 || p[6].trim() === '1'));
+  const meters = [...new Set(reds.map((p) => Number(p[2] ?? 4)).filter((m) => m > 0))].sort((a, b) => a - b);
+  const bpms = reds.map((p) => 60000 / Number(p[1])).filter((x) => Number.isFinite(x) && x > 20 && x < 1000);
+  const bpmRatio = bpms.length ? Math.max(...bpms) / Math.min(...bpms) : 1;
+  return { redLines: reds.length, meters, bpmRatio, complex: meters.some((m) => m !== 4) || reds.length >= 8 || bpmRatio >= 1.25 };
 }
 
 export interface ApiBeatmap {
@@ -46,6 +60,7 @@ export interface ApiBeatmap {
 
 export function matches(b: ApiBeatmap, f: FetchFilter): boolean {
   if (Number(b.mode) !== 3) return false;
+  if (f.setIds?.includes(Number(b.beatmapset_id))) return true;
   const keys = Math.round(Number(b.diff_size));
   if (f.keys?.length && !f.keys.includes(keys)) return false;
   const stars = Number(b.difficultyrating);
@@ -61,6 +76,7 @@ export function matches(b: ApiBeatmap, f: FetchFilter): boolean {
   if (f.fromYear !== undefined && !(year >= f.fromYear)) return false;
   if (f.toYear !== undefined && !(year <= f.toYear)) return false;
   if (f.statuses?.length && !f.statuses.includes(Number(b.approved))) return false;
+  if (f.complexTiming && !timingComplexity(String(b.content ?? '')).complex) return false;
   return true;
 }
 

@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.9.0 — 2026-12-01
+
+### Generate
+- **Sound-driven** engine, for music that does not fit the usual mould: odd meters, free rhythm, sudden changes, noise, dense electronic textures.
+  - **Notes are the song's own sounds**, at their own times to the millisecond, with no beat grid and no pattern templates. Sounds are found in four frequency bands every 0.5 ms; on synthetic irregular sounds the median timing error is about 1 ms.
+  - **Lanes follow the sound** (Sound Direction): up in pitch or brightness moves right, down moves left, and the same sound stays in its lane. Layered sounds become chords, and lasting sounds become holds as long as they last.
+  - **Playability is a correction, not the plan.** It uses limits measured on ranked charts for every key count from 1K to 18K.
+  - **The song decides the ceiling.** When its sounds cannot reach the stars you asked for, the chart says so instead of inventing notes.
+  - On the Generate screen, in the editor's Compose tab, and as `automap --engine sound`.
+
+### Editor
+- **Three workspaces, after osu!stable:**
+  - **Compose:**
+    - the waveform inside the lanes;
+    - a song bar with named sections you can move, split, join and rename, and the parts playing in each;
+    - Sound Priority marks (suggested where the music asks for attention, with a focus: drums, voice or melody);
+    - a right-hand panel with Stems (mute, solo, volume), Patterns (Pattern Size and candidates to compare), Feel (hand load, gaps, lane moves) and Generate (sound-driven regeneration of a bar, phrase or section, with the attack, timbre and voice weights).
+  - **Timing & SV:** scroll speed at the cursor, ramps, removal, and the speed curve on the overview.
+  - **Design & Replay:** background image, playtests judged like osu!mania, `.osr` replay import, and hit-error heatmaps you can compare.
+- `data-fetch --sets ID,… --complex-timing` fetches charts with irregular timing for study.
+
 ## 1.8.0 — 2026-12-01
 
 Measured on 14 held-out songs with their true vocal stems, the voice regions agree with clear singing on 93% of 20 ms frames, and a line's start is a median 20 ms off (71% within 100 ms). Separation is not exact, so check the edges that matter by ear with *Listen to: the voice only*.

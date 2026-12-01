@@ -6,11 +6,11 @@
 
 ## What you get
 
-- **AI mapping.** The default engine is Mapperatorinator, an osu!mania model trained on ranked maps, tuned per key count (7K uses the setup that came closest to ranked 6–10★ maps). An instant *Quick rules* engine makes drafts, and the optional MuG Diffusion engine does 4K.
+- **AI mapping.** The default engine is Mapperatorinator, an osu!mania model trained on ranked maps, tuned per key count (7K uses the setup that came closest to ranked 6–10★ maps). An instant *Quick rules* engine makes drafts, the optional MuG Diffusion engine does 4K, and the *Sound-driven* engine builds charts from the song's own sounds (to the millisecond, lanes following the sound's direction) for unusual and experimental music.
 - **Difficulty first.** Set the stars before generating; the result lands on target (Star Rating Rebirth, up to about 11★ osu!). A full spread (Easy → your target) exports as one mapset.
 - **On beat.** Tempo, offset and tempo changes are detected from the audio and checked against ranked maps; notes sit where mappers put them.
 - **See what you got.** A falling-notes preview synced to the music, a difficulty graph, the pattern mix (streams, jumpstream, chordjack, LN…) and a clean check (no accidental fast jacks or overlaps).
-- **Edit.** A full editor for any key count: timing you review before applying, recurring phrases you can copy notes across, where instruments and vocals play (from stems, the voice and background separated on your computer, MIDI, or a rough estimate from the mix), long notes, live mapping, pattern lanes, clean key conversion and LN conversion.
+- **Edit.** A full editor for any key count, in three workspaces after osu!stable (Compose, Timing & SV, Design & Replay): timing you review before applying, recurring phrases you can copy notes across, where instruments and vocals play (from stems, the voice and background separated on your computer, MIDI, or a rough estimate from the mix), long notes, live mapping, pattern lanes, clean key conversion and LN conversion.
 - **Private.** No account and no upload: the app and the AI run locally.
 
 ## Install (Debian / Ubuntu)

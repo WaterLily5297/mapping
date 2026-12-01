@@ -21,6 +21,8 @@ import { initArtSlot } from './artslot';
 import { initPhrasesPanel, CUES_FILE, type SavedCue } from './phrasespanel';
 import { initSourcesPanel } from './sourcespanel';
 import { ANNOTATIONS_FILE } from '../tools/annotations';
+import { initCompose, COMPOSE_FILE } from './compose';
+import { initTimingDesign } from './timingdesign';
 import { MANIA_DESCRIPTORS } from '../ai/descriptors';
 import { Editor, defaultLayout, fmtTime } from './editor';
 import { classifyPatterns, notesOfType, summarize, describeTags, PATTERN_INFO, type PatternType } from '../analysis/patterns';
@@ -114,6 +116,7 @@ async function loadOsuFromOsz(name: string) {
   if (key && audio.fileName !== key) {
     status(`Loading audio ${key}…`);
     await audio.load(oszFiles[key], key);
+    compose.songChanged();
     analysisCache = null;
   }
   if (oszFiles[CUES_FILE]) {
@@ -121,6 +124,9 @@ async function loadOsuFromOsz(name: string) {
   }
   if (oszFiles[ANNOTATIONS_FILE]) {
     try { sourcesPanel.importSet(JSON.parse(strFromU8(oszFiles[ANNOTATIONS_FILE]))); } catch { /* unreadable: ignore */ }
+  }
+  if (oszFiles[COMPOSE_FILE]) {
+    try { compose.importState(JSON.parse(strFromU8(oszFiles[COMPOSE_FILE]))); } catch { /* unreadable: ignore */ }
   }
   status(`Opened ${name} (${getKeys(map)}K, ${map.notes.length} notes)`);
 }
@@ -141,6 +147,7 @@ $<HTMLInputElement>('open-audio').addEventListener('change', async (e) => {
   if (!f) return;
   status(`Loading ${f.name}…`);
   await audio.load(await readFile(f), f.name);
+  compose.songChanged();
   analysisCache = null;
   if (editor.map.general.get('AudioFilename') !== f.name) {
     const next = cloneBeatmap(editor.map);
@@ -176,6 +183,10 @@ $('export-osz').addEventListener('click', () => {
   const ann = sourcesPanel.exportSet();
   if (ann) files[ANNOTATIONS_FILE] = strToU8(JSON.stringify(ann));
   else delete files[ANNOTATIONS_FILE];
+  // the Compose tab's sections and Sound Priority marks
+  const cs = compose.exportState();
+  if (cs) files[COMPOSE_FILE] = strToU8(JSON.stringify({ version: 1, ...cs }));
+  else delete files[COMPOSE_FILE];
   const m = editor.map.metadata;
   download(`${m.get('Artist')} - ${m.get('Title')}.osz`.replace(/[\\/:*?"<>|]/g, ''), zipSync(files, { level: 6 }));
 });
@@ -1093,6 +1104,18 @@ const sourcesPanel = initSourcesPanel({
   fmtTime,
 });
 
+const showTab = (tab: string) => { const b = document.querySelector<HTMLElement>(`#tabs button[data-tab="${tab}"]`); b?.click(); };
+const compose = initCompose({
+  editor, audio, getAnalysis, status, fmtTime,
+  setRange: (lo, hi) => { editor.rangeA = Math.round(lo); editor.rangeB = Math.round(hi); renderRange(); },
+  sources: sourcesPanel,
+  showTab,
+});
+const timingDesign = initTimingDesign({
+  editor, audio, status, fmtTime,
+  putFile: (name, bytes) => { oszFiles[name] = bytes; },
+});
+
 function refreshUI() {
   $$('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === editor.mode));
   $('live').classList.toggle('on', editor.live);
@@ -1106,6 +1129,8 @@ function refreshUI() {
   renderProposal();
   phrasesPanel.refresh();
   sourcesPanel.refresh();
+  compose.refresh();
+  timingDesign.refresh();
   renderRange();
   if (!$('issues').closest('section')!.hidden) renderCheck();
 }

@@ -1,0 +1,534 @@
+/**
+ * The editor's three workspaces, after osu!stable's top tabs:
+ *
+ * - Compose: charting and the song's structure. The lanes (with the waveform inside them), the song
+ *   bar with named sections, the parts playing in each, Sound Priority marks, and a right-hand panel:
+ *   Stems (mute, solo, volume, which waveform the lanes show), Patterns (the unit of regeneration and
+ *   what has emerged in the chart, with candidates to compare), Feel (the physical load of the part
+ *   on screen or the range), Generate (sound-driven regeneration of a scope, with the weights and the
+ *   Sound Priority marks).
+ * - Timing & SV: red lines, meter, snap, and scroll velocity.
+ * - Design & Replay: song setup, background, playtest and replays with hit-error heatmaps.
+ *
+ * The sidebar's tabs are shared out between the workspaces; nothing that existed is removed.
+ */
+import type { Editor } from './editor';
+import type { AudioPlayer } from './audio';
+import type { Analysis } from '../automap/analysis';
+import type { Attack } from '../automap/attacks';
+import type { SoundDrivenOptions, PriorityMark, PriorityFocus } from '../automap/sounddriven';
+import { SYNC_LEAD_MS } from '../automap/sounddriven';
+import { songSections, suggestPriority, type SongSection } from '../automap/songmap';
+import { feelOf } from '../analysis/feel';
+import { PATTERN_INFO } from '../analysis/patterns';
+import { parseOsu, getKeys, type Note, type Beatmap } from '../core/beatmap';
+import { redLines } from '../core/timing';
+import { mergeRange } from '../tools/timingedit';
+import type { SongTrack } from './sourcespanel';
+
+export interface ComposeDeps {
+  editor: Editor;
+  audio: AudioPlayer;
+  getAnalysis(): Analysis | null;
+  status(msg: string): void;
+  fmtTime(ms: number): string;
+  setRange(lo: number, hi: number): void;
+  sources: { tracks(): SongTrack[]; voiceRegions(): { t0: number; t1: number }[]; parts(): { source: string; t0: number; t1: number }[]; onTracks(fn: () => void): void };
+  /** the sidebar tab to show */
+  showTab(tab: string): void;
+}
+
+export type EditorMode = 'compose' | 'timing' | 'design';
+/** which sidebar tabs belong to which workspace */
+export const MODE_TABS: Record<EditorMode, string[]> = {
+  compose: ['tools', 'auto', 'patterns', 'phrases', 'sources', 'check', 'help'],
+  timing: ['timing', 'sv', 'help'],
+  design: ['song', 'design', 'help'],
+};
+export type PatternSize = 'micro' | 'phrase' | 'bar' | 'section';
+export const COMPOSE_FILE = 'maniamap-compose.json';
+
+const FOCUS_COLOR: Record<PriorityFocus, string> = { any: 'rgba(255,214,120,0.9)', drums: 'rgba(255,140,90,0.9)', voice: 'rgba(241,154,178,0.95)', melody: 'rgba(143,214,164,0.95)' };
+const SECTION_COLORS = ['#9ab4ff', '#f19ab2', '#8fd6a4', '#f4c46a', '#c7a6ff', '#7fd3e0', '#ff9a7a', '#d9b38c'];
+
+export interface ComposeState { sections: SongSection[] | null; marks: PriorityMark[] }
+
+export function initCompose(d: ComposeDeps) {
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const ed = d.editor;
+  let mode: EditorMode = 'compose';
+  let state: ComposeState = { sections: null, marks: [] };
+  let attacks: Attack[] = [];
+  let attacksFor = '';
+  let size: PatternSize = 'bar';
+
+  // ------------------------------------------------------------------ persistence (per chart, and in the .osz)
+  const chartId = () => { const m = ed.map; return `maniamap.compose.v1:${m.metadata.get('Title') ?? ''}|${m.metadata.get('Version') ?? ''}|${m.general.get('AudioFilename') ?? ''}`; };
+  let loadedFor = '';
+  const save = () => { try { localStorage.setItem(chartId(), JSON.stringify(state)); } catch { /* full or unavailable */ } };
+  const loadIfNew = () => {
+    const id = chartId();
+    if (id === loadedFor) return;
+    loadedFor = id;
+    state = { sections: null, marks: [] };
+    try { const raw = localStorage.getItem(id); if (raw) state = sanitize(JSON.parse(raw)); } catch { /* none */ }
+    marksChanged();
+  };
+  const sanitize = (j: unknown): ComposeState => {
+    const v = j as Partial<ComposeState>;
+    const num = (x: unknown) => typeof x === 'number' && Number.isFinite(x);
+    const sections = Array.isArray(v?.sections) ? v!.sections.filter((s) => s && num(s.t0) && num(s.t1) && s.t1 > s.t0 && typeof s.name === 'string').map((s) => ({ t0: s.t0, t1: s.t1, name: s.name, letter: String(s.letter ?? ''), energy: num(s.energy) ? s.energy : 0 })) : null;
+    const marks = Array.isArray(v?.marks) ? v!.marks.filter((m) => m && num(m.t0) && num(m.t1) && m.t1 > m.t0).map((m) => ({ t0: m.t0, t1: m.t1, focus: (['any', 'drums', 'voice', 'melody'] as const).includes(m.focus as PriorityFocus) ? m.focus : 'any', strength: num(m.strength) ? m.strength : 1 })) : [];
+    return { sections: sections?.length ? sections : null, marks };
+  };
+
+  // ------------------------------------------------------------------ workspaces
+  const setMode = (m: EditorMode) => {
+    mode = m;
+    document.querySelectorAll<HTMLElement>('#modebar [data-editor-mode]').forEach((b) => b.classList.toggle('on', b.dataset.editorMode === m));
+    document.querySelectorAll<HTMLElement>('#tabs [data-tab]').forEach((b) => { b.hidden = !MODE_TABS[m].includes(b.dataset.tab!); });
+    const active = document.querySelector<HTMLElement>('#tabs [data-tab].active');
+    if (!active || active.hidden) d.showTab(MODE_TABS[m][0]);
+    $('rightpanel').hidden = m !== 'compose';
+    $('mode-hint').textContent = m === 'compose' ? 'Charting, the song\'s structure and sound' : m === 'timing' ? 'Red lines, meter, snap and scroll speed' : 'Song setup, background, playtest and replays';
+    document.body.dataset.workspace = m;
+    try { localStorage.setItem('maniamap.editorMode', m); } catch { /* none */ }
+  };
+  document.querySelectorAll<HTMLElement>('#modebar [data-editor-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.editorMode as EditorMode)));
+  document.querySelectorAll<HTMLElement>('#rightpanel .subtabs [data-rp]').forEach((b) => b.addEventListener('click', () => {
+    document.querySelectorAll<HTMLElement>('#rightpanel .subtabs [data-rp]').forEach((x) => x.classList.toggle('on', x === b));
+    document.querySelectorAll<HTMLElement>('#rightpanel [data-rpanel]').forEach((p) => { p.hidden = p.dataset.rpanel !== b.dataset.rp; });
+    if (b.dataset.rp === 'feel') renderFeel();
+    if (b.dataset.rp === 'patterns') renderEmerged();
+  }));
+
+  // ------------------------------------------------------------------ worker
+  const worker = new Worker(new URL('./composeworker.ts', import.meta.url), { type: 'module' });
+  let seq = 0;
+  const pending = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>();
+  worker.onmessage = (e: MessageEvent<{ id: number; ok: boolean; error?: string }>) => {
+    const p = pending.get(e.data.id);
+    if (!p) return;
+    pending.delete(e.data.id);
+    if (e.data.ok) p.ok(e.data); else p.fail(new Error(e.data.error));
+  };
+  const call = <T>(msg: Record<string, unknown>): Promise<T> => new Promise((ok, fail) => { const id = ++seq; pending.set(id, { ok: ok as (v: unknown) => void, fail }); worker.postMessage({ ...msg, id }); });
+
+  const songKey = () => `${d.audio.fileName}|${d.audio.samples?.length ?? 0}`;
+  const findSounds = async (): Promise<boolean> => {
+    if (!d.audio.samples) { d.status('Open the song\'s audio first.'); return false; }
+    const sens = Number($<HTMLInputElement>('gen-sens').value);
+    const key = `${songKey()}|${sens}`;
+    if (key === attacksFor && attacks.length) return true;
+    d.status('Finding the song\'s sounds (attacks to the millisecond)…');
+    const r = await call<{ attacks: Attack[] }>({ type: 'attacks', mono: d.audio.samples, rate: 22050, left: d.audio.stereo?.[0], right: d.audio.stereo?.[1], sensitivity: sens });
+    attacks = r.attacks;
+    attacksFor = key;
+    ed.attackTicks = attacks.map((a) => a.time + SYNC_LEAD_MS);
+    d.status(`Found ${attacks.length} sounds.${$<HTMLInputElement>('cw-atk').checked ? ' Their attacks are marked at the lanes\' left edge.' : ''}`);
+    if (!$<HTMLInputElement>('cw-atk').checked) ed.attackTicks = [];
+    return true;
+  };
+
+  // ------------------------------------------------------------------ sections and the song bar
+  const beatAt = (t: number) => { const reds = redLines(ed.map); let r = reds[0]; for (const x of reds) { if (x.time <= t) r = x; else break; } return r ? { time: r.time, beat: r.beatLength, meter: r.meter || 4 } : { time: 0, beat: 500, meter: 4 }; };
+  const analyzeSongSections = () => {
+    const a = d.getAnalysis();
+    if (!a) { d.status('Open the song\'s audio first.'); return; }
+    const reds = redLines(ed.map);
+    const bpm = reds.length ? 60000 / reds[0].beatLength : 120, off = reds[0]?.time ?? 0;
+    state.sections = songSections(a, bpm, off, d.audio.durationMs || a.durationMs);
+    save();
+    drawBar();
+    d.status(`${state.sections.length} sections: ${state.sections.map((s) => `${s.name} ${s.letter}`).join(', ')}. Drag a boundary to move it; right-click a section to split, join, rename or mark it.`);
+  };
+  const sectionAt = (t: number) => state.sections?.find((s) => t >= s.t0 && t < s.t1) ?? null;
+
+  const bar = $<HTMLCanvasElement>('songbar');
+  const barX = (t: number) => (t / Math.max(1, d.audio.durationMs || 1)) * bar.clientWidth;
+  const barT = (x: number) => (x / Math.max(1, bar.clientWidth)) * (d.audio.durationMs || 1);
+  let scope: { lo: number; hi: number } | null = null;
+  const drawBar = () => {
+    const dpr = window.devicePixelRatio || 1, W = bar.clientWidth, H = bar.clientHeight;
+    if (bar.width !== Math.round(W * dpr)) { bar.width = Math.round(W * dpr); bar.height = Math.round(H * dpr); }
+    const c = bar.getContext('2d')!;
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, W, H);
+    c.fillStyle = 'rgba(20,24,34,1)';
+    c.fillRect(0, 0, W, H);
+    const dur = d.audio.durationMs;
+    if (!dur) { c.fillStyle = '#8a94a8'; c.font = '11px system-ui'; c.fillText('Open a song to see its sections', 8, 20); return; }
+    const parts = d.sources.parts();
+    for (const [i, s] of (state.sections ?? []).entries()) {
+      const x0 = barX(s.t0), x1 = barX(s.t1);
+      c.fillStyle = SECTION_COLORS[(s.letter.charCodeAt(0) - 65 + SECTION_COLORS.length) % SECTION_COLORS.length];
+      c.globalAlpha = 0.25 + 0.5 * s.energy;
+      c.fillRect(x0, 0, x1 - x0, 20);
+      c.globalAlpha = 1;
+      c.fillStyle = '#0a0c11';
+      c.fillRect(x1 - 1, 0, 1, H);
+      c.fillStyle = '#e8ecf4';
+      c.font = '600 11px system-ui';
+      if (x1 - x0 > 30) c.fillText(`${s.name} ${s.letter}`, x0 + 4, 14, x1 - x0 - 8);
+      // the parts playing through most of the section
+      const here = [...new Set(parts.filter((p) => Math.min(p.t1, s.t1) - Math.max(p.t0, s.t0) > 0.4 * (s.t1 - s.t0)).map((p) => p.source))];
+      if (here.length && x1 - x0 > 40) { c.fillStyle = '#b9c2d6'; c.font = '10px system-ui'; c.fillText(here.slice(0, 4).join(' · '), x0 + 4, 31, x1 - x0 - 8); }
+      void i;
+    }
+    for (const m of state.marks) { c.fillStyle = FOCUS_COLOR[m.focus ?? 'any']; c.fillRect(barX(m.t0), H - 6, Math.max(2, barX(m.t1) - barX(m.t0)), 5); }
+    if (scope) { c.strokeStyle = 'rgba(255,214,120,0.95)'; c.lineWidth = 1.5; c.strokeRect(barX(scope.lo) + 0.5, 1, Math.max(2, barX(scope.hi) - barX(scope.lo)), H - 2); c.lineWidth = 1; }
+    if (ed.rangeA !== null || ed.rangeB !== null) { c.fillStyle = 'rgba(138,108,255,0.25)'; const a = ed.rangeA ?? 0, b = ed.rangeB ?? dur; c.fillRect(barX(Math.min(a, b)), 20, Math.abs(barX(b) - barX(a)), H - 26); }
+    c.fillStyle = '#ff5fa8';
+    c.fillRect(barX(d.audio.now()) - 1, 0, 2, H);
+  };
+  let drag: { i: number; x: number; moved: boolean } | null = null;
+  bar.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    const x = e.offsetX;
+    const i = (state.sections ?? []).findIndex((s, k) => k > 0 && Math.abs(barX(s.t0) - x) <= 3);
+    if (i > 0) { drag = { i, x: e.clientX, moved: false }; return; }
+    ed.seek(Math.max(0, barT(x)));
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!drag || !state.sections) return;
+    if (!drag.moved && Math.abs(e.clientX - drag.x) < 3) return;
+    drag.moved = true;
+    const r = bar.getBoundingClientRect();
+    const t = Math.round(barT(e.clientX - r.left));
+    const prev = state.sections[drag.i - 1], cur = state.sections[drag.i];
+    if (t > prev.t0 + 500 && t < cur.t1 - 500) { prev.t1 = t; cur.t0 = t; drawBar(); }
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (!drag) return;
+    // a click on a boundary that did not move is a seek
+    if (!drag.moved) { const r = bar.getBoundingClientRect(); ed.seek(Math.max(0, barT(e.clientX - r.left))); }
+    else save();
+    drag = null;
+  });
+  bar.addEventListener('mousemove', (e) => { bar.style.cursor = (state.sections ?? []).some((s, k) => k > 0 && Math.abs(barX(s.t0) - e.offsetX) <= 4) ? 'col-resize' : 'pointer'; });
+  const menu = $('songbar-menu');
+  bar.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const t = barT(e.offsetX), s = sectionAt(t);
+    if (!s || !state.sections) return;
+    const i = state.sections.indexOf(s);
+    menu.innerHTML = '';
+    const item = (label: string, fn: () => void) => { const b = document.createElement('button'); b.textContent = label; b.addEventListener('click', () => { menu.hidden = true; fn(); save(); drawBar(); }); menu.append(b); };
+    item(`Split at ${d.fmtTime(t)}`, () => { state.sections!.splice(i + 1, 0, { ...s, t0: Math.round(t) }); s.t1 = Math.round(t); });
+    if (i < state.sections.length - 1) item('Join with the next', () => { s.t1 = state.sections![i + 1].t1; state.sections!.splice(i + 1, 1); });
+    item('Rename…', () => { const n = prompt('Section name', s.name); if (n) s.name = n.trim().slice(0, 24) || s.name; });
+    item('Mark as Sound Priority', () => addMark(s.t0, s.t1));
+    item('Use as the auto-map range', () => d.setRange(s.t0, s.t1));
+    menu.style.left = `${e.clientX}px`; menu.style.top = `${e.clientY}px`;
+    menu.hidden = false;
+  });
+  window.addEventListener('click', (e) => { if (!menu.contains(e.target as Node)) menu.hidden = true; });
+  $('songbar-redo').addEventListener('click', analyzeSongSections);
+
+  // ------------------------------------------------------------------ Sound Priority
+  const marksChanged = () => {
+    ed.priorityBands = state.marks.map((m) => ({ t0: m.t0, t1: m.t1, color: FOCUS_COLOR[m.focus ?? 'any'] }));
+    renderMarks();
+    drawBar();
+  };
+  const addMark = (t0: number, t1: number, focus = $<HTMLSelectElement>('pri-focus').value as PriorityFocus) => {
+    state.marks.push({ t0: Math.round(Math.min(t0, t1)), t1: Math.round(Math.max(t0, t1)), focus, strength: 1 });
+    state.marks.sort((a, b) => a.t0 - b.t0);
+    save(); marksChanged();
+    d.status(`Sound Priority: ${d.fmtTime(t0)}–${d.fmtTime(t1)}, ${focus === 'any' ? 'any sound' : focus}.`);
+  };
+  const renderMarks = () => {
+    const list = $('pri-list');
+    list.innerHTML = '';
+    state.marks.forEach((m, i) => {
+      const row = document.createElement('div');
+      row.className = 'item pri';
+      const sw = document.createElement('i'); sw.style.background = FOCUS_COLOR[m.focus ?? 'any'];
+      const t = document.createElement('span'); t.className = 'grow'; t.textContent = `${d.fmtTime(m.t0)}–${d.fmtTime(m.t1)}`;
+      const sel = document.createElement('select');
+      for (const f of ['any', 'drums', 'voice', 'melody']) { const o = document.createElement('option'); o.value = f; o.textContent = f; sel.append(o); }
+      sel.value = m.focus ?? 'any';
+      sel.addEventListener('change', () => { m.focus = sel.value as PriorityFocus; save(); marksChanged(); });
+      sel.addEventListener('click', (e) => e.stopPropagation());
+      const del = document.createElement('button'); del.textContent = '×'; del.title = 'remove this mark';
+      del.addEventListener('click', (e) => { e.stopPropagation(); state.marks.splice(i, 1); save(); marksChanged(); });
+      row.append(sw, t, sel, del);
+      row.addEventListener('click', () => ed.seek(m.t0));
+      list.append(row);
+    });
+    $('pri-empty').hidden = state.marks.length > 0;
+  };
+  $('pri-add').addEventListener('click', () => { const s = scopeFor($<HTMLSelectElement>('gen-scope').value); if (s) addMark(s.lo, s.hi); });
+  $('pri-suggest').addEventListener('click', async () => {
+    if (!state.sections) analyzeSongSections();
+    if (!state.sections || !(await findSounds())) return;
+    const sug = suggestPriority(state.sections, attacks, beatAt(0).beat, d.sources.voiceRegions());
+    let added = 0;
+    for (const m of sug) if (!state.marks.some((x) => x.t0 < m.t1 && x.t1 > m.t0)) { state.marks.push({ t0: m.t0, t1: m.t1, focus: m.focus, strength: m.strength }); added++; }
+    state.marks.sort((a, b) => a.t0 - b.t0);
+    save(); marksChanged();
+    d.status(added ? `Suggested ${added} mark${added === 1 ? '' : 's'}: ${sug.slice(0, 4).map((m) => m.why).join('; ')}${sug.length > 4 ? '…' : ''}` : 'No new marks to suggest.');
+  });
+
+  // ------------------------------------------------------------------ scopes (Pattern Size around the cursor)
+  const scopeFor = (kind: string): { lo: number; hi: number } | null => {
+    const sc = scopeRaw(kind);
+    return sc ? { lo: Math.max(0, sc.lo), hi: Math.max(sc.lo + 1, sc.hi) } : null;
+  };
+  const scopeRaw = (kind: string): { lo: number; hi: number } | null => {
+    const now = d.audio.now(), dur = d.audio.durationMs || ed.lastNoteTime();
+    if (kind === 'range') { if (ed.rangeA === null && ed.rangeB === null) { d.status('Set an auto-map range first (A / B on the Auto-map tab, or a section\'s menu).'); return null; } return { lo: Math.min(ed.rangeA ?? 0, ed.rangeB ?? dur), hi: Math.max(ed.rangeA ?? 0, ed.rangeB ?? dur) }; }
+    if (kind === 'song') return { lo: 0, hi: dur };
+    if (kind === 'priority') { if (!state.marks.length) { d.status('No Sound Priority marks yet.'); return null; } return { lo: Math.min(...state.marks.map((m) => m.t0)), hi: Math.max(...state.marks.map((m) => m.t1)) }; }
+    const b = beatAt(now);
+    const k = Math.floor((now - b.time) / b.beat);
+    if (size === 'micro') return { lo: now - b.beat / 2, hi: now + b.beat / 2 };
+    if (size === 'phrase') { const lo = b.time + k * b.beat; return { lo, hi: lo + 2 * b.beat }; }
+    if (size === 'section') { const s = sectionAt(now); if (s) return { lo: s.t0, hi: s.t1 }; d.status('No sections yet: using the bar. Find sections with ↻ on the song bar.'); }
+    const barLen = b.beat * b.meter, j = Math.floor((now - b.time) / barLen), lo = b.time + j * barLen;
+    return { lo, hi: lo + barLen };
+  };
+  document.querySelectorAll<HTMLElement>('#ps-size [data-size]').forEach((x) => x.addEventListener('click', () => {
+    size = x.dataset.size as PatternSize;
+    document.querySelectorAll<HTMLElement>('#ps-size [data-size]').forEach((y) => y.classList.toggle('on', y === x));
+    renderEmerged();
+  }));
+
+  // ------------------------------------------------------------------ generation
+  const options = (sc: { lo: number; hi: number }): SoundDrivenOptions => ({
+    keys: getKeys(ed.map),
+    stars: Number($<HTMLInputElement>('gen-stars').value) || 4,
+    holds: Number($<HTMLInputElement>('gen-holds').value),
+    timing: redLines(ed.map).map((r) => ({ time: r.time, beatLength: r.beatLength, meter: r.meter })),
+    weights: { attack: Number($<HTMLInputElement>('gen-wa').value), timbre: Number($<HTMLInputElement>('gen-wt').value), voice: Number($<HTMLInputElement>('gen-wv').value) },
+    voiceRegions: d.sources.voiceRegions(),
+    priority: state.marks,
+    range: sc,
+  });
+  type GenResult = { name: string; osu: string; stars: number; report: { chosen: number; directionKept: number; directionSteps: number; moved: number; dropped: number }; notes?: Note[] };
+  const generate = async (sc: { lo: number; hi: number }, variants?: { name: string; patch: Partial<SoundDrivenOptions> }[]) => {
+    if (!(await findSounds())) return null;
+    const r = await call<{ results: GenResult[] }>({ type: 'generate', opts: options(sc), variants });
+    return r.results.map((x) => ({ ...x, notes: parseOsu(x.osu).notes.filter((n) => n.time >= sc.lo - 1 + SYNC_LEAD_MS && n.time <= sc.hi) }));
+  };
+  const apply = (notes: Note[], sc: { lo: number; hi: number }, label: string) => {
+    const gen: Beatmap = { ...ed.map, notes } as Beatmap;
+    const r = mergeRange(ed.map, gen, Math.round(sc.lo + SYNC_LEAD_MS), Math.round(sc.hi), 4);
+    ed.commit(r.map, `${label}: ${r.added} notes from the song's sounds${r.removed ? `, ${r.removed} replaced` : ''}${r.dropped ? `, ${r.dropped} left out where notes stay` : ''}. Ctrl+Z undoes it.`);
+    ed.ghostNotes = [];
+  };
+  let preview: { notes: Note[]; sc: { lo: number; hi: number } } | null = null;
+  const describe = (x: GenResult) => `${x.notes?.length ?? 0} notes (★ ${x.stars.toFixed(2)} for these notes alone), direction kept ${x.report.directionSteps ? Math.round((x.report.directionKept / x.report.directionSteps) * 100) : 100}%`;
+  $('gen-preview').addEventListener('click', async () => {
+    const sc = scopeFor($<HTMLSelectElement>('gen-scope').value); if (!sc) return;
+    scope = sc; drawBar();
+    try {
+      const r = await generate(sc);
+      if (!r) return;
+      preview = { notes: r[0].notes, sc };
+      ed.ghostNotes = r[0].notes;
+      $('gen-note').textContent = `Preview ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}: ${describe(r[0] as GenResult & { notes: Note[] })}. Outlined in the lanes; Regenerate puts it in.`;
+    } catch (e) { d.status(`Generation failed: ${(e as Error).message}`); }
+  });
+  $('gen-apply').addEventListener('click', async () => {
+    const sc = preview?.sc ?? scopeFor($<HTMLSelectElement>('gen-scope').value); if (!sc) return;
+    try {
+      const notes = preview?.notes ?? (await generate(sc))?.[0].notes;
+      if (!notes) return;
+      apply(notes, sc, `Regenerated ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`);
+      preview = null; scope = null; drawBar();
+    } catch (e) { d.status(`Generation failed: ${(e as Error).message}`); }
+  });
+  $('gen-cancel').addEventListener('click', () => { preview = null; ed.ghostNotes = []; scope = null; $('gen-note').textContent = ''; drawBar(); });
+  $('gen-find').addEventListener('click', () => { attacksFor = ''; void findSounds(); });
+  for (const id of ['gen-wa', 'gen-wt', 'gen-wv']) $(id).addEventListener('input', () => { $(`${id}-v`).textContent = Number($<HTMLInputElement>(id).value).toFixed(1); });
+
+  // candidates: the same scope weighed four ways, to compare before choosing
+  const VARIANTS = [
+    { name: 'As heard', patch: {} },
+    { name: 'Attack-led (drive)', patch: { weights: { attack: 1.6, timbre: 0.6, voice: 0.6 } } },
+    { name: 'Timbre-led (colour)', patch: { weights: { attack: 0.8, timbre: 2, voice: 0.8 } } },
+    { name: 'Voice-led (inflection)', patch: { weights: { attack: 0.6, timbre: 0.8, voice: 2 } } },
+  ];
+  $('ps-cands').addEventListener('click', async () => {
+    const sc = scopeFor('size'); if (!sc) return;
+    scope = sc; drawBar();
+    $('ps-scope').textContent = `${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`;
+    const list = $('ps-list');
+    list.textContent = 'Making candidates…';
+    try {
+      const rs = await generate(sc, VARIANTS.map((v) => ({ name: v.name, patch: { ...v.patch, weights: { ...options(sc).weights, ...v.patch.weights } } })));
+      if (!rs) { list.textContent = ''; return; }
+      list.innerHTML = '';
+      for (const r of rs) {
+        const row = document.createElement('div');
+        row.className = 'item cand';
+        const t = document.createElement('span'); t.className = 'grow'; t.textContent = `${r.name}: ${describe(r)}`;
+        const pv = document.createElement('button'); pv.textContent = 'Preview';
+        pv.addEventListener('click', (e) => { e.stopPropagation(); ed.ghostNotes = r.notes; list.querySelectorAll('.cand').forEach((x) => x.classList.toggle('on', x === row)); });
+        const use = document.createElement('button'); use.textContent = 'Use';
+        use.addEventListener('click', (e) => { e.stopPropagation(); apply(r.notes, sc, `${r.name} for ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`); scope = null; drawBar(); });
+        row.append(t, pv, use);
+        row.addEventListener('click', () => ed.seek(sc.lo));
+        list.append(row);
+      }
+    } catch (e) { list.textContent = `Failed: ${(e as Error).message}`; }
+  });
+  $('ps-clear').addEventListener('click', () => { ed.ghostNotes = []; $('ps-list').innerHTML = ''; scope = null; drawBar(); });
+
+  /** the patterns that emerged in the chart around the scope (the classifier's reading, not templates) */
+  const renderEmerged = () => {
+    const list = $('ps-emerged');
+    list.innerHTML = '';
+    const sc = scopeFor('size');
+    const secs = ed.patterns?.sections.filter((s) => !sc || (s.end >= sc.lo && s.start <= sc.hi)) ?? [];
+    if (!secs.length) { list.innerHTML = '<p class="muted small">Nothing charted here yet, or the pattern lane is off (Patterns tab).</p>'; return; }
+    for (const s of secs.slice(0, 12)) {
+      const row = document.createElement('div');
+      row.className = 'item';
+      row.innerHTML = '<i class="sw"></i><span class="grow"></span>';
+      (row.querySelector('i') as HTMLElement).style.background = PATTERN_INFO[s.type].color;
+      row.querySelector('.grow')!.textContent = `${PATTERN_INFO[s.type].name} · ${s.speed} · ${s.notes} notes${s.tags.anchors.length ? ` · anchor ${s.tags.anchors.map((a) => a + 1).join('/')}` : ''}`;
+      row.addEventListener('click', () => ed.seek(s.start));
+      list.append(row);
+    }
+  };
+
+  // ------------------------------------------------------------------ Feel
+  const feelScope = (): { lo: number; hi: number; what: string } => {
+    if (ed.rangeA !== null || ed.rangeB !== null) { const r = scopeFor('range')!; return { ...r, what: 'the auto-map range' }; }
+    const now = d.audio.now();
+    return { lo: ed.yToTime(ed.canvasHeight(), now), hi: ed.yToTime(0, now), what: 'what is on screen' };
+  };
+  let lastFeel = '';
+  const renderFeel = () => {
+    if ($('rightpanel').hidden || $<HTMLElement>('rp-feel').hidden) return;
+    const sc = feelScope();
+    const key = `${Math.round(sc.lo / 250)}|${Math.round(sc.hi / 250)}|${ed.map.notes.length}|${ed.loadCount}`;
+    if (key === lastFeel) return;
+    lastFeel = key;
+    const f = feelOf(ed.map, sc.lo, sc.hi);
+    $('feel-scope').textContent = `${sc.what}: ${d.fmtTime(Math.max(0, sc.lo))}–${d.fmtTime(sc.hi)}`;
+    const cell = (k: string, v: string) => `<div><b>${v}</b><span>${k}</span></div>`;
+    $('feel-nums').innerHTML = [
+      cell('notes', String(f.notes)), cell('shortest gap', f.minRowGapMs === null ? '–' : `${Math.round(f.minRowGapMs)} ms`),
+      cell('shortest lane repeat', f.minLaneRepeatMs === null ? '–' : `${Math.round(f.minLaneRepeatMs)} ms`), cell('chords', `${Math.round(f.chordShare * 100)}%`),
+      cell('left / right hand', `${Math.round(f.hands.left * 100)} / ${Math.round(f.hands.right * 100)}${f.hands.middle ? ` (+${Math.round(f.hands.middle * 100)} middle)` : ''}`),
+      cell('jacks', String(f.jacks)), cell('holds', String(f.holds)), cell('peak notes/s', String(f.maxNps)),
+    ].join('');
+    // lane-to-lane moves
+    const tc = $<HTMLCanvasElement>('feel-trans'), K = f.transitions.length, g = tc.getContext('2d')!;
+    g.clearRect(0, 0, tc.width, tc.height);
+    const mx = Math.max(1, ...f.transitions.flat()), cs = tc.width / Math.max(1, K);
+    for (let i = 0; i < K; i++) for (let j = 0; j < K; j++) { g.fillStyle = `rgba(154,180,255,${(f.transitions[i][j] / mx) * 0.95 + 0.04})`; g.fillRect(j * cs + 1, i * cs + 1, cs - 2, cs - 2); }
+    // load over time
+    const lc = $<HTMLCanvasElement>('feel-load'), l = lc.getContext('2d')!;
+    l.clearRect(0, 0, lc.width, lc.height);
+    const mxn = Math.max(1, f.maxNps, ...f.load.map((x) => x.held));
+    const bw = lc.width / Math.max(1, f.load.length);
+    f.load.forEach((x, i) => {
+      l.fillStyle = 'rgba(241,154,178,0.85)'; l.fillRect(i * bw, lc.height - (x.nps / mxn) * lc.height, Math.max(1, bw - 1), (x.nps / mxn) * lc.height);
+      l.fillStyle = 'rgba(143,214,164,0.8)'; l.fillRect(i * bw, lc.height - (x.held / mxn) * lc.height, Math.max(1, bw - 1), 2);
+    });
+  };
+
+  // ------------------------------------------------------------------ Stems: mute, solo, volume, the waveform in the lanes
+  interface Strip { name: string; track: SongTrack | null; mute: boolean; solo: boolean; vol: number }
+  let strips: Strip[] = [];
+  let laneSource = 'song (mix)';
+  const buffers = new Map<string, AudioBuffer>();
+  const envelopes = new Map<string, Float32Array>();
+  const decodeCtx = () => (window as unknown as { __mmCtx?: AudioContext }).__mmCtx ??= new AudioContext();
+  const bufferOf = async (s: Strip): Promise<AudioBuffer | null> => {
+    const bytes = s.track?.bytes ?? d.audio.bytes;
+    if (!bytes) return null;
+    if (!buffers.has(s.name)) buffers.set(s.name, await decodeCtx().decodeAudioData(bytes.slice().buffer));
+    return buffers.get(s.name)!;
+  };
+  const renderStems = () => {
+    const tracks = d.sources.tracks();
+    strips = [{ name: 'song (mix)', track: null, mute: false, solo: false, vol: 1 }, ...tracks.map((t) => strips.find((s) => s.name === t.name) ?? { name: t.name, track: t, mute: true, solo: false, vol: 1 })];
+    const list = $('stems-list');
+    list.innerHTML = '';
+    for (const s of strips) {
+      const row = document.createElement('div');
+      row.className = 'item stem';
+      const name = document.createElement('span'); name.className = 'grow'; name.textContent = s.name;
+      const mk = (label: string, title: string, on: () => boolean, fn: () => void) => { const b = document.createElement('button'); b.textContent = label; b.title = title; b.classList.toggle('on', on()); b.addEventListener('click', () => { fn(); renderStems(); remix(); }); return b; };
+      const vol = document.createElement('input'); vol.type = 'range'; vol.min = '0'; vol.max = '1.5'; vol.step = '0.05'; vol.value = String(s.vol); vol.title = 'volume';
+      vol.addEventListener('change', () => { s.vol = Number(vol.value); remix(); });
+      const lane = document.createElement('input'); lane.type = 'radio'; lane.name = 'lane-wave'; lane.checked = laneSource === s.name; lane.title = 'show this waveform in the lanes';
+      lane.addEventListener('change', () => { laneSource = s.name; void laneWave(); });
+      row.append(lane, name, mk('M', 'mute', () => s.mute, () => { s.mute = !s.mute; }), mk('S', 'solo', () => s.solo, () => { s.solo = !s.solo; }), vol);
+      list.append(row);
+    }
+    $('stems-note').textContent = tracks.length ? 'Mute and solo change what plays (the chart, analysis and export keep the song). The radio picks the waveform shown in the lanes.' : 'Only the song so far. Separate voice and background, or load stems, on the Sources tab: they appear here.';
+  };
+  let remixTimer = 0;
+  const remix = () => {
+    clearTimeout(remixTimer);
+    remixTimer = window.setTimeout(async () => {
+      const soloed = strips.some((s) => s.solo);
+      const on = strips.filter((s) => (soloed ? s.solo : !s.mute) && s.vol > 0);
+      if (on.length === 1 && on[0].name === 'song (mix)' && on[0].vol === 1) { await d.audio.listen(null); return; }
+      if (!on.length) { d.status('Everything is muted.'); return; }
+      try {
+        const bufs = (await Promise.all(on.map(bufferOf))).filter((b): b is AudioBuffer => !!b);
+        const len = Math.max(...bufs.map((b) => b.length)), rate = bufs[0].sampleRate;
+        const off = new OfflineAudioContext(2, len, rate);
+        on.forEach((s, i) => { const src = off.createBufferSource(); src.buffer = bufs[i]; const g = off.createGain(); g.gain.value = s.vol; src.connect(g).connect(off.destination); src.start(); });
+        const out = await off.startRendering();
+        await d.audio.listen(wav(out), 'audio/wav');
+        d.status(`Playing ${on.map((s) => s.name).join(' + ')}.`);
+      } catch (e) { d.status(`Could not mix the stems: ${(e as Error).message}`); }
+    }, 250);
+  };
+  const laneWave = async () => {
+    const s = strips.find((x) => x.name === laneSource);
+    if (!s || !s.track) { ed.laneWave.env = null; return; }
+    if (!envelopes.has(s.name)) {
+      const b = await bufferOf(s);
+      if (!b) return;
+      const per = Math.round(b.sampleRate * 0.005), ch = b.getChannelData(0), env = new Float32Array(Math.ceil(ch.length / per));
+      let mx = 0;
+      for (let i = 0; i < env.length; i++) { let p = 0; for (let j = i * per; j < Math.min(ch.length, (i + 1) * per); j++) p = Math.max(p, Math.abs(ch[j])); env[i] = p; mx = Math.max(mx, p); }
+      if (mx > 0) for (let i = 0; i < env.length; i++) env[i] /= mx;
+      envelopes.set(s.name, env);
+    }
+    ed.laneWave.env = envelopes.get(s.name)!;
+  };
+  $('cw-on').addEventListener('change', () => { ed.laneWave.on = $<HTMLInputElement>('cw-on').checked; });
+  $('cw-op').addEventListener('input', () => { ed.laneWave.opacity = Number($<HTMLInputElement>('cw-op').value); });
+  $('cw-atk').addEventListener('change', async () => {
+    if ($<HTMLInputElement>('cw-atk').checked) { if (await findSounds()) ed.attackTicks = attacks.map((a) => a.time + SYNC_LEAD_MS); }
+    else ed.attackTicks = [];
+  });
+  d.sources.onTracks(() => { buffers.clear(); envelopes.clear(); renderStems(); });
+
+  // ------------------------------------------------------------------ keep things fresh
+  setInterval(() => { if (mode === 'compose') { drawBar(); renderFeel(); } }, 250);
+  let startMode: EditorMode = 'compose';
+  try { const m = localStorage.getItem('maniamap.editorMode'); if (m === 'timing' || m === 'design') startMode = m; } catch { /* none */ }
+  setMode(startMode);
+
+  return {
+    refresh: () => { loadIfNew(); renderMarks(); renderStems(); drawBar(); lastFeel = ''; renderFeel(); },
+    setMode,
+    exportState: (): ComposeState | null => (state.sections || state.marks.length ? state : null),
+    importState: (j: unknown) => { loadIfNew(); state = sanitize(j); save(); marksChanged(); drawBar(); },
+    songChanged: () => { attacks = []; attacksFor = ''; ed.attackTicks = []; buffers.clear(); envelopes.clear(); state.sections = state.sections ?? null; drawBar(); },
+  };
+}
+
+/** an AudioBuffer as 16-bit PCM WAV */
+export function wav(b: AudioBuffer): Uint8Array {
+  const ch = b.numberOfChannels, n = b.length, rate = b.sampleRate;
+  const out = new DataView(new ArrayBuffer(44 + n * ch * 2));
+  const w = (o: number, s: string) => { for (let i = 0; i < s.length; i++) out.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); out.setUint32(4, 36 + n * ch * 2, true); w(8, 'WAVEfmt '); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, ch, true);
+  out.setUint32(24, rate, true); out.setUint32(28, rate * ch * 2, true); out.setUint16(32, ch * 2, true); out.setUint16(34, 16, true); w(36, 'data'); out.setUint32(40, n * ch * 2, true);
+  const data = Array.from({ length: ch }, (_, c) => b.getChannelData(c));
+  let p = 44;
+  for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) { out.setInt16(p, Math.max(-32767, Math.min(32767, Math.round(data[c][i] * 32767))), true); p += 2; }
+  return new Uint8Array(out.buffer);
+}
