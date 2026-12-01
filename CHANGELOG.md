@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.7.0 — 2026-12-01
 
 ### Editor
 - **Instruments and vocals** (Editor > Sources): where each part starts and stops, to review and correct.
