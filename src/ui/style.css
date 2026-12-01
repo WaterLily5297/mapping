@@ -624,6 +624,8 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .preview-track button { position: absolute; top: 3px; bottom: 3px; min-height: 0; min-width: 14px; padding: 0; border: 0; border-radius: 3px; background: var(--warn); }
 .preview-track[data-preview-track="pitch"] button { background: var(--info); }
 .preview-track[data-preview-track="timbre"] button { background: var(--ok); }
+.preview-track[data-preview-track="collisions"] button { background: var(--bad, #e2626f); }
+[data-preview-row][hidden] { display: none; }
 .preview-track button:hover, .preview-track button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; z-index: 1; }
 .preview-times { grid-column: 2; display: flex; justify-content: space-between; color: var(--muted); font-variant-numeric: tabular-nums; }
 .workbench-details { border-top: 1px solid var(--line-2); padding: 7px 0; }

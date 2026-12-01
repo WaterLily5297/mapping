@@ -107,15 +107,26 @@ export class AudioPlayer {
 
   /** another file (a stem) decoded to mono at ANALYSIS_RATE, without touching what is loaded */
   async decodeMono(bytes: Uint8Array): Promise<Float32Array> {
+    return (await this.decodeChannels(bytes)).mono;
+  }
+
+  /** another file decoded at ANALYSIS_RATE: its mono mix and, for a stereo file, both channels */
+  async decodeChannels(bytes: Uint8Array): Promise<{ mono: Float32Array; stereo: [Float32Array, Float32Array] | null }> {
     this.ctx ??= new AudioContext();
     const buf = await this.ctx.decodeAudioData(bytes.slice().buffer);
     const rate = AudioPlayer.ANALYSIS_RATE;
-    const off = new OfflineAudioContext(1, Math.ceil(buf.duration * rate), rate);
+    const ch = buf.numberOfChannels >= 2 ? 2 : 1;
+    const off = new OfflineAudioContext(ch, Math.ceil(buf.duration * rate), rate);
     const src = off.createBufferSource();
     src.buffer = buf;
     src.connect(off.destination);
     src.start();
-    return (await off.startRendering()).getChannelData(0).slice();
+    const rendered = await off.startRendering();
+    if (ch === 1) return { mono: rendered.getChannelData(0).slice(), stereo: null };
+    const L = rendered.getChannelData(0).slice(), R = rendered.getChannelData(1).slice();
+    const mono = new Float32Array(L.length);
+    for (let i = 0; i < L.length; i++) mono[i] = (L[i] + R[i]) / 2;
+    return { mono, stereo: [L, R] };
   }
 
   /** current time in ms (smooth while playing) */

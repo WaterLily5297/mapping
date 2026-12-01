@@ -30,6 +30,7 @@ import { musicRole } from '../automap/musicchart';
 import { hasLaneModel } from '../automap/learnedlanes';
 import type { ComposeOptions } from './composeworker';
 import { drawPreviewTimeline } from './previewtimeline';
+import type { StrictCollision, StrictResult } from '../automap/strictaudio';
 
 export interface ComposeDeps {
   editor: Editor;
@@ -147,7 +148,34 @@ export function initCompose(d: ComposeDeps) {
 
   const instruments = $<HTMLInputElement>('gen-instruments');
   const learnedLanes = $<HTMLInputElement>('gen-learned-lanes');
-  const showLaneOption = () => { $('gen-learned-wrap').hidden = !instruments.checked || !hasLaneModel(getKeys(ed.map)); };
+  const strictBox = $<HTMLInputElement>('gen-strict');
+  const showLaneOption = () => { $('gen-learned-wrap').hidden = !instruments.checked || strictBox.checked || !hasLaneModel(getKeys(ed.map)); };
+
+  // strict audio: every sound, its own millisecond and length, the lane of its stereo position
+  let strictSent = '';
+  type StrictReply = { osu: string; stars: number; report: StrictResult['report']; collisions: StrictCollision[] };
+  const strictSources = () => {
+    if ($<HTMLSelectElement>('gen-strict-from').value === 'stems') {
+      const stems = d.sources.tracks().filter((t) => t.analysis && !excludedStems.has(t));
+      if (stems.length) return { key: stems.map((t) => `${t.name}:${t.analysis!.pcm.length}:${t.analysis!.left ? 2 : 1}`).join(','), audio: stems.map((t) => ({ name: t.name, pcm: t.analysis!.pcm, rate: t.analysis!.rate, left: t.analysis!.left, right: t.analysis!.right })) };
+      d.status('No stems are included in the mixer: using the mix.');
+    }
+    return { key: 'mix', audio: [{ name: 'mix', pcm: d.audio.samples!, rate: 22050, left: d.audio.stereo?.[0], right: d.audio.stereo?.[1] }] };
+  };
+  const runStrict = async (sc: { lo: number; hi: number }): Promise<StrictReply> => {
+    const src = strictSources(), sens = Number($<HTMLInputElement>('gen-sens').value);
+    const key = `${songKey()}|${sens}|${src.key}`;
+    const msg = {
+      type: 'strict', key, sensitivity: sens,
+      opts: { keys: getKeys(ed.map), holdFromMs: Number($<HTMLInputElement>('gen-strict-hold').value) || 100, centre: $<HTMLSelectElement>('gen-strict-centre').value as 'left' | 'right', range: sc, timing: redLines(ed.map).map((r) => ({ time: r.time, beatLength: r.beatLength, meter: r.meter })) },
+    };
+    if (strictSent !== key) d.status('Finding every sound and its stereo position…');
+    let r: StrictReply;
+    try { r = await call<StrictReply>(strictSent === key ? msg : { ...msg, audio: src.audio }); }
+    catch (e) { if ((e as Error).message !== 'need-audio') throw e; r = await call<StrictReply>({ ...msg, audio: src.audio }); }
+    strictSent = key;
+    return r;
+  };
   const findMusic = async (): Promise<boolean> => {
     const pcm = d.audio.samples;
     if (!pcm) { d.status('Open the song\'s audio first.'); return false; }
@@ -357,26 +385,46 @@ export function initCompose(d: ComposeDeps) {
     priority: state.marks,
     range: sc,
   });
-  type GenResult = { instruments: boolean; name: string; osu: string; stars: number; report: { chosen: number; directionKept: number; directionSteps: number; moved: number; dropped: number }; notes?: Note[] };
-  const generate = async (sc: { lo: number; hi: number }, variants?: { name: string; patch: Partial<SoundDrivenOptions> }[]) => {
-    const useMusic = instruments.checked;
+  type GenResult = {
+    instruments: boolean; name: string; osu: string; stars: number; notes?: Note[];
+    report: { chosen: number; directionKept: number; directionSteps: number; moved: number; dropped: number };
+    /** strict audio mode: what was found and the sounds not written */
+    strict?: { report: StrictResult['report']; collisions: StrictCollision[] };
+  };
+  type Generated = GenResult & { notes: Note[]; keys: number; targetStars: number; music: MusicMap | null; lead: number };
+  const generate = async (sc: { lo: number; hi: number }, variants?: { name: string; patch: Partial<SoundDrivenOptions> }[]): Promise<Generated[] | null> => {
     const audio = d.audio.samples;
+    if (strictBox.checked) {
+      if (!audio) { d.status('Open the song\'s audio first.'); return null; }
+      const keys = getKeys(ed.map), r = await runStrict(sc);
+      // the pitch-jump and timbre markers come from the instrument analysis
+      await findMusic().catch(() => false);
+      if (d.audio.samples !== audio || !strictBox.checked || keys !== getKeys(ed.map)) return null;
+      d.status(`Strict audio: ${r.report.notes} notes from ${r.report.sounds} sounds${r.report.collisions ? `, ${r.report.collisions} collision${r.report.collisions === 1 ? '' : 's'} shown on the preview timeline` : ''}.`);
+      return [{
+        name: 'Strict audio', instruments: true, osu: r.osu, stars: r.stars, keys, targetStars: r.stars, music, lead: 0,
+        report: { chosen: r.report.notes, directionKept: 0, directionSteps: 0, moved: 0, dropped: r.report.collisions },
+        strict: { report: r.report, collisions: r.collisions },
+        notes: parseOsu(r.osu).notes.filter((n) => n.time >= Math.round(sc.lo) && n.time <= sc.hi),
+      }];
+    }
+    const useMusic = instruments.checked;
     if (!(await (useMusic ? findMusic() : findSounds())) || d.audio.samples !== audio) return null;
     const currentMusic = music;
     const opts = options(sc);
     const r = await call<{ results: GenResult[] }>({ type: 'generate', instruments: useMusic, opts, variants });
     if (d.audio.samples !== audio || instruments.checked !== useMusic || opts.keys !== getKeys(ed.map)
       || (useMusic && (currentMusic !== music || opts.learnedLanes !== learnedLanes.checked))) return null;
-    return r.results.map((x) => ({ ...x, instruments: useMusic, keys: opts.keys, targetStars: opts.stars, music: useMusic ? currentMusic : null, notes: parseOsu(x.osu).notes.filter((n) => n.time >= Math.round(sc.lo + SYNC_LEAD_MS) && n.time <= sc.hi) }));
+    return r.results.map((x) => ({ ...x, instruments: useMusic, keys: opts.keys, targetStars: opts.stars, music: useMusic ? currentMusic : null, lead: SYNC_LEAD_MS, notes:  parseOsu(x.osu).notes.filter((n) => n.time >= Math.round(sc.lo + SYNC_LEAD_MS) && n.time <= sc.hi) }));
   };
-  const apply = (notes: Note[], sc: { lo: number; hi: number }, label: string, exactHolds: boolean) => {
+  const apply = (notes: Note[], sc: { lo: number; hi: number }, label: string, exactHolds: boolean, lead = SYNC_LEAD_MS) => {
     const gen: Beatmap = { ...ed.map, notes } as Beatmap;
-    const r = mergeRange(ed.map, gen, Math.round(sc.lo + SYNC_LEAD_MS), Math.round(sc.hi), 4, { exactHolds });
+    const r = mergeRange(ed.map, gen, Math.round(sc.lo + lead), Math.round(sc.hi), 4, { exactHolds });
     ed.commit(r.map, `${label}: ${r.added} notes from the song's sounds${r.removed ? `, ${r.removed} replaced` : ''}${r.dropped ? `, ${r.dropped} left out where notes stay` : ''}. Ctrl+Z undoes it.`);
     ed.ghostNotes = [];
   };
   const timeline = $('gen-timeline');
-  let preview: { notes: Note[]; sc: { lo: number; hi: number }; instruments: boolean } | null = null;
+  let preview: { notes: Note[]; sc: { lo: number; hi: number }; instruments: boolean; lead: number } | null = null;
   let previewRequest = 0;
   const clearPreview = () => {
     previewRequest++;
@@ -386,16 +434,23 @@ export function initCompose(d: ComposeDeps) {
     timeline.hidden = true;
     timeline.style.setProperty('--preview-cursor-visible', 'hidden');
   };
-  const describe = (x: GenResult) => `${x.notes?.length ?? 0} notes (★ ${x.stars.toFixed(2)} for these notes alone), direction kept ${x.report.directionSteps ? Math.round((x.report.directionKept / x.report.directionSteps) * 100) : 100}%`;
-  const showPreview = (r: GenResult & { notes: Note[]; keys: number; targetStars: number; music: MusicMap | null }, sc: { lo: number; hi: number }) => {
-    preview = { notes: r.notes, sc, instruments: r.instruments };
+  const describe = (x: GenResult) => x.strict ? describeStrict(x.strict.report, x.notes?.length ?? 0, x.stars) : `${x.notes?.length ?? 0} notes (★ ${x.stars.toFixed(2)} for these notes alone), direction kept ${x.report.directionSteps ? Math.round((x.report.directionKept / x.report.directionSteps) * 100) : 100}%`;
+  const describeStrict = (s: StrictResult['report'], notes: number, stars: number) => {
+    const K = s.perLane.length;
+    const centre = K % 2 ? `lane ${(K + 1) / 2}` : `lane ${$<HTMLSelectElement>('gen-strict-centre').value === 'left' ? K / 2 : K / 2 + 1} (no middle lane in ${K}K)`;
+    return `${notes} notes from ${s.sounds} sounds (★ ${stars.toFixed(2)}, not targeted), ${s.holds} holds at their measured length; `
+      + `${s.centred} centred → ${centre}${s.mono ? '. Mono audio: no stereo position, so every sound is centred' : ''}; `
+      + `${s.collisions ? `${s.collisions} sound${s.collisions === 1 ? '' : 's'} not written: ${s.collisions === 1 ? 'its' : 'their'} lane was still taken (Collisions on the timeline)` : 'no collisions'}`;
+  };
+  const showPreview = (r: Generated, sc: { lo: number; hi: number }) => {
+    preview = { notes: r.notes, sc, instruments: r.instruments, lead: r.lead };
     scope = sc;
     ed.ghostNotes = r.notes;
     $('gen-note').textContent = `Preview ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}: ${describe(r)}. Outlined in the lanes; Regenerate puts it in.`;
     drawPreviewTimeline(timeline, sc, r.notes, r.keys, r.targetStars, r.music, d.fmtTime, (time) => {
       ed.seek(Math.max(0, time));
       if (!d.audio.playing) void d.audio.toggle().catch((err: Error) => d.status(err.message));
-    });
+    }, r.strict?.collisions);
     drawBar();
   };
   $('gen-preview').addEventListener('click', async () => {
@@ -413,12 +468,18 @@ export function initCompose(d: ComposeDeps) {
     try {
       const result = preview ?? (await generate(sc))?.[0];
       if (!result?.notes) return;
-      apply(result.notes, sc, `Regenerated ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, result.instruments);
+      apply(result.notes, sc, `Regenerated ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, result.instruments, result.lead);
       clearPreview(); drawBar();
     } catch (e) { d.status(`Generation failed: ${(e as Error).message}`); }
   });
   $('gen-cancel').addEventListener('click', () => { clearPreview(); drawBar(); });
-  for (const control of [$('gen-scope'), learnedLanes]) control.addEventListener('change', () => { clearPreview(); $('ps-list').innerHTML = ''; drawBar(); });
+  for (const control of [$('gen-scope'), learnedLanes, $('gen-strict-hold'), $('gen-strict-centre'), $('gen-strict-from')]) control.addEventListener('change', () => { clearPreview(); $('ps-list').innerHTML = ''; drawBar(); });
+  strictBox.addEventListener('change', () => {
+    if (strictBox.checked && instruments.checked) { instruments.checked = false; }
+    $('gen-strict-opts').hidden = !strictBox.checked;
+    $('gen-target').hidden = strictBox.checked;
+    showLaneOption(); clearPreview(); $('ps-list').innerHTML = ''; drawBar();
+  });
   $('gen-find').addEventListener('click', () => { attacksFor = ''; void findSounds(); });
   for (const id of ['gen-wa', 'gen-wt', 'gen-wv']) $(id).addEventListener('input', () => { $(`${id}-v`).textContent = Number($<HTMLInputElement>(id).value).toFixed(1); });
 
@@ -431,6 +492,7 @@ export function initCompose(d: ComposeDeps) {
   ];
   $('ps-cands').addEventListener('click', async () => {
     const sc = scopeFor('size'); if (!sc) return;
+    if (strictBox.checked) { $('ps-list').textContent = 'Strict audio has one result, every sound as heard: use Preview on the Generate tab.'; return; }
     scope = sc; drawBar();
     $('ps-scope').textContent = `${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`;
     const list = $('ps-list');
@@ -446,7 +508,7 @@ export function initCompose(d: ComposeDeps) {
         const pv = document.createElement('button'); pv.textContent = 'Preview';
         pv.addEventListener('click', (e) => { e.stopPropagation(); previewRequest++; showPreview(r, sc); list.querySelectorAll('.cand').forEach((x) => x.classList.toggle('on', x === row)); });
         const use = document.createElement('button'); use.textContent = 'Use';
-        use.addEventListener('click', (e) => { e.stopPropagation(); apply(r.notes, sc, `${r.name} for ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, r.instruments); clearPreview(); drawBar(); });
+        use.addEventListener('click', (e) => { e.stopPropagation(); apply(r.notes, sc, `${r.name} for ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, r.instruments, r.lead); clearPreview(); drawBar(); });
         row.append(t, pv, use);
         row.addEventListener('click', () => ed.seek(sc.lo));
         list.append(row);
@@ -606,6 +668,7 @@ export function initCompose(d: ComposeDeps) {
     music = null; musicPending = null; $('gen-music').textContent = '';
   };
   instruments.addEventListener('change', () => {
+    if (instruments.checked && strictBox.checked) { strictBox.checked = false; $('gen-strict-opts').hidden = true; $('gen-target').hidden = false; }
     showLaneOption();
     clearPreview();
     if (instruments.checked && d.audio.samples) void findMusic().catch((e: Error) => d.status(e.message));

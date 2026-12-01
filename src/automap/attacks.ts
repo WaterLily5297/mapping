@@ -135,6 +135,12 @@ export interface AttackOptions {
    * others still ringing) ('flux'), or both
    */
   detect?: 'rise' | 'flux' | 'both';
+  /**
+   * every attack is a real rise: a beat-tracking onset is kept only where some band's level climbs
+   * over its last 10–50 ms (otherwise the end of a short sound can read as an onset). Strict audio
+   * mode uses it; the other engines keep those onsets for dense textures.
+   */
+  requireRise?: boolean;
 }
 
 export function detectAttacks(pcm: Float32Array, sr: number, o: AttackOptions = {}): Attack[] {
@@ -180,6 +186,7 @@ export function detectAttacks(pcm: Float32Array, sr: number, o: AttackOptions = 
         const e = env[b];
         for (let j = Math.max(1, k - steps(25)); j <= Math.min(n - 2, k + steps(10)); j++) { const sl = e[j + 1] - e[j - 1]; if (sl > d) { d = sl; best = j; bestB = b; } }
       }
+      if (o.requireRise && ![0, 1, 2, 3].some((b) => riseOf[b][best] > 0)) continue;
       cands.push({ k: best, band: bestB, rise: Math.max(riseOf[bestB][best], 3), pre: preLevel(env[bestB], best, steps(50), steps(10)) });
     }
   }

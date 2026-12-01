@@ -1093,7 +1093,7 @@ const phrasesPanel = initPhrasesPanel({
 const sourcesPanel = initSourcesPanel({
   editor,
   samples: () => (audio.samples ? { pcm: audio.samples, rate: AudioPlayer.ANALYSIS_RATE } : null),
-  decodeMono: (bytes) => audio.decodeMono(bytes),
+  decodeChannels: (bytes) => audio.decodeChannels(bytes),
   now: () => Math.round(audio.now()),
   durationMs: () => audio.durationMs,
   setRange: (lo, hi) => { editor.rangeA = Math.round(lo); editor.rangeB = Math.round(hi); renderRange(); },

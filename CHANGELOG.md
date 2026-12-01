@@ -6,6 +6,8 @@
 - **Compose Workbench** brings separation, stem listening, instrument analysis, and preview into one panel alongside the chart. The mixer can exclude individual stems from analysis. Preview markers let you listen to dense sections and suspected pitch jumps.
 - **Cleaner instrument charts** keep sustained pitch changes at their original times, reject brief register flips, and cap dense bursts without moving detected attacks.
 - **Ranked lane placement** learns 4K and 7K arrangements from human charts and keeps the sound-derived notes and direction. Compare both layouts in Compose, where the preview also marks audible changes in timbre.
+- **Strict audio mode** in Compose → Generate. Every detected sound becomes a note at its own millisecond, with holds at their measured length, in the lane of the sound's stereo position (its own left/right energy, equal-power pan law). There is no grid, no thinning to a star target and no patterns. Centred and mono sounds follow a stated rule. A sound that would land in a lane that is still held is not moved and does not shorten the hold: it appears on a new **Collisions** track in the preview, where you can listen to it.
+- **Stereo stems.** Loaded stems and separated parts keep both channels for analysis instead of being decoded to mono.
 - **Six-part separation** in Sources, with stem playback, instrument regions, lead and counter-melody analysis, and a tension curve on the song bar.
 
 ## 1.9.1 — 2026-12-01

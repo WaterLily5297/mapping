@@ -374,6 +374,54 @@ The Falaise preview marked the other stem near 1:29.17, where spectral centroid 
 1,453 Hz and the measured attack shortened from 64 to 2 ms. Near 2:13.29, the drum stem's centroid
 fell from 3,200 to 383 Hz between two attacks. These are estimates from the separated audio.
 
+### Strict audio mode (stereo position → lane)
+
+In Compose → Generate, **Strict audio** is a separate choice from instrument building and Ranked
+lane placement. Nothing in it was fitted to charts (`src/automap/strictaudio.ts`).
+
+- **Every detected sound is a note** at its attack, rounded only to the millisecond that `.osu`
+  stores. There is no grid, no sync lead, no thinning to a star target and no pattern. The star
+  rating is reported, not chosen. Detection uses the attack detector with `requireRise`: a
+  beat-tracking onset is kept only where some frequency band's level actually rises, because the
+  end of a short sound otherwise reads as an onset.
+- **Length.** A sound lasting at least **hold from** (100 ms by default) becomes a hold that ends
+  where its measured sustain ends, 10 dB under its peak. The detector also ends a sustain where
+  another sound starts in the same frequency band, so two overlapping sounds in one band shorten
+  the measured length. That is a limit of the measurement, not a chart decision.
+- **Lane.** For each sound, the bands that carry its attack are measured on the left and right
+  channels: the energy each channel gains over the 50 ms before the attack, so that a sound still
+  ringing does not count. That gives the energy ratio p = (R − L) / (R + L), and the pan position
+  is x = asin(p) · 2/π, the inverse of the equal-power pan law. The keyboard splits −1…1 into equal
+  parts, one per lane, and the sound goes to the lane holding x. Pitch, instrument and role never
+  move it.
+- **Centre and mono.** A sound with |x| < 0.05 (about 0.7 dB between the channels) is centred.
+  With an odd key count it lands in the middle lane. With an even key count there is no middle
+  lane, so all centred sounds go just left of the centre (the default) or just right, as chosen.
+  Mono audio, meaning one channel or two identical ones, makes every sound centred. The preview
+  says so.
+- **Collisions.** When a sound asks for a lane that a hold still occupies, or that already has a
+  note at that millisecond, a valid `.osu` cannot hold both. The later sound is not written. It is
+  not moved to another lane, and the hold is not shortened. The preview gives the count and puts
+  each collision on a **Collisions** track; clicking a marker plays the song from just before the
+  blocking note. Regenerate only adds notes where the chart outside the scope leaves room, and
+  the status line counts any that were left out.
+- **Sources.** By default the sounds come from the song's mix. **Sounds from: included stems**
+  detects them on each stem in the mixer instead, each stem with its own left and right channels.
+  Loaded stereo stems and the separator's stereo parts now keep both channels: they used to be
+  decoded to mono. Their stereo position is measured the same way.
+- The density, suspected pitch-jump and timbre-shift markers stay on the preview timeline. Their
+  instrument analysis runs alongside, without changing the chart.
+
+Tests: `test/strictaudio.test.ts` uses equal-power-panned test tones at known positions, times
+and lengths. The measured pan is within 0.05 of the true position for every sound. Each sound
+lands in its lane at 1K–18K, holds end within 15 ms of the sound's end, the collision is listed
+with the hold that blocked it, and mono input centres every sound.
+`npx tsx scripts/e2e/editor-strict.ts URL` runs a stereo test song through the editor at every
+key count from 1K to 18K. The saved chart equals the generator's output note for note, start
+times have a median error of 1 ms and a maximum of 6 ms against the true sounds, and the
+collision marker plays. One limit: a tone at a band edge (a 220 Hz tone, next to the 200 Hz split)
+was detected 9 ms early, because the zero-phase band filters smear its energy slightly earlier.
+
 ### Editor workspaces: Compose, Timing & SV, Design & Replay
 
 The editor has three workspaces, after osu!stable's top tabs (`src/ui/compose.ts`, `src/ui/timingdesign.ts`). Each shows its own sidebar tabs, and nothing that existed was removed.

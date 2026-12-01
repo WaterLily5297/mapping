@@ -682,12 +682,18 @@
           <div class="row"><button id="wb-separate" hidden>Separate instruments</button><button id="wb-load-stems">Load stems</button><button id="wb-cancel" hidden>Cancel</button></div>
           <p id="wb-sep-note" class="muted small" role="status"></p>
           <label class="chk"><input type="checkbox" id="gen-instruments" /> Build from instruments</label>
+          <label class="chk" title="Every detected sound becomes a note at its own millisecond, in the lane of its stereo position. No grid, no thinning, no patterns."><input type="checkbox" id="gen-strict" /> Strict audio (stereo position → lane)</label>
+          <div id="gen-strict-opts" class="row wrap" hidden>
+            <label title="A sound lasting at least this long becomes a hold ending where it ends">hold from <input id="gen-strict-hold" type="number" min="20" max="2000" step="10" value="100" /> ms</label>
+            <label title="With an even key count there is no middle lane: centred sounds go just left or just right of the centre">centred sounds <select id="gen-strict-centre"><option value="left">left of centre</option><option value="right">right of centre</option></select></label>
+            <label title="The song's mix, or the stems included in the mixer (each with its own left and right channels)">sounds from <select id="gen-strict-from"><option value="mix">the mix</option><option value="stems">included stems</option></select></label>
+          </div>
           <p id="gen-music" class="small muted" aria-live="polite"></p>
         </div>
         <div class="row wrap">
           <label>Scope <select id="gen-scope"><option value="size">Pattern Size at the cursor</option><option value="range">auto-map range</option><option value="priority">Sound Priority marks</option><option value="song">whole song</option></select></label>
         </div>
-        <div class="row wrap">
+        <div id="gen-target" class="row wrap">
           <label>★ <input id="gen-stars" type="number" min="1" max="12" step="0.1" value="4" /></label>
           <label title="How readily a lasting sound becomes a hold">holds <input id="gen-holds" type="range" min="0" max="1" step="0.05" value="0.5" /></label>
         </div>
@@ -699,6 +705,7 @@
             <span>Density</span><div class="preview-track" data-preview-track="density"></div>
             <span>Pitch jumps</span><div class="preview-track" data-preview-track="pitch"></div>
             <span>Timbre shifts</span><div class="preview-track" data-preview-track="timbre"></div>
+            <span data-preview-row="collisions" hidden>Collisions</span><div class="preview-track" data-preview-track="collisions" data-preview-row="collisions" hidden></div>
             <div class="preview-times"><span data-preview-start></span><span data-preview-end></span></div>
           </div>
         </section>
