@@ -174,7 +174,7 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
       const found = await estimate(s.pcm, s.rate);
       change(replaceEvents(set, 'mix-estimate', [{ origin: { kind: 'mix-estimate' }, sources: found }]));
       const n = found.reduce((k, x) => k + x.regions.length, 0);
-      d.status(`Estimated ${n} region${n === 1 ? '' : 's'} from the mix (${found.map((x) => x.source).join(', ') || 'none'}). These are low-confidence estimates at the scale of sections, and the mix cannot tell a voice from a lead instrument: stems or MIDI give better ones.`);
+      d.status(`Estimated ${n} region${n === 1 ? '' : 's'} from the mix (${found.map((x) => x.source).join(', ') || 'none'}). These are low-confidence estimates at the scale of sections, and the mix cannot tell a voice from a lead instrument: Separate voice and background, stems or MIDI give better ones.`);
     } catch (e) { d.status(`Estimating from the mix failed: ${(e as Error).message}`); }
     finally { estimating = false; ($('src-mix') as HTMLButtonElement).disabled = false; }
   });

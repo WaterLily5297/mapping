@@ -12,7 +12,7 @@
  *   and at the scale of sections (a drop, a breakdown, where the bass stops). The mid-range part is
  *   "melody or vocals": a voice and a lead synth look alike here. We tried telling them apart by
  *   pitch movement (vibrato, glides): on real songs instrumental tracks moved as much as sung ones,
- *   so no vocal label is guessed from the mix. Load a vocal stem for that.
+ *   so no vocal label is guessed from the mix. Separate the voice (src/ai/separation.ts) or load a vocal stem for that.
  *
  * Everything here is an acoustic finding. It never changes the chart, and it knows nothing about
  * lanes: the same regions serve 1K and 18K.

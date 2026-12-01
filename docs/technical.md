@@ -114,6 +114,13 @@ The findings change nothing:
 Where findings come from (`src/automap/sources.ts`, `src/core/midi.ts`):
 
 - **Stems** (most reliable). Each stem is decoded to mono 22.05 kHz and its level measured in 20 ms frames. It plays where it is within 35 dB of its own loud parts (95th percentile, and above −70 dBFS), with 6 dB hysteresis. Gaps shorter than *Join gaps under* (0.6 s by default: a breath) are bridged, and regions shorter than 0.25 s dropped. An edge sits halfway through the level's crossing from quiet to playing, and its uncertainty is half that crossing plus half a frame (±20 ms on a clean stem). Confidence is at most 0.95. The stem's name comes from its file name ("Song - Vocals.wav" → vocals). Its onsets are cross-correlated with the song's within ±2 s: an offset is applied only when one lag clearly wins (6 standard deviations above the other lags, and 10% above the next-best peak). On a steady beat a beat early fits as well, so then the stem is taken as it is: stems exported from one session start together.
+- **The voice and the background, separated on this computer** (next most reliable).
+  - What runs: *Separate voice and background* runs Demucs (`scripts/sep/separate.py`, `src/ai/separation.ts`), a separation model by Meta, MIT licence.
+  - Install: it is installed once with *Set up* in the panel or `maniamap setup separation` (`scripts/setup-separation.sh`/`.ps1`: its own Python environment, about 1.3 GB). The `htdemucs_ft` weights come from the authors' Hugging Face repository as safetensors and are kept in the install folder. After that, separation runs offline and nothing is uploaded.
+  - Which model: only the bag's fine-tuned vocal model runs (a quarter of the work). The **background is the song minus the voice**, so the two add up to the song exactly. `--parts all` (command line) runs all four models and also writes drums, bass and other.
+  - Speed: about half the song's length on a 4-core CPU (a 3:40 song in about 2:20; a 20 s clip in 13 s on a GitHub Windows runner), and seconds on an NVIDIA GPU.
+  - Regions: the stems come back as FLAC, are decoded like loaded stems, and get regions labelled *separated from the mix (Demucs htdemucs_ft)*. A separated part plays within 30 dB of its loud parts (a real stem: 35), confidence at most 0.9. *Listen to* plays the voice only or the background only from the same position (analysis, waveform and export keep the song); *Save the stems* downloads both.
+  - **Measured on held-out songs** (`scripts/bench/separation-bench.ts`): SEPARATION_RESULTS
 - **MIDI.** Format 0 and 1 files are read (note on/off, tempo map, track names, programs). Each track is a part, split by channel when a track has several; channel 10 is drums, and unnamed tracks take their General MIDI family. Notes join into regions across rests shorter than the gap setting. Confidence is 0.9, with exact edges. The note starts are lined up with the song's onsets within ±5 s under the same clarity rule; otherwise the file is taken from 0 ms as written.
 - **The mix alone** (low confidence, marked as an estimate).
   - The method is harmonic/percussive separation by median filtering. The mix is resampled to 11.025 kHz and analysed in 93 ms windows with 23 ms hops; the medians run over 17 frames (time) and 17 bins (frequency), with soft masks. No trained model is used.
@@ -124,7 +131,7 @@ Where findings come from (`src/automap/sources.ts`, `src/core/midi.ts`):
   - Confidence is capped at 0.6 for drums, 0.5 for bass and 0.4 for melody or vocals, scaled by how far above the threshold the part plays.
   - The estimate runs in a worker: about 6.5 s for a 6-minute song.
   - What it is good for is section-scale instrumentation: where the drums or the bass stop (a breakdown, an intro). In a dense mix the mid-range part plays almost everywhere.
-  - It does not say which part is a voice. We tried pitch movement (the strongest partial's change per frame, which catches vibrato and glides). It separated a sung line from a steady synth in synthetic tests, but on real songs two instrumental tracks scored as high as a vocal one (share of moving frames 0.54 and 0.47, against 0.46). So the label stays "melody or vocals". For vocals, load a vocal stem, for example from a separation tool you run yourself.
+  - It does not say which part is a voice. We tried pitch movement (the strongest partial's change per frame, which catches vibrato and glides). It separated a sung line from a steady synth in synthetic tests, but on real songs two instrumental tracks scored as high as a vocal one (share of moving frames 0.54 and 0.47, against 0.46). So the label stays "melody or vocals". For the voice, use *Separate voice and background* (above) or load a vocal stem.
 
 Review and correction:
 
@@ -148,6 +155,7 @@ Review and correction:
   - a mix with drums 0–20 s, bass 6–26 s, a sung line 10–18 s and a synth 22–30 s, each found within 1.2 s, with the synth's note changes not taken as drums;
   - MIDI parsing and regions;
   - the record rules.
+- `scripts/e2e/editor-separation.mjs` runs the real separation from the panel at 1K, 4K and 18K on a 40 s excerpt of a held-out test song with its true vocal stem (MUSDB18-HQ, research use, so it is not in the repository): the voice regions agree with the true voice on 97.4% of 20 ms frames; listening, saving the stems and the `.osz` round trip work, and the chart is unchanged. A second editor without separation offers the setup instead. CI (on request) installs separation on Linux and Windows and separates a clip.
 - `scripts/e2e/editor-sources.mjs` runs the whole panel in a browser at 1K, 4K and 18K. It covers estimate, stem, MIDI, accept, correct, rename, use as range, reject, add, and the `.osz` round trip, and checks that the chart is unchanged throughout.
 
 **Auto-map across tempo changes.** With *use the chart's timing* on, Quick rules gets every red line of the chart (presets and target stars alike), so each tempo section is mapped on its own grid, and holds end on the grid in force where they end. Off, a whole-song result uses the generator's own timing and its red lines replace the chart's (SV lines stay). A **range** is always mapped on the chart's timing and never changes it (a chart without red lines needs timing first), and the merge stays inside the range: notes that start and end in it are replaced; notes outside it and holds crossing either edge stay as they are; a new note that would land on or under one of them is left out, and a new hold is cut back to the last grid tick before the range end or the next note in its column (a plain note if less than a tick is left). Nothing else in the chart is cleaned up or moved, and the range must have the chart's key count. All of this works the same from 1K to 18K (`src/tools/timingedit.ts`).
@@ -522,6 +530,7 @@ src/core/timing.ts       red/green lines, snapping, grid ticks, SV lookup
 src/core/midi.ts         standard MIDI files: parts, notes in ms, regions
 src/automap/sources.ts   where parts play: stems, MIDI alignment, the mix estimate (HPSS)
 src/tools/annotations.ts found regions vs the mapper's annotations (records, corrections, saving)
+src/ai/separation.ts     voice/background separation bridge (Demucs, installed separately); scripts/sep/separate.py
 src/tools/transforms.ts  all map tools (pure functions: Beatmap -> new Beatmap)
 src/analysis/patterns.ts pattern classifier (rows -> windows -> rules -> sections)
 src/automap/analysis.ts  FFT, spectral flux, onsets, BPM/offset estimation (no dependencies)
