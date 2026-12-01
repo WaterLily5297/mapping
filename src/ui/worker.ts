@@ -14,6 +14,8 @@ import { fitDifficulty } from '../tools/difficultyfit';
 import { report } from './report';
 import { detectAttacks, type Attack } from '../automap/attacks';
 import { generateSoundDriven } from '../automap/sounddriven';
+import { buildMusicMap, type MusicMap, type PartInput } from '../automap/musicmap';
+import { generateFromMusic } from '../automap/musicchart';
 export type { Report } from './report';
 
 export interface GenRequest {
@@ -44,6 +46,7 @@ export type WorkerIn =
   | { id: number; type: 'analyze'; samples: Float32Array; rate: number; left?: Float32Array; right?: Float32Array }
   | { id: number; type: 'generate'; req: GenRequest }
   | { id: number; type: 'report'; osu: string }
+  | { id: number; type: 'sound-parts'; parts: PartInput[] }
   | { id: number; type: 'fit'; osu: string; stars: number }
   /** sound-driven generation (sounddriven.ts): notes at the song's own attack times, lanes from the sound */
   | { id: number; type: 'sound'; keys: number; stars: number; holds?: number; sensitivity?: number; timing?: TimingPoint[]; metadata: GenRequest['metadata'] };
@@ -51,6 +54,7 @@ export type WorkerIn =
 let analysis: Analysis | null = null;
 /** the song's samples, kept for the sound-driven engine, and its attacks once found (per sensitivity) */
 let song: { mono: Float32Array; rate: number; left?: Float32Array; right?: Float32Array } | null = null;
+let music: MusicMap | null = null;
 let attackCache: { sensitivity: number; attacks: Attack[] } | null = null;
 
 const post = (msg: unknown) => (self as unknown as DedicatedWorkerGlobalScope).postMessage(msg);
@@ -62,6 +66,7 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
       analysis = m.left && m.right ? analyzeStereo(m.left, m.right, m.rate) : analyze(m.samples, m.rate);
       song = { mono: m.samples, rate: m.rate, left: m.left, right: m.right };
       attackCache = null;
+      music = null;
       const t = estimateTempo(analysis);
       const beat = 60000 / t.bpm;
       const lines = TEMPO_CHANGES ? detectTiming(analysis) : [];
@@ -77,13 +82,23 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
       });
       if (r.metadata.version) res.map.metadata.set('Version', r.metadata.version);
       post({ id: m.id, ok: true, reached: res.reached, report: report(res.map, { layout: r.layout }) });
+    } else if (m.type === 'sound-parts') {
+      music = buildMusicMap(m.parts);
+      post({ id: m.id, ok: true });
     } else if (m.type === 'sound') {
       if (!song || !analysis) throw new Error('load a song first');
+      const opts = { keys: m.keys, stars: m.stars, holds: m.holds, timing: m.timing?.filter((t) => t.uninherited) ?? detectTiming(analysis), metadata: m.metadata };
+      if (music) {
+        const r = generateFromMusic(music, opts);
+        const { events: attacks, chosen, melodyDirectionKept: directionKept, melodySteps: directionSteps } = r.report;
+        post({ id: m.id, ok: true, reached: Math.abs(r.stars - m.stars) <= 0.15, report: report(r.map), sound: { attacks, chosen, directionKept, directionSteps, instruments: true } });
+        return;
+      }
       const sens = m.sensitivity ?? 0.5;
       if (!attackCache || attackCache.sensitivity !== sens) {
         attackCache = { sensitivity: sens, attacks: detectAttacks(song.mono, song.rate, { left: song.left, right: song.right, sensitivity: sens, detect: 'both', timeFrom: 'band', timePoint: 'slope' }) };
       }
-      const r = generateSoundDriven(attackCache.attacks, { keys: m.keys, stars: m.stars, holds: m.holds, timing: m.timing?.filter((t) => t.uninherited) ?? detectTiming(analysis), metadata: m.metadata, durationMs: analysis.durationMs });
+      const r = generateSoundDriven(attackCache.attacks, { ...opts, durationMs: analysis.durationMs });
       if (m.metadata.version) r.map.metadata.set('Version', m.metadata.version);
       post({ id: m.id, ok: true, reached: Math.abs(r.stars - m.stars) <= 0.15, report: report(r.map), sound: { ...r.report, attacks: attackCache.attacks.length } });
     } else if (m.type === 'report') {

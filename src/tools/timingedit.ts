@@ -162,9 +162,10 @@ export interface RangeMergeResult {
  * is, including holds that start before the range or end after it. A generated note is placed only if
  * its head is free in its column (no staying note or hold at that time); a generated hold is cut back
  * to the last 1/divisor grid tick (of the chart's red line in force there) at or before hi or before the next staying note in its column, and
- * becomes a plain note if less than one step is left. Timing points are not touched.
+ * becomes a plain note if less than one step is left. With exactHolds, incompatible holds are skipped.
+ * Timing points are not touched.
  */
-export function mergeRange(map: Beatmap, gen: Beatmap, lo: number, hi: number, divisor = 4, opts: { keepExisting?: boolean } = {}): RangeMergeResult {
+export function mergeRange(map: Beatmap, gen: Beatmap, lo: number, hi: number, divisor = 4, opts: { keepExisting?: boolean; exactHolds?: boolean } = {}): RangeMergeResult {
   const keys = getKeys(map);
   const step = stepAt(map, divisor), floorTick = floorToGrid(map, divisor);
   const inR = (t: number) => t >= lo && t <= hi;
@@ -186,9 +187,10 @@ export function mergeRange(map: Beatmap, gen: Beatmap, lo: number, hi: number, d
     if (covered(col, g.time)) { dropped++; continue; }
     if (g.endTime !== undefined) {
       const s = step(g.time);
-      // the hold must end before the next staying note (one step clear) and inside the range
-      const limit = Math.min(hi, nextAfter(col, g.time) - s);
+      // Grid-based merges reserve a full step. Instrument holds keep their measured end.
+      const limit = Math.min(hi, nextAfter(col, g.time) - (opts.exactHolds ? 1 : s));
       if (g.endTime > limit) {
+        if (opts.exactHolds) { dropped++; continue; }
         const end = floorTick(limit);
         if (end - g.time >= s - 0.5) g.endTime = end;
         else delete g.endTime;

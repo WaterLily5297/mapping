@@ -25,6 +25,9 @@ import { parseOsu, getKeys, type Note, type Beatmap } from '../core/beatmap';
 import { redLines } from '../core/timing';
 import { mergeRange } from '../tools/timingedit';
 import type { SongTrack } from './sourcespanel';
+import { tensionAt, windowAt, type MusicMap, type PartInput, type SuspectedPitchJump } from '../automap/musicmap';
+import { musicRole } from '../automap/musicchart';
+import { drawPreviewTimeline } from './previewtimeline';
 
 export interface ComposeDeps {
   editor: Editor;
@@ -60,6 +63,9 @@ export function initCompose(d: ComposeDeps) {
   let state: ComposeState = { sections: null, marks: [] };
   let attacks: Attack[] = [];
   let attacksFor = '';
+  let music: MusicMap | null = null;
+  let musicPending: Promise<MusicMap> | null = null;
+  const excludedStems = new Set<SongTrack>();
   let size: PatternSize = 'bar';
 
   // ------------------------------------------------------------------ persistence (per chart, and in the .osz)
@@ -69,6 +75,7 @@ export function initCompose(d: ComposeDeps) {
   const loadIfNew = () => {
     const id = chartId();
     if (id === loadedFor) return;
+    if (loadedFor) clearPreview();
     loadedFor = id;
     state = { sections: null, marks: [] };
     try { const raw = localStorage.getItem(id); if (raw) state = sanitize(JSON.parse(raw)); } catch { /* none */ }
@@ -83,13 +90,19 @@ export function initCompose(d: ComposeDeps) {
   };
 
   // ------------------------------------------------------------------ workspaces
+  const workbenchToggle = $('workbench-toggle');
+  workbenchToggle.addEventListener('click', () => {
+    const open = document.body.dataset.workbench !== 'open';
+    document.body.dataset.workbench = open ? 'open' : '';
+    workbenchToggle.setAttribute('aria-expanded', String(open));
+  });
   const setMode = (m: EditorMode) => {
     mode = m;
     document.querySelectorAll<HTMLElement>('#modebar [data-editor-mode]').forEach((b) => b.classList.toggle('on', b.dataset.editorMode === m));
     document.querySelectorAll<HTMLElement>('#tabs [data-tab]').forEach((b) => { b.hidden = !MODE_TABS[m].includes(b.dataset.tab!); });
     const active = document.querySelector<HTMLElement>('#tabs [data-tab].active');
     if (!active || active.hidden) d.showTab(MODE_TABS[m][0]);
-    $('rightpanel').hidden = m !== 'compose';
+    $('rightpanel').hidden = workbenchToggle.hidden = m !== 'compose';
     $('mode-hint').textContent = m === 'compose' ? 'Charting, the song\'s structure and sound' : m === 'timing' ? 'Red lines, meter, snap and scroll speed' : 'Song setup, background, playtest and replays';
     document.body.dataset.workspace = m;
     try { localStorage.setItem('maniamap.editorMode', m); } catch { /* none */ }
@@ -130,6 +143,35 @@ export function initCompose(d: ComposeDeps) {
     return true;
   };
 
+  const instruments = $<HTMLInputElement>('gen-instruments');
+  const findMusic = async (): Promise<boolean> => {
+    const pcm = d.audio.samples;
+    if (!pcm) { d.status('Open the song\'s audio first.'); return false; }
+    if (music) return true;
+    const tracks = d.sources.tracks().filter((track) => track.analysis);
+    const parts = tracks.flatMap((t) => excludedStems.has(t) ? [] : [t.analysis!]);
+    if (tracks.length && !parts.length) { $('gen-music').textContent = 'Include a stem in the mixer to analyse it.'; return false; }
+    // A loaded stem takes precedence where the separator supplied the same instrument.
+    const inputs = parts.filter((p) => p.source === 'stem' || !parts.some((q) => q.source === 'stem' && q.instrument === p.instrument));
+    const fallback: PartInput = { instrument: 'other', pcm, rate: 22050, left: d.audio.stereo?.[0], right: d.audio.stereo?.[1], source: 'mix-guess' };
+    if (!musicPending) {
+      $('gen-music').textContent = inputs.length ? 'Analysing instrument stems…' : 'Estimating instruments from the mix…';
+      musicPending = call<{ music: MusicMap }>({ type: 'music', parts: inputs.length ? inputs : [fallback] }).then((r) => r.music);
+    }
+    const pending = musicPending;
+    try {
+      const result = await pending;
+      if (musicPending !== pending) return music === result;
+      music = result;
+      if (!state.sections && d.getAnalysis()) analyzeSongSections();
+      drawBar();
+      return true;
+    } catch (e) {
+      if (musicPending === pending) $('gen-music').textContent = `Instrument analysis failed. ${(e as Error).message}`;
+      throw e;
+    } finally { if (musicPending === pending) musicPending = null; }
+  };
+
   // ------------------------------------------------------------------ sections and the song bar
   const beatAt = (t: number) => { const reds = redLines(ed.map); let r = reds[0]; for (const x of reds) { if (x.time <= t) r = x; else break; } return r ? { time: r.time, beat: r.beatLength, meter: r.meter || 4 } : { time: 0, beat: 500, meter: 4 }; };
   const analyzeSongSections = () => {
@@ -158,7 +200,12 @@ export function initCompose(d: ComposeDeps) {
     c.fillRect(0, 0, W, H);
     const dur = d.audio.durationMs;
     if (!dur) { c.fillStyle = '#8a94a8'; c.font = '11px system-ui'; c.fillText('Open a song to see its sections', 8, 20); return; }
-    const parts = d.sources.parts();
+    const parts = [...d.sources.parts(), ...(music?.windows.flatMap((w) => w.active.map((source) => ({ source, t0: w.t0, t1: w.t1 }))) ?? [])];
+    if (music) {
+      c.beginPath();
+      music.tension.values.forEach((v, i) => c.lineTo(barX(i * music!.tension.stepMs), H - 7 - v * 10));
+      c.strokeStyle = '#8fd6a4'; c.stroke();
+    }
     for (const [i, s] of (state.sections ?? []).entries()) {
       const x0 = barX(s.t0), x1 = barX(s.t1);
       c.fillStyle = SECTION_COLORS[(s.letter.charCodeAt(0) - 65 + SECTION_COLORS.length) % SECTION_COLORS.length];
@@ -171,7 +218,7 @@ export function initCompose(d: ComposeDeps) {
       c.font = '600 11px system-ui';
       if (x1 - x0 > 30) c.fillText(`${s.name} ${s.letter}`, x0 + 4, 14, x1 - x0 - 8);
       // the parts playing through most of the section
-      const here = [...new Set(parts.filter((p) => Math.min(p.t1, s.t1) - Math.max(p.t0, s.t0) > 0.4 * (s.t1 - s.t0)).map((p) => p.source))];
+      const here = [...new Set(parts.filter((p) => Math.min(p.t1, s.t1) - Math.max(p.t0, s.t0) > 0.4 * (s.t1 - s.t0)).map((p) => p.source === 'vocal' ? 'vocals' : p.source))];
       if (here.length && x1 - x0 > 40) { c.fillStyle = '#b9c2d6'; c.font = '10px system-ui'; c.fillText(here.slice(0, 4).join(' · '), x0 + 4, 31, x1 - x0 - 8); }
       void i;
     }
@@ -305,41 +352,67 @@ export function initCompose(d: ComposeDeps) {
     priority: state.marks,
     range: sc,
   });
-  type GenResult = { name: string; osu: string; stars: number; report: { chosen: number; directionKept: number; directionSteps: number; moved: number; dropped: number }; notes?: Note[] };
+  type GenResult = { instruments: boolean; name: string; osu: string; stars: number; report: { chosen: number; directionKept: number; directionSteps: number; moved: number; dropped: number }; notes?: Note[] };
   const generate = async (sc: { lo: number; hi: number }, variants?: { name: string; patch: Partial<SoundDrivenOptions> }[]) => {
-    if (!(await findSounds())) return null;
-    const r = await call<{ results: GenResult[] }>({ type: 'generate', opts: options(sc), variants });
-    return r.results.map((x) => ({ ...x, notes: parseOsu(x.osu).notes.filter((n) => n.time >= sc.lo - 1 + SYNC_LEAD_MS && n.time <= sc.hi) }));
+    const useMusic = instruments.checked;
+    const audio = d.audio.samples;
+    if (!(await (useMusic ? findMusic() : findSounds())) || d.audio.samples !== audio) return null;
+    const currentMusic = music;
+    const opts = options(sc);
+    const r = await call<{ results: GenResult[] }>({ type: 'generate', instruments: useMusic, opts, variants });
+    if (d.audio.samples !== audio || instruments.checked !== useMusic || (useMusic && currentMusic !== music)) return null;
+    return r.results.map((x) => ({ ...x, instruments: useMusic, keys: opts.keys, targetStars: opts.stars, jumps: useMusic ? currentMusic?.suspectedJumps : undefined, notes: parseOsu(x.osu).notes.filter((n) => n.time >= Math.round(sc.lo + SYNC_LEAD_MS) && n.time <= sc.hi) }));
   };
-  const apply = (notes: Note[], sc: { lo: number; hi: number }, label: string) => {
+  const apply = (notes: Note[], sc: { lo: number; hi: number }, label: string, exactHolds: boolean) => {
     const gen: Beatmap = { ...ed.map, notes } as Beatmap;
-    const r = mergeRange(ed.map, gen, Math.round(sc.lo + SYNC_LEAD_MS), Math.round(sc.hi), 4);
+    const r = mergeRange(ed.map, gen, Math.round(sc.lo + SYNC_LEAD_MS), Math.round(sc.hi), 4, { exactHolds });
     ed.commit(r.map, `${label}: ${r.added} notes from the song's sounds${r.removed ? `, ${r.removed} replaced` : ''}${r.dropped ? `, ${r.dropped} left out where notes stay` : ''}. Ctrl+Z undoes it.`);
     ed.ghostNotes = [];
   };
-  let preview: { notes: Note[]; sc: { lo: number; hi: number } } | null = null;
+  const timeline = $('gen-timeline');
+  let preview: { notes: Note[]; sc: { lo: number; hi: number }; instruments: boolean } | null = null;
+  let previewRequest = 0;
+  const clearPreview = () => {
+    previewRequest++;
+    if (preview) $('gen-note').textContent = '';
+    preview = scope = null;
+    ed.ghostNotes = [];
+    timeline.hidden = true;
+    timeline.style.setProperty('--preview-cursor-visible', 'hidden');
+  };
   const describe = (x: GenResult) => `${x.notes?.length ?? 0} notes (★ ${x.stars.toFixed(2)} for these notes alone), direction kept ${x.report.directionSteps ? Math.round((x.report.directionKept / x.report.directionSteps) * 100) : 100}%`;
+  const showPreview = (r: GenResult & { notes: Note[]; keys: number; targetStars: number; jumps?: SuspectedPitchJump[] }, sc: { lo: number; hi: number }) => {
+    preview = { notes: r.notes, sc, instruments: r.instruments };
+    scope = sc;
+    ed.ghostNotes = r.notes;
+    $('gen-note').textContent = `Preview ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}: ${describe(r)}. Outlined in the lanes; Regenerate puts it in.`;
+    drawPreviewTimeline(timeline, sc, r.notes, r.keys, r.targetStars, r.jumps, d.fmtTime, (time) => {
+      ed.seek(Math.max(0, time));
+      if (!d.audio.playing) void d.audio.toggle().catch((err: Error) => d.status(err.message));
+    });
+    drawBar();
+  };
   $('gen-preview').addEventListener('click', async () => {
     const sc = scopeFor($<HTMLSelectElement>('gen-scope').value); if (!sc) return;
+    clearPreview();
+    const request = previewRequest;
     scope = sc; drawBar();
     try {
       const r = await generate(sc);
-      if (!r) return;
-      preview = { notes: r[0].notes, sc };
-      ed.ghostNotes = r[0].notes;
-      $('gen-note').textContent = `Preview ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}: ${describe(r[0] as GenResult & { notes: Note[] })}. Outlined in the lanes; Regenerate puts it in.`;
+      if (r && request === previewRequest) showPreview(r[0], sc);
     } catch (e) { d.status(`Generation failed: ${(e as Error).message}`); }
   });
   $('gen-apply').addEventListener('click', async () => {
     const sc = preview?.sc ?? scopeFor($<HTMLSelectElement>('gen-scope').value); if (!sc) return;
     try {
-      const notes = preview?.notes ?? (await generate(sc))?.[0].notes;
-      if (!notes) return;
-      apply(notes, sc, `Regenerated ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`);
-      preview = null; scope = null; drawBar();
+      const result = preview ?? (await generate(sc))?.[0];
+      if (!result?.notes) return;
+      apply(result.notes, sc, `Regenerated ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, result.instruments);
+      clearPreview(); drawBar();
     } catch (e) { d.status(`Generation failed: ${(e as Error).message}`); }
   });
-  $('gen-cancel').addEventListener('click', () => { preview = null; ed.ghostNotes = []; scope = null; $('gen-note').textContent = ''; drawBar(); });
+  $('gen-cancel').addEventListener('click', () => { clearPreview(); drawBar(); });
+  $('gen-scope').addEventListener('change', () => { clearPreview(); drawBar(); });
   $('gen-find').addEventListener('click', () => { attacksFor = ''; void findSounds(); });
   for (const id of ['gen-wa', 'gen-wt', 'gen-wv']) $(id).addEventListener('input', () => { $(`${id}-v`).textContent = Number($<HTMLInputElement>(id).value).toFixed(1); });
 
@@ -365,16 +438,16 @@ export function initCompose(d: ComposeDeps) {
         row.className = 'item cand';
         const t = document.createElement('span'); t.className = 'grow'; t.textContent = `${r.name}: ${describe(r)}`;
         const pv = document.createElement('button'); pv.textContent = 'Preview';
-        pv.addEventListener('click', (e) => { e.stopPropagation(); ed.ghostNotes = r.notes; list.querySelectorAll('.cand').forEach((x) => x.classList.toggle('on', x === row)); });
+        pv.addEventListener('click', (e) => { e.stopPropagation(); previewRequest++; showPreview(r, sc); list.querySelectorAll('.cand').forEach((x) => x.classList.toggle('on', x === row)); });
         const use = document.createElement('button'); use.textContent = 'Use';
-        use.addEventListener('click', (e) => { e.stopPropagation(); apply(r.notes, sc, `${r.name} for ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`); scope = null; drawBar(); });
+        use.addEventListener('click', (e) => { e.stopPropagation(); apply(r.notes, sc, `${r.name} for ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, r.instruments); clearPreview(); drawBar(); });
         row.append(t, pv, use);
         row.addEventListener('click', () => ed.seek(sc.lo));
         list.append(row);
       }
     } catch (e) { list.textContent = `Failed: ${(e as Error).message}`; }
   });
-  $('ps-clear').addEventListener('click', () => { ed.ghostNotes = []; $('ps-list').innerHTML = ''; scope = null; drawBar(); });
+  $('ps-clear').addEventListener('click', () => { clearPreview(); $('ps-list').innerHTML = ''; drawBar(); });
 
   /** the patterns that emerged in the chart around the scope (the classifier's reading, not templates) */
   const renderEmerged = () => {
@@ -447,22 +520,39 @@ export function initCompose(d: ComposeDeps) {
   };
   const renderStems = () => {
     const tracks = d.sources.tracks();
-    strips = [{ name: 'song (mix)', track: null, mute: false, solo: false, vol: 1 }, ...tracks.map((t) => strips.find((s) => s.name === t.name) ?? { name: t.name, track: t, mute: true, solo: false, vol: 1 })];
+    strips = [strips.find((s) => s.track === null) ?? { name: 'song (mix)', track: null, mute: false, solo: false, vol: 1 }, ...tracks.map((t) => ({ mute: true, solo: false, vol: 1, ...strips.find((s) => s.track === t), name: t.name, track: t }))];
     const list = $('stems-list');
     list.innerHTML = '';
     for (const s of strips) {
       const row = document.createElement('div');
       row.className = 'item stem';
       const name = document.createElement('span'); name.className = 'grow'; name.textContent = s.name;
-      const mk = (label: string, title: string, on: () => boolean, fn: () => void) => { const b = document.createElement('button'); b.textContent = label; b.title = title; b.classList.toggle('on', on()); b.addEventListener('click', () => { fn(); renderStems(); remix(); }); return b; };
+      const mk = (label: string, title: string, on: boolean, toggle: () => void) => {
+        const b = document.createElement('button'); b.textContent = label; b.title = `${title} ${s.name}`;
+        b.setAttribute('aria-label', b.title); b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on);
+        b.addEventListener('click', () => { toggle(); renderStems(); remix(); }); return b;
+      };
       const vol = document.createElement('input'); vol.type = 'range'; vol.min = '0'; vol.max = '1.5'; vol.step = '0.05'; vol.value = String(s.vol); vol.title = 'volume';
       vol.addEventListener('change', () => { s.vol = Number(vol.value); remix(); });
       const lane = document.createElement('input'); lane.type = 'radio'; lane.name = 'lane-wave'; lane.checked = laneSource === s.name; lane.title = 'show this waveform in the lanes';
+      lane.setAttribute('aria-label', `Show ${s.name} waveform`);
+      vol.setAttribute('aria-label', `${s.name} volume`);
       lane.addEventListener('change', () => { laneSource = s.name; void laneWave(); });
-      row.append(lane, name, mk('M', 'mute', () => s.mute, () => { s.mute = !s.mute; }), mk('S', 'solo', () => s.solo, () => { s.solo = !s.solo; }), vol);
+      row.append(lane, name, mk('M', 'Mute', s.mute, () => { s.mute = !s.mute; }), mk('S', 'Solo', s.solo, () => { s.solo = !s.solo; }), vol);
+      const track = s.track;
+      if (track?.analysis) {
+        const include = document.createElement('input'); include.type = 'checkbox'; include.checked = !excludedStems.has(track);
+        include.title = `Use ${s.name} for chart analysis`; include.setAttribute('aria-label', include.title);
+        include.addEventListener('change', () => {
+          if (include.checked) excludedStems.delete(track); else excludedStems.add(track);
+          clearMusic();
+          $('gen-music').textContent = 'Stem selection changed. Preview or regenerate to analyse these stems.';
+        });
+        row.append(include);
+      }
       list.append(row);
     }
-    $('stems-note').textContent = tracks.length ? 'Mute and solo change what plays (the chart, analysis and export keep the song). The radio picks the waveform shown in the lanes.' : 'Only the song so far. Separate voice and background, or load stems, on the Sources tab: they appear here.';
+    $('stems-note').textContent = tracks.length ? 'Mute and solo control playback. The round control shows that waveform. Checkboxes select the stems used for charting.' : 'Separated and loaded stems appear here.';
   };
   let remixTimer = 0;
   const remix = () => {
@@ -471,7 +561,7 @@ export function initCompose(d: ComposeDeps) {
       const soloed = strips.some((s) => s.solo);
       const on = strips.filter((s) => (soloed ? s.solo : !s.mute) && s.vol > 0);
       if (on.length === 1 && on[0].name === 'song (mix)' && on[0].vol === 1) { await d.audio.listen(null); return; }
-      if (!on.length) { d.status('Everything is muted.'); return; }
+      if (!on.length) { d.audio.pause(); d.status('Everything is muted.'); return; }
       try {
         const bufs = (await Promise.all(on.map(bufferOf))).filter((b): b is AudioBuffer => !!b);
         const len = Math.max(...bufs.map((b) => b.length)), rate = bufs[0].sampleRate;
@@ -503,10 +593,49 @@ export function initCompose(d: ComposeDeps) {
     if ($<HTMLInputElement>('cw-atk').checked) { if (await findSounds()) ed.attackTicks = attacks.map((a) => a.time + SYNC_LEAD_MS); }
     else ed.attackTicks = [];
   });
-  d.sources.onTracks(() => { buffers.clear(); envelopes.clear(); renderStems(); });
+  const clearMusic = () => {
+    const hadPreview = !!preview;
+    clearPreview();
+    if (hadPreview) $('gen-note').textContent = 'Preview cleared after the audio or stems changed.';
+    music = null; musicPending = null; $('gen-music').textContent = '';
+  };
+  instruments.addEventListener('change', () => {
+    clearPreview();
+    if (instruments.checked && d.audio.samples) void findMusic().catch((e: Error) => d.status(e.message));
+  });
+  const refreshMusic = () => {
+    clearMusic();
+    if (instruments.checked && d.audio.samples) void findMusic().catch((e: Error) => d.status(e.message));
+  };
+  d.sources.onTracks(() => {
+    const current = d.sources.tracks();
+    for (const track of excludedStems) if (!current.includes(track)) excludedStems.delete(track);
+    buffers.clear(); envelopes.clear(); renderStems(); refreshMusic();
+  });
+  const showMusic = () => {
+    if (!music) return;
+    const time = d.audio.now(), w = windowAt(music, time);
+    const nearest = music.parts.flatMap((part) => part.sounds.filter((s) => Math.abs(s.time - time) <= 100).map((sound) => ({ part, sound })))
+      .sort((a, b) => Math.abs(a.sound.time - time) - Math.abs(b.sound.time - time) || b.sound.salience - a.sound.salience)[0];
+    const heading = music.guessed ? 'Instrument guesses from mix' : 'Instrument stems';
+    const line = w?.main ? `Lead ${w.main} · ${w.relation}${w.second ? ` with ${w.second}` : ''}` : 'No lead detected';
+    const t = nearest?.sound.timbre;
+    const sound = nearest && t ? ` · ${nearest.part.instrument} (${musicRole(w, nearest.part.instrument)}) · ${t.hardness >= 0.5 ? 'hard' : 'soft'} attack ${t.attackMs} ms · brightness ${t.centroid} Hz · decay ${t.decayDbPerS} dB/s · distortion ${Math.round(t.distortion * 100)}%` : '';
+    const text = `${heading} · ${line} · Tension ${Math.round(tensionAt(music, time) * 100)}%${sound}`;
+    if ($('gen-music').textContent !== text) $('gen-music').textContent = text;
+  };
 
   // ------------------------------------------------------------------ keep things fresh
-  setInterval(() => { if (mode === 'compose') { drawBar(); renderFeel(); } }, 250);
+  setInterval(() => {
+    if (mode !== 'compose') return;
+    drawBar(); renderFeel(); showMusic();
+    if (preview) {
+      const { lo, hi } = preview.sc, t = d.audio.now();
+      const inside = t >= lo && t < hi;
+      timeline.style.setProperty('--preview-cursor-visible', inside ? 'visible' : 'hidden');
+      if (inside) timeline.style.setProperty('--preview-cursor', `${(t - lo) * 100 / (hi - lo)}%`);
+    }
+  }, 250);
   let startMode: EditorMode = 'compose';
   try { const m = localStorage.getItem('maniamap.editorMode'); if (m === 'timing' || m === 'design') startMode = m; } catch { /* none */ }
   setMode(startMode);
@@ -516,7 +645,7 @@ export function initCompose(d: ComposeDeps) {
     setMode,
     exportState: (): ComposeState | null => (state.sections || state.marks.length ? state : null),
     importState: (j: unknown) => { loadIfNew(); state = sanitize(j); save(); marksChanged(); drawBar(); },
-    songChanged: () => { attacks = []; attacksFor = ''; ed.attackTicks = []; buffers.clear(); envelopes.clear(); state.sections = state.sections ?? null; drawBar(); },
+    songChanged: () => { clearMusic(); excludedStems.clear(); strips = []; renderStems(); attacks = []; attacksFor = ''; ed.attackTicks = []; buffers.clear(); envelopes.clear(); state.sections = state.sections ?? null; drawBar(); },
   };
 }
 

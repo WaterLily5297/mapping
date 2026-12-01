@@ -33,9 +33,10 @@ of **LZMA-JS** by Nathan Rugg (https://github.com/LZMA-JS/LZMA-JS, MIT licence),
 *Editor > Sources > Separate voice and background* and `maniamap separate` run **Demucs** by
 Alexandre Défossez and Meta (https://github.com/facebookresearch/demucs, MIT licence), installed
 separately by `scripts/setup-separation.sh` (or `.ps1`) into its own Python environment. The
-`htdemucs_ft` weights are downloaded once from the authors' Hugging Face repository
-(https://huggingface.co/adefossez/HTDemucs-ft, safetensors); they are published with Demucs and
-carry no separate licence of their own. No code or weights are included in maniamap.
+`htdemucs_ft` and six-part `htdemucs_6s` weights are downloaded from the authors' Hugging Face
+repositories (https://huggingface.co/adefossez/HTDemucs-ft and
+https://huggingface.co/adefossez/HTDemucs-6s). They are published with Demucs and carry no separate
+licence of their own. No code or weights are included in maniamap.
 `scripts/sep/separate.py` calls Demucs' own `apply_model`; separation runs on your computer and
 nothing is uploaded.
 

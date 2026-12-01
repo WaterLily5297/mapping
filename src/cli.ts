@@ -43,6 +43,9 @@ import { defaultAiDir } from './ai/mapperatorinator';
 import { defaultMugDir } from './ai/mug';
 import { detectAttacks } from './automap/attacks';
 import { generateSoundDriven } from './automap/sounddriven';
+import { buildMusicMap } from './automap/musicmap';
+import { generateFromMusic } from './automap/musicchart';
+import { INSTRUMENT_PARTS, instrumentName, separationMode } from './automap/instrumentparts';
 import { defaultSeparationDir, findSeparationInstall, runSeparation, type SeparationJob, type SeparationResult } from './ai/separation';
 import { findMugInstall, runMug, mugPatternsForStyle, type MugOptions, type MugJob } from './ai/mug';
 
@@ -109,6 +112,7 @@ auto-mapper:
            [--candidates 3]  quick rules: make N charts, keep the best by the quality score
            [--direction auto|stereo|pitch]  lanes follow the stereo position of the sound or its
                                     pitch (auto: stereo for clearly panned mixes); quick rules only
+           [--instruments]  sound engine: use six separated parts if installed, else estimate from the mix
            [--title T --artist A --creator C]
            [-o out.osz | out.osu]       (.osz bundles the audio, ready to import)
 
@@ -137,7 +141,7 @@ weights and generated charts are non-commercial):
   mug-status                                is MuG Diffusion installed?
 
 Voice and background separation (Demucs, MIT; set it up with: maniamap setup separation):
-  separate <song.mp3> [--out DIR] [--parts voice|all] [--device auto|cpu|cuda]
+  separate <song.mp3> [--out DIR] [--parts voice|all|instruments] [--device auto|cpu|cuda]
                                             write vocals.flac and background.flac (the mix minus the
                                             vocals: the two add up to the song); --parts all also
                                             writes drums.flac, bass.flac and other.flac
@@ -464,10 +468,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       return sendJson(res, 200, { available: sp.available, problem: sp.problem, busy: sepJob?.state === 'running', setup: setupJob?.what === 'separation' && setupJob.state === 'running' ? setupJob.id : null });
     }
     if (path === '/api/separation/jobs' && req.method === 'POST') {
-      if (sepJob?.state === 'running') return sendJson(res, 409, { error: 'a separation is already running' });
       const sp = findSeparationInstall();
       if (!sp.available) return sendJson(res, 400, { error: sp.problem });
       const body = JSON.parse(await readBody(req));
+      if (sepJob?.state === 'running') return sendJson(res, 409, { error: 'a separation is already running' });
       if (sepJob) rmSync(sepJob.work, { recursive: true, force: true });
       const work = mkdtempSync(join(tmpdir(), 'maniamap-sep-'));
       const audioName = basename(String(body.audioName || 'audio.mp3')).replace(/[^\w.\- ]/g, '_') || 'audio.mp3';
@@ -475,13 +479,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       writeFileSync(audioPath, Buffer.from(String(body.audioBase64 || ''), 'base64'));
       const j: SepServerJob = { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now(), work };
       try {
-        j.job = runSeparation(audioPath, join(work, 'out'), sepRunner(), { parts: body.parts === 'all' ? 'all' : 'voice' }, (line) => { j.log.push(line); if (j.log.length > 200) j.log.shift(); }, sp);
+        j.job = runSeparation(audioPath, join(work, 'out'), sepRunner(), { parts: separationMode(body.parts) }, (line) => { j.log.push(line); if (j.log.length > 200) j.log.shift(); }, sp);
       } catch (e) { rmSync(work, { recursive: true, force: true }); return sendJson(res, 400, { error: (e as Error).message }); }
       sepJob = j;
       j.job.done.then((r) => { j.result = r; j.state = 'done'; }, (e: Error) => { if (j.state === 'running') { j.state = e.message === 'cancelled' ? 'cancelled' : 'error'; j.error = e.message; } });
       return sendJson(res, 200, { id: j.id });
     }
-    const spm = /^\/api\/separation\/jobs\/(\w+)(?:\/(cancel|vocals|background|drums|bass|other))?$/.exec(path);
+    const spm = /^\/api\/separation\/jobs\/(\w+)(?:\/(cancel|vocals|background|drums|bass|piano|guitar|other))?$/.exec(path);
     if (spm) {
       if (!sepJob || sepJob.id !== spm[1]) return sendJson(res, 404, { error: 'no such separation' });
       const j = sepJob;
@@ -933,7 +937,7 @@ async function runAi(input: string, a: Args) {
 
 /** MuG Diffusion (4K): the runner script that ships with maniamap */
 /** maniamap automap --engine sound: notes from the song's own sounds (sounddriven.ts) */
-function runSoundCli(input: string, keys: number, a: Args) {
+async function runSoundCli(input: string, keys: number, a: Args) {
   const stars = num(a, 'stars') ?? 3.5;
   console.log('engine: sound-driven (notes at the song\'s own attack times; lanes follow the sound)');
   console.log('decoding audio...');
@@ -943,15 +947,32 @@ function runSoundCli(input: string, keys: number, a: Args) {
   const [L, R] = st ?? [mono0!, mono0!];
   const mono = new Float32Array(L.length);
   for (let i = 0; i < L.length; i++) mono[i] = (L[i] + R[i]) / 2;
-  console.log('finding attacks...');
-  const atk = detectAttacks(mono, sr, { left: L, right: R, sensitivity: num(a, 'sensitivity') ?? 0.5, detect: 'both', timeFrom: 'band', timePoint: 'slope' });
   const timing = typeof a.timing === 'string' ? loadMap(a.timing).timingPoints.filter((p) => p.uninherited) : detectTiming(analyze(mono, sr));
-  console.log(`${atk.length} sounds; searching for ${stars} stars...`);
-  const r = generateSoundDriven(atk, {
+  const opts = {
     keys, stars, holds: num(a, 'holds') ?? 0.5, timing,
     metadata: { title: (a.title as string) ?? basename(input, extname(input)), artist: a.artist as string, creator: (a.creator as string) ?? 'maniamap', version: `Sound-driven ${keys}K ${stars}`, audioFilename: basename(input) },
-  });
+  };
   const out = (a.o as string) ?? join(dirname(input), `${basename(input, extname(input))}.${keys}k.sound.osz`);
+  if (a.instruments) {
+    const install = findSeparationInstall();
+    const work = install.available ? mkdtempSync(join(tmpdir(), 'maniamap-instruments-')) : null;
+    try {
+      console.log(work ? 'Separating and analysing six instrument stems...' : 'Estimating instruments from the mix (guesses).');
+      const files = work ? (await runSeparation(input, work, sepRunner(), { parts: 'instruments' }, undefined, install).done).files : null;
+      const music = buildMusicMap(files ? INSTRUMENT_PARTS.map((name) => ({
+        instrument: instrumentName(name), pcm: decodeWithFfmpeg(files[name], sr), rate: sr, source: 'separated',
+      })) : [{ instrument: 'other', pcm: mono, rate: sr, left: L, right: R, source: 'mix-guess' }]);
+      const r = generateFromMusic(music, opts);
+      writeChart(r.map, input, out);
+      console.log(`${r.stars} stars, ${r.report.notes} notes from ${r.report.chosen} of ${r.report.events} musical events (${r.report.holds} holds).`);
+      console.log(`wrote ${out}`);
+      return;
+    } finally { if (work) rmSync(work, { recursive: true, force: true }); }
+  }
+  console.log('finding attacks...');
+  const atk = detectAttacks(mono, sr, { left: L, right: R, sensitivity: num(a, 'sensitivity') ?? 0.5, detect: 'both', timeFrom: 'band', timePoint: 'slope' });
+  console.log(`${atk.length} sounds; searching for ${stars} stars...`);
+  const r = generateSoundDriven(atk, opts);
   writeChart(r.map, input, out);
   const d = r.report;
   console.log(`${r.stars} stars, ${r.map.notes.length} notes from ${d.chosen} of ${d.sounds} sounds (${d.chords} chords, ${d.holds} holds); direction kept on ${d.directionKept} of ${d.directionSteps} steps; ${d.moved} moved and ${d.dropped} left out for playability`);
@@ -1168,7 +1189,7 @@ async function main() {
       const engine = (a.engine as string) ?? 'auto';
       if (!['auto', 'ai', 'rules', 'mug', 'sound'].includes(engine)) die('bad --engine (ai, mug, sound, rules)');
       if (engine === 'mug') return void (await runMugCli(input, a));
-      if (engine === 'sound') return void runSoundCli(input, keys, a);
+      if (engine === 'sound') return void (await runSoundCli(input, keys, a));
       const ai = findAiInstall((a['ai-dir'] as string) || undefined);
       if (engine === 'ai' && !ai.available) die(ai.problem!);
       if (engine !== 'rules' && ai.available) {
@@ -1273,9 +1294,9 @@ async function main() {
       return;
     }
     case 'separate': {
-      if (!input) die('usage: maniamap separate <song.mp3> [--out DIR] [--parts voice|all] [--device auto|cpu|cuda]');
+      if (!input) die('usage: maniamap separate <song.mp3> [--out DIR] [--parts voice|all|instruments] [--device auto|cpu|cuda]');
       const out = (a.out as string) || join(dirname(input), `${basename(input).replace(/\.[^.]+$/, '')} stems`);
-      const parts = a.parts === 'all' ? 'all' : 'voice';
+      const parts = separationMode(a.parts);
       const device = a.device === 'cpu' || a.device === 'cuda' ? a.device : 'auto';
       let last = -1;
       const job = runSeparation(input, out, sepRunner(), { parts, device }, (line) => { if (!/Warning: You are sending/.test(line)) console.log(line); });

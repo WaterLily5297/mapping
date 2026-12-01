@@ -14,6 +14,9 @@ import {
   emptySet, replaceEvents, adopt, addManual, updateAnnotation, removeAnnotation, rejectEvent, eventStatus, originText, originKey, parseAnnotations,
 } from '../tools/annotations';
 import type { Beatmap } from '../core/beatmap';
+import { instrumentName } from '../automap/instrumentparts';
+import type { PartInput } from '../automap/musicmap';
+import { separateSong, separationStatus, SEPARATION_HEADERS as API, type SeparationStatus } from './separationclient';
 
 export interface SourcesDeps {
   editor: { map: Beatmap; seek(t: number): void; sourceMarks: { t0: number; t1: number; color: string; dim?: boolean }[] };
@@ -42,10 +45,11 @@ export const colorOf = (source: string) => {
 };
 
 /** an audio track of the song: a separated part or a stem the mapper loaded (for the Stems mixer) */
-export interface SongTrack { name: string; bytes: Uint8Array; type: string }
+export interface SongTrack { name: string; bytes: Uint8Array; type: string; analysis?: PartInput }
 
 export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet(): AnnotationSet | null; importSet(json: unknown): void; tracks(): SongTrack[]; voiceRegions(): { t0: number; t1: number }[]; parts(): { source: string; t0: number; t1: number }[]; onTracks(fn: () => void): void } {
   const loadedStems: SongTrack[] = [];
+  let loadedAudio: Uint8Array | undefined;
   const trackListeners: (() => void)[] = [];
   const tracksChanged = () => trackListeners.forEach((f) => f());
   const $ = (id: string) => document.getElementById(id)!;
@@ -88,7 +92,7 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
 
   const render = () => {
     loadIfNewChart();
-    if (stems && d.song()?.name !== stems.song) {
+    if (stems && d.song()?.bytes !== stems.audio) {
       stems = null;
       $('src-listen-wrap').hidden = true; $('src-sep-save').hidden = true;
       ($('src-listen') as HTMLSelectElement).value = 'song';
@@ -187,21 +191,27 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
 
   // ------------------------------------------------------------------ voice and background separation
 
-  const API = { 'x-maniamap': '1', 'content-type': 'application/json' };
   const note = (t: string) => { $('src-sep-note').textContent = t; };
+  const workbenchNote = (t: string) => { $('wb-sep-note').textContent = t; };
+  const jobNote = (t: string) => { note(t); workbenchNote(t); };
   const sepBtn = $('src-sep') as HTMLButtonElement, cancelBtn = $('src-sep-cancel') as HTMLButtonElement;
+  const instrumentBtn = $('src-sep-instruments') as HTMLButtonElement;
+  const wbSeparate = $('wb-separate') as HTMLButtonElement, wbCancel = $('wb-cancel') as HTMLButtonElement;
+  const disableSeparation = (disabled: boolean) => {
+    sepBtn.disabled = instrumentBtn.disabled = wbSeparate.disabled = disabled;
+    cancelBtn.hidden = wbCancel.hidden = !disabled;
+  };
   /** the separated stems of the song now loaded (kept for listening and saving, not saved with the chart) */
-  let stems: { song: string; vocals: Uint8Array; background: Uint8Array } | null = null;
-  let sepState: { available: boolean; problem?: string; setup?: string | null } | null = null;
+  let stems: { song: string; audio: Uint8Array; tracks: SongTrack[]; files: Record<string, Uint8Array> } | null = null;
+  let sepState: SeparationStatus | null = null;
   let running = '';
-  const toBase64 = (bytes: Uint8Array) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   const refreshSep = async () => {
-    try {
-      const r = await fetch('api/separation/status', { headers: API });
-      sepState = r.ok ? await r.json() : null;
-    } catch { sepState = null; }
+    sepState = await separationStatus();
+    instrumentBtn.hidden = !sepState?.available;
+    wbSeparate.hidden = !sepState;
+    wbSeparate.textContent = sepState?.available ? 'Separate instruments' : 'Set up separation';
     if (!sepState) { sepBtn.hidden = true; note('Separation needs the maniamap app (it runs on this computer); load stems instead.'); return; }
     sepBtn.hidden = false;
     if (running) return;
@@ -209,93 +219,100 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
     note(sepState.available
       ? 'Splits the song into the human voice and everything else on this computer (Demucs, about half the song\'s length on a CPU, seconds on an NVIDIA GPU). Voice + background add up to the song exactly.'
       : 'Not set up yet: a one-time download of about 1.3 GB (Demucs, MIT licence). Everything then runs on this computer, nothing is uploaded.');
-    if (sepState.setup) followSetup(sepState.setup);
+    if (sepState.setup) void followSetup(sepState.setup);
   };
 
   const followSetup = async (id: string) => {
-    running = 'setup'; sepBtn.disabled = true; cancelBtn.hidden = false;
+    running = 'setup'; disableSeparation(true);
     try {
       for (;;) {
         const j = await (await fetch(`api/setup/${id}`, { headers: API })).json() as { state: string; seconds: number; log: string[] };
-        note(`Setting up separation… ${j.seconds} s. ${j.log[j.log.length - 1] ?? ''}`);
+        jobNote(`Setting up separation… ${j.seconds} s. ${j.log[j.log.length - 1] ?? ''}`);
         if (j.state !== 'running') { d.status(j.state === 'done' ? 'Voice and background separation is set up.' : `Separation setup ${j.state}: ${j.log.slice(-2).join(' ')}`); break; }
         await wait(1500);
       }
-    } finally { running = ''; sepBtn.disabled = false; cancelBtn.hidden = true; await refreshSep(); }
+    } finally { running = ''; disableSeparation(false); workbenchNote(''); await refreshSep(); }
   };
   let setupId = '';
   let jobId = '';
 
-  const separate = async () => {
+  const separate = async (mode: 'voice' | 'instruments') => {
     const song = d.song(), mix = d.samples();
     if (!song || !mix) { d.status('Load the song\'s audio first.'); return; }
-    running = 'separate'; sepBtn.disabled = true; cancelBtn.hidden = false;
+    const label = mode === 'voice' ? 'voice and background' : 'six instrument parts';
+    running = 'separate'; disableSeparation(true);
     const t0 = Date.now();
     try {
-      note('Sending the song to the separation on this computer…');
-      const r = await fetch('api/separation/jobs', { method: 'POST', headers: API, body: JSON.stringify({ audioName: song.name, audioBase64: toBase64(song.bytes) }) });
-      const started = await r.json() as { id?: string; error?: string };
-      if (!r.ok || !started.id) throw new Error(started.error ?? `HTTP ${r.status}`);
-      jobId = started.id;
-      let info: { device?: string; seconds?: number } | undefined;
-      for (;;) {
-        const j = await (await fetch(`api/separation/jobs/${jobId}`, { headers: API })).json() as { state: string; progress: number; seconds: number; error?: string; info?: { device?: string; seconds?: number } };
-        if (j.state === 'running') { note(`Separating voice and background… ${Math.round(j.progress * 100)}% (${j.seconds} s)`); await wait(1000); continue; }
-        if (j.state !== 'done') throw new Error(j.state === 'cancelled' ? 'cancelled' : j.error ?? j.state);
-        info = j.info;
-        break;
+      jobNote('Starting local separation…');
+      const { files, info } = await separateSong(song, mode, (id) => { jobId = id; }, (j) => {
+        jobNote(`Separating ${label}… ${Math.round(j.progress * 100)}% (${j.seconds} s)`);
+      });
+      jobNote('Reading the separated stems…');
+      const found = [], tracks: SongTrack[] = [];
+      const gap = gapMs(), model = `Demucs ${info?.model ?? (mode === 'voice' ? 'htdemucs_ft' : 'htdemucs_6s')}`;
+      for (const [part, bytes] of Object.entries(files)) {
+        const pcm = await d.decodeMono(bytes);
+        const name = part === 'vocals' ? 'voice' : part;
+        const analysis = mode === 'instruments' && part !== 'background'
+          ? { instrument: instrumentName(part), pcm, rate: mix.rate, source: 'separated' as const } : undefined;
+        tracks.push({ name: `${name} (separated)`, bytes, type: 'audio/flac', analysis });
+        const origin: Origin = { kind: 'separated', model, part };
+        found.push({ origin, sources: [{ source: part, regions: separatedRegions(pcm, mix.pcm, mix.rate, { gapMs: gap }) }] });
       }
-      note('Reading the separated voice and background…');
-      const get = async (part: string) => new Uint8Array(await (await fetch(`api/separation/jobs/${jobId}/${part}`, { headers: API })).arrayBuffer());
-      const vocals = await get('vocals'), background = await get('background');
-      stems = { song: song.name, vocals, background };
+      if (d.song()?.bytes !== song.bytes) return;
+      stems = { song: song.name, audio: song.bytes, tracks, files };
+      const listen = $('src-listen') as HTMLSelectElement;
+      listen.value = 'song';
+      while (listen.options.length > 3) listen.remove(3);
+      for (const part of Object.keys(files)) if (part !== 'vocals' && part !== 'background') listen.add(new Option(`${part} only`, part));
       tracksChanged();
-      const v = await d.decodeMono(vocals), b = await d.decodeMono(background);
-      const gap = gapMs();
-      const model = 'Demucs htdemucs_ft';
-      const found = [
-        { origin: { kind: 'separated', model, part: 'vocals' } as Origin, sources: [{ source: 'vocals', regions: separatedRegions(v, mix.pcm, mix.rate, { gapMs: gap }) }] },
-        { origin: { kind: 'separated', model, part: 'background' } as Origin, sources: [{ source: 'background', regions: separatedRegions(b, mix.pcm, mix.rate, { gapMs: gap }) }] },
-      ];
       change(replaceEvents(set, 'separated', found));
-      const nv = found[0].sources[0].regions.length, nb = found[1].sources[0].regions.length;
       $('src-listen-wrap').hidden = false; $('src-sep-save').hidden = false;
-      d.status(`Separated in ${Math.round((Date.now() - t0) / 1000)} s${info?.device ? ` on the ${info.device === 'cuda' ? 'GPU' : 'CPU'}` : ''}: the voice plays in ${nv} region${nv === 1 ? '' : 's'}, the background in ${nb}. Listen to the voice only to check the edges.`);
-      note('Separated. Voice + background add up to the song exactly; a separator is not perfect, so listen to the voice only where an edge matters.');
+      d.status(`Separated in ${Math.round((Date.now() - t0) / 1000)} s. The ${label} are available in Stems.`);
+      note(mode === 'instruments' ? 'Six instrument stems ready. The other stem includes synths and remaining sounds.' : 'Separated. Voice + background add up to the song exactly.');
+      workbenchNote('');
     } catch (e) {
       const msg = (e as Error).message;
       d.status(msg === 'cancelled' ? 'Separation cancelled.' : `Separation failed: ${msg}`);
-      note('');
-    } finally { running = ''; jobId = ''; sepBtn.disabled = false; cancelBtn.hidden = true; if (!stems) await refreshSep(); }
+      jobNote('');
+    } finally { running = ''; jobId = ''; disableSeparation(false); if (!stems) await refreshSep(); }
   };
+  instrumentBtn.addEventListener('click', () => { if (!running) void separate('instruments'); });
 
-  sepBtn.addEventListener('click', async () => {
+  const startSeparation = async (mode: 'voice' | 'instruments') => {
     if (running) return;
     if (!sepState) await refreshSep();
     if (!sepState) return;
-    if (sepState.available) { void separate(); return; }
+    if (sepState.available) {
+      if (mode === 'instruments' && d.samples()) ($('gen-instruments') as HTMLInputElement).checked = true;
+      await separate(mode);
+      return;
+    }
     const r = await fetch('api/setup', { method: 'POST', headers: API, body: JSON.stringify({ what: 'separation' }) });
     const j = await r.json() as { id?: string; error?: string };
     if (!j.id) { d.status(`Could not start the setup: ${j.error}`); return; }
     setupId = j.id;
-    void followSetup(j.id);
-  });
-  cancelBtn.addEventListener('click', async () => {
+    await followSetup(j.id);
+  };
+  sepBtn.addEventListener('click', () => void startSeparation('voice'));
+  wbSeparate.addEventListener('click', () => void startSeparation('instruments'));
+  $('wb-load-stems').addEventListener('click', () => $('src-stems').click());
+  const cancelSeparation = async () => {
     if (running === 'separate' && jobId) await fetch(`api/separation/jobs/${jobId}/cancel`, { method: 'POST', headers: API });
     if (running === 'setup' && setupId) await fetch(`api/setup/${setupId}/cancel`, { method: 'POST', headers: API });
-  });
+  };
+  for (const button of [cancelBtn, wbCancel]) button.addEventListener('click', () => void cancelSeparation());
   $('src-listen').addEventListener('change', async () => {
     const v = ($('src-listen') as HTMLSelectElement).value;
-    const now = await d.listen(stems && v !== 'song' ? (v === 'vocals' ? stems.vocals : stems.background) : null);
+    const now = await d.listen(stems?.files[v] ?? null);
     // what plays now, from where (read by the browser test)
     Object.assign(($('src-listen') as HTMLSelectElement).dataset, { playing: v, src: now.src, at: String(Math.round(now.at)) });
-    d.status(v === 'song' ? 'Playing the song.' : `Playing the ${v === 'vocals' ? 'voice' : 'background'} only (the chart and analysis still use the song).`);
+    d.status(v === 'song' ? 'Playing the song.' : `Playing the ${v === 'vocals' ? 'voice' : v} only (the chart and analysis still use the song).`);
   });
   $('src-sep-save').addEventListener('click', () => {
     if (!stems) return;
     const base = stems.song.replace(/\.[^.]+$/, '');
-    d.download(`${base} - vocals.flac`, stems.vocals, 'audio/flac');
-    d.download(`${base} - background.flac`, stems.background, 'audio/flac');
+    for (const [part, bytes] of Object.entries(stems.files)) d.download(`${base} - ${part}.flac`, bytes, 'audio/flac');
   });
   void refreshSep();
 
@@ -306,6 +323,8 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
     const mix = d.samples();
     if (!files.length) return;
     if (!mix) { d.status('Load the song\'s audio first: stems are lined up with it.'); return; }
+    const audio = d.song()?.bytes;
+    if (audio !== loadedAudio) { loadedStems.length = 0; loadedAudio = audio; }
     const notes: string[] = [];
     let next = set;
     for (const f of files) {
@@ -315,9 +334,13 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
         const pcm = await d.decodeMono(raw);
         const i = loadedStems.findIndex((t) => t.name === f.name);
         if (i >= 0) loadedStems.splice(i, 1);
-        loadedStems.push({ name: f.name, bytes: raw, type: f.type || 'audio/wav' });
-        tracksChanged();
+        if (audio !== d.song()?.bytes) return;
         const r = analyzeStem(mix.pcm, pcm, mix.rate, { gapMs: gapMs() });
+        const shift = Math.round(r.offsetMs * mix.rate / 1000);
+        const aligned = new Float32Array(mix.pcm.length);
+        const from = Math.max(0, -shift), to = Math.min(aligned.length, Math.max(0, shift));
+        aligned.set(pcm.subarray(from, from + aligned.length - to), to);
+        loadedStems.push({ name: f.name, bytes: raw, type: f.type || 'audio/wav', analysis: { instrument: instrumentName(stemName(f.name)), pcm: aligned, rate: mix.rate, source: 'stem' } });
         const origin: Origin = { kind: 'stem', file: f.name, offsetMs: r.offsetMs };
         next = replaceEvents(next, originKey(origin), [{ origin, sources: [{ source: stemName(f.name), regions: r.regions }] }]);
         const lenDiff = Math.abs((pcm.length / mix.rate) * 1000 - d.durationMs());
@@ -325,6 +348,7 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
       } catch (e) { notes.push(`${f.name}: could not be read (${(e as Error).message})`); }
     }
     change(next);
+    tracksChanged();
     d.status(notes.join(' · '));
   });
 
@@ -359,8 +383,8 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
     exportSet: () => (set.events.length || set.annotations.length ? set : null),
     importSet: (json) => { loadIfNewChart(); set = parseAnnotations(json); save(); render(); },
     tracks: () => [
-      ...(stems && stems.song === d.song()?.name ? [{ name: 'voice (separated)', bytes: stems.vocals, type: 'audio/flac' }, { name: 'background (separated)', bytes: stems.background, type: 'audio/flac' }] : []),
-      ...loadedStems,
+      ...(stems && stems.audio === d.song()?.bytes ? stems.tracks : []),
+      ...(loadedAudio === d.song()?.bytes ? loadedStems : []),
     ],
     // where a voice sings: the mapper's vocal annotations, else found vocal regions (separated or a vocals stem)
     voiceRegions: () => {

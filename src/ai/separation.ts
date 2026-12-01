@@ -4,7 +4,7 @@
  * (or .ps1); separation runs scripts/sep/separate.py in that environment, on this computer.
  *
  * Output: vocals.flac (the human voice) and background.flac (the mix minus the vocals, so the two add
- * up to the song exactly); with parts "all" also drums.flac, bass.flac and other.flac.
+ * up to the song exactly); with parts "all" also drums, bass and other; "instruments" adds guitar and piano.
  */
 import { cpuThreadEnv } from './mapperatorinator';
 import { pickDir, readConfig } from '../config';
@@ -12,6 +12,8 @@ import { dataHome, venvPython, killTree } from '../paths';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { INSTRUMENT_PARTS, type SeparationMode } from '../automap/instrumentparts';
 
 export interface SeparationInstall { dir: string; python: string; available: boolean; problem?: string }
 
@@ -46,7 +48,7 @@ export function parseSeparationLine(line: string): { progress?: number; output?:
   return {};
 }
 
-export function runSeparation(audioPath: string, outDir: string, runner: string, opts: { parts?: 'voice' | 'all'; device?: 'auto' | 'cpu' | 'cuda' } = {}, onLog: (line: string) => void = () => {}, install = findSeparationInstall()): SeparationJob {
+export function runSeparation(audioPath: string, outDir: string, runner: string, opts: { parts?: SeparationMode; device?: 'auto' | 'cpu' | 'cuda' } = {}, onLog: (line: string) => void = () => {}, install = findSeparationInstall()): SeparationJob {
   if (!install.available) throw new Error(install.problem);
   if (!existsSync(audioPath)) throw new Error(`audio not found: ${audioPath}`);
   const child = spawn(install.python, [runner, audioPath, '--out', outDir, '--parts', opts.parts ?? 'voice', '--device', opts.device ?? 'auto'], {
@@ -56,28 +58,27 @@ export function runSeparation(audioPath: string, outDir: string, runner: string,
   const files: Record<string, string> = {};
   let info: SeparationResult['info'] = {};
   let progress = 0;
-  const take = (buf: Buffer) => {
-    for (const raw of buf.toString().split(/[\r\n]+/)) {
-      const line = raw.trimEnd();
-      if (!line) continue;
-      const p = parseSeparationLine(line);
-      if (p.progress !== undefined) { progress = p.progress; continue; }
-      if (p.output) files[p.output.part] = p.output.path;
-      if (p.info) info = p.info;
-      log.push(line);
-      if (log.length > 400) log.shift();
-      onLog(line);
-    }
+  const take = (raw: string) => {
+    const line = raw.trimEnd();
+    if (!line) return;
+    const p = parseSeparationLine(line);
+    if (p.progress !== undefined) { progress = p.progress; return; }
+    if (p.output) files[p.output.part] = p.output.path;
+    if (p.info) info = p.info;
+    log.push(line);
+    if (log.length > 400) log.shift();
+    onLog(line);
   };
-  child.stdout!.on('data', take);
-  child.stderr!.on('data', take);
+  for (const input of [child.stdout!, child.stderr!]) createInterface({ input }).on('line', take);
   let cancelled = false;
   const done = new Promise<SeparationResult>((resolve, reject) => {
     child.on('error', reject);
     child.on('close', (code) => {
       if (cancelled) return reject(new Error('cancelled'));
       if (code !== 0) return reject(new Error(`separation exited with code ${code}:\n${log.slice(-10).join('\n')}`));
-      if (!files.vocals || !files.background) return reject(new Error(`separation wrote no stems:\n${log.slice(-8).join('\n')}`));
+      const expected = opts.parts === 'instruments' ? [...INSTRUMENT_PARTS, 'background'] : opts.parts === 'all' ? ['vocals', 'background', 'drums', 'bass', 'other'] : ['vocals', 'background'];
+      const missing = expected.filter((part) => !files[part]);
+      if (missing.length) return reject(new Error(`separation did not write ${missing.join(', ')}:\n${log.slice(-8).join('\n')}`));
       resolve({ files, info, log });
     });
   });

@@ -298,6 +298,7 @@
     <button data-editor-mode="compose" class="on">Compose <span class="ja" lang="ja" aria-hidden="true">作譜</span></button>
     <button data-editor-mode="timing">Timing &amp; SV <span class="ja" lang="ja" aria-hidden="true">タイミング</span></button>
     <button data-editor-mode="design">Design &amp; Replay <span class="ja" lang="ja" aria-hidden="true">デザイン</span></button>
+    <button id="workbench-toggle" aria-controls="rightpanel" aria-expanded="false">Workbench</button>
     <span id="mode-hint" class="muted small"></span>
   </nav>
   <div id="songbar-wrap">
@@ -533,6 +534,7 @@
         <div class="src-sep">
           <div class="row wrap">
             <button id="src-sep" class="primary" title="Split the song into the human voice and everything else, on this computer (Demucs)">Separate voice and background</button>
+            <button id="src-sep-instruments" hidden>Separate all instruments (6 parts)</button>
             <button id="src-sep-cancel" hidden>Cancel</button>
             <label id="src-listen-wrap" hidden>Listen to <select id="src-listen"><option value="song">the song</option><option value="vocals">the voice only</option><option value="background">the background only</option></select></label>
             <button id="src-sep-save" hidden title="Download the separated voice and background as FLAC files">Save the stems</button>
@@ -654,17 +656,8 @@
     <div id="stage">
       <canvas id="field" tabindex="0"></canvas>
     </div>
-    <aside id="rightpanel">
-      <nav class="subtabs"><button data-rp="stems" class="on">Stems</button><button data-rp="patterns">Patterns</button><button data-rp="feel">Feel</button><button data-rp="generate">Generate</button></nav>
-      <section data-rpanel="stems">
-        <div class="row wrap">
-          <label class="chk"><input id="cw-on" type="checkbox" /> waveform in the lanes</label>
-          <label title="How strongly the waveform shows behind the notes">opacity <input id="cw-op" type="range" min="0.05" max="1" step="0.05" value="0.3" /></label>
-          <label class="chk" title="Ticks at the lanes' left edge where the song's sounds start"><input id="cw-atk" type="checkbox" /> attack marks</label>
-        </div>
-        <div id="stems-list" class="list"></div>
-        <p id="stems-note" class="muted small"></p>
-      </section>
+    <aside id="rightpanel" aria-label="Compose workbench">
+      <nav class="subtabs"><button data-rp="generate" class="on">Workbench</button><button data-rp="patterns">Patterns</button><button data-rp="feel">Feel</button></nav>
       <section data-rpanel="patterns" hidden>
         <div class="field-head">Pattern Size</div>
         <div class="seg" id="ps-size"><button data-size="micro" title="the sounds around the cursor">Micro</button><button data-size="phrase" title="two beats from the cursor's beat">Phrase</button><button data-size="bar" class="on" title="the bar at the cursor">Bar</button><button data-size="section" title="the song section at the cursor">Section</button></div>
@@ -684,7 +677,13 @@
           <figure><canvas id="feel-load" width="190" height="70"></canvas><figcaption>notes per second (pink), holds down (green)</figcaption></figure>
         </div>
       </section>
-      <section data-rpanel="generate" hidden>
+      <section data-rpanel="generate">
+        <div class="workbench-audio">
+          <div class="row"><button id="wb-separate" hidden>Separate instruments</button><button id="wb-load-stems">Load stems</button><button id="wb-cancel" hidden>Cancel</button></div>
+          <p id="wb-sep-note" class="muted small" role="status"></p>
+          <label class="chk"><input type="checkbox" id="gen-instruments" /> Build from instruments</label>
+          <p id="gen-music" class="small muted" aria-live="polite"></p>
+        </div>
         <div class="row wrap">
           <label>Scope <select id="gen-scope"><option value="size">Pattern Size at the cursor</option><option value="range">auto-map range</option><option value="priority">Sound Priority marks</option><option value="song">whole song</option></select></label>
         </div>
@@ -692,12 +691,33 @@
           <label>★ <input id="gen-stars" type="number" min="1" max="12" step="0.1" value="4" /></label>
           <label title="How readily a lasting sound becomes a hold">holds <input id="gen-holds" type="range" min="0" max="1" step="0.05" value="0.5" /></label>
         </div>
-        <div class="slider-row"><span title="w_A: how hard a sound hits and how much it stands out">w<sub>A</sub> attack</span><input id="gen-wa" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wa-v">1.0</span></div>
-        <div class="slider-row"><span title="w_T: a change of the kind of sound">w<sub>T</sub> timbre</span><input id="gen-wt" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wt-v">1.0</span></div>
-        <div class="slider-row"><span title="w_V: pitched sounds, and sounds where the voice sings (Sources)">w<sub>V</sub> voice</span><input id="gen-wv" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wv-v">1.0</span></div>
-        <div class="row wrap"><button id="gen-find" title="Find the song's sounds again">Find sounds</button><label title="Lower: only clear attacks; higher: softer ones too">sensitivity <input id="gen-sens" type="range" min="0" max="1" step="0.05" value="0.5" /></label></div>
         <div class="row wrap"><button id="gen-preview">Preview</button><button id="gen-apply" class="primary">Regenerate</button><button id="gen-cancel">Clear</button></div>
         <p id="gen-note" class="muted small">Notes at the song's own sounds (to the millisecond), lanes following the sound's direction. Notes outside the scope and holds crossing its edges stay.</p>
+        <section id="gen-timeline" aria-label="Preview timeline" hidden>
+          <h4>Preview timeline</h4>
+          <div class="preview-tracks">
+            <span>Density</span><div class="preview-track" data-preview-track="density"></div>
+            <span>Pitch jumps</span><div class="preview-track" data-preview-track="pitch"></div>
+            <div class="preview-times"><span data-preview-start></span><span data-preview-end></span></div>
+          </div>
+        </section>
+        <details id="wb-stems" class="workbench-details">
+          <summary>Stem mixer</summary>
+          <div class="row wrap">
+            <label class="chk"><input id="cw-on" type="checkbox" /> waveform in the lanes</label>
+            <label title="How strongly the waveform shows behind the notes">opacity <input id="cw-op" type="range" min="0.05" max="1" step="0.05" value="0.3" /></label>
+            <label class="chk" title="Ticks at the lanes' left edge where the song's sounds start"><input id="cw-atk" type="checkbox" /> attack marks</label>
+          </div>
+          <div id="stems-list" class="list"></div>
+          <p id="stems-note" class="muted small"></p>
+        </details>
+        <details class="workbench-details">
+          <summary>Generation settings</summary>
+          <div class="slider-row"><span title="w_A: how hard a sound hits and how much it stands out">w<sub>A</sub> attack</span><input id="gen-wa" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wa-v">1.0</span></div>
+          <div class="slider-row"><span title="w_T: a change of the kind of sound">w<sub>T</sub> timbre</span><input id="gen-wt" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wt-v">1.0</span></div>
+          <div class="slider-row"><span title="w_V: pitched sounds, and sounds where the voice sings (Sources)">w<sub>V</sub> voice</span><input id="gen-wv" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wv-v">1.0</span></div>
+          <div class="row wrap"><button id="gen-find" title="Find the song's sounds again">Find sounds</button><label title="Lower: only clear attacks; higher: softer ones too">sensitivity <input id="gen-sens" type="range" min="0" max="1" step="0.05" value="0.5" /></label></div>
+        </details>
         <h4>Sound Priority</h4>
         <div class="row wrap"><button id="pri-suggest" title="Mark where the energy jumps, the sounds thicken or the voice enters">Suggest</button><button id="pri-add">Mark the scope</button><select id="pri-focus"><option value="any">any sound</option><option value="drums">drums (drive)</option><option value="voice">voice (inflection)</option><option value="melody">melody (flow)</option></select></div>
         <p id="pri-empty" class="muted small">No marks. In a mark, its sounds count more (strong accents, chords); elsewhere a little less, leaving room.</p>

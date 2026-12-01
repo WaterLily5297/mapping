@@ -76,7 +76,7 @@ const dir = mkdtempSync(join(tmpdir(), 'maniamap-e2e-compose-'));
 const audioName = 'compose demo.wav';
 writeFileSync(join(dir, audioName), wavOf(out));
 writeFileSync(join(dir, 'bg.png'), PNG);
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 for (const keys of KEYS) {
   console.log(`\n== ${keys}K`);
   writeFileSync(join(dir, `c-${keys}k.osu`), chart(keys, audioName));
@@ -116,6 +116,7 @@ for (const keys of KEYS) {
   check(/Intro/.test(secMsg) && /(Chorus|Drop)/.test(secMsg), 'the song bar finds an intro and a chorus');
 
   // stems, waveform in the lanes
+  await page.click('#wb-stems > summary');
   await page.click('#cw-on');
   check((await page.$$('#stems-list .stem')).length >= 1, 'Stems lists the song');
 
@@ -140,7 +141,14 @@ for (const keys of KEYS) {
   const m = note.match(/Preview (\d+):(\d+\.\d+)–(\d+):(\d+\.\d+)/);
   const lo = (+m[1] * 60 + +m[2]) * 1000, hi = (+m[3] * 60 + +m[4]) * 1000;
   check(Math.abs(lo - 36000) < 600 && Math.abs(hi - lo - 2000) < 50 && /\d+ notes/.test(note), 'the preview covers the bar at the cursor');
+  if (keys === 4) {
+    await page.getByRole('button', { name: /Listen to dense section/ }).first().click();
+    await page.waitForFunction(() => document.querySelector('#play').textContent === '❚❚');
+    await page.click('#play');
+    check(await page.isVisible('#gen-timeline'), 'the preview timeline plays from a dense section');
+  }
   await page.click('#gen-apply');
+  check(await page.isHidden('#gen-timeline'), 'applying the preview clears the timeline');
   await page.waitForFunction(() => /Regenerated/.test(document.getElementById('status').textContent), null, { timeout: 120000 });
   await autosave();
   const after = await notes();

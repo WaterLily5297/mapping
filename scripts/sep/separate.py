@@ -3,8 +3,8 @@
 Voice and background separation for maniamap (Editor > Sources), with Demucs (MIT licence,
 https://github.com/facebookresearch/demucs). Runs on this computer; nothing is uploaded.
 
-    .venv/bin/python separate.py SONG --out DIR [--parts voice|all] [--model htdemucs_ft] [--device auto|cpu|cuda] [--shifts 1]
-    .venv/bin/python separate.py --fetch [--model htdemucs_ft]     download the model once (setup does this)
+    .venv/bin/python separate.py SONG --out DIR [--parts voice|all|instruments] [--model htdemucs_ft] [--device auto|cpu|cuda] [--shifts 1]
+    .venv/bin/python separate.py --fetch [--parts instruments]     download the model once (setup does this)
 
 The model files are kept in the install folder (DIR/models, next to .venv), not in a shared cache.
 
@@ -14,6 +14,9 @@ The model files are kept in the install folder (DIR/models, next to .venv), not 
                        the song exactly (same length, same sample rate, same channels)
 --parts all: every model runs, and drums.flac, bass.flac and other.flac are written too
   (background.flac is still the mix minus the vocals).
+--parts instruments: the 6-part model (htdemucs_6s) runs and writes drums, bass, guitar, piano,
+  vocals and other (synthesizers and the rest) for instrument tracking; background.flac too.
+  Its model (~55 MB) is fetched on first use when it is not here yet.
 
 Prints "SEP-PROGRESS <0..1>" while it works, "SEP-OUTPUT <path>" for each file written, and
 "SEP-INFO <json>" (model, device, seconds) at the end. Reads any format ffmpeg reads.
@@ -29,7 +32,11 @@ import time
 MODELS = os.path.join(os.path.dirname(os.path.abspath(sys.prefix)), "models")
 os.environ.setdefault("HF_HUB_CACHE", MODELS)
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
-if "--fetch" not in sys.argv and os.path.exists(os.path.join(MODELS, "READY")):
+def _cached(repo: str) -> bool:
+    d = os.path.join(MODELS, "models--" + repo.replace("/", "--"), "snapshots")
+    return os.path.isdir(d) and len(os.listdir(d)) > 0
+_want = "adefossez/HTDemucs-6s" if "instruments" in sys.argv else "adefossez/HTDemucs-ft"
+if "--fetch" not in sys.argv and os.path.exists(os.path.join(MODELS, "READY")) and _cached(_want):
     # the model is here: separate without contacting anyone
     os.environ["HF_HUB_OFFLINE"] = "1"
 
@@ -63,13 +70,15 @@ def main() -> None:
     ap.add_argument("audio", nargs="?")
     ap.add_argument("--out")
     ap.add_argument("--fetch", action="store_true", help="download the model and exit")
-    ap.add_argument("--parts", choices=["voice", "all"], default="voice")
+    ap.add_argument("--parts", choices=["voice", "all", "instruments"], default="voice")
     ap.add_argument("--model", default="htdemucs_ft")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--shifts", type=int, default=1)
     a = ap.parse_args()
     t0 = time.time()
     device = ("cuda" if torch.cuda.is_available() else "cpu") if a.device == "auto" else a.device
+    if a.parts == "instruments":
+        a.model = "htdemucs_6s"
     model = get_model(a.model)
     model.eval()
     if a.fetch:
@@ -124,8 +133,8 @@ def main() -> None:
 
     write("vocals", vocals)
     write("background", background)
-    if a.parts == "all":
-        for name in ("drums", "bass", "other"):
+    if a.parts in ("all", "instruments"):
+        for name in ("drums", "bass", "guitar", "piano", "other"):
             if name in run_sources:
                 write(name, out[run_sources.index(name)])
     log("SEP-INFO " + json.dumps({"model": a.model, "parts": a.parts, "device": device, "seconds": round(time.time() - t0, 1),
