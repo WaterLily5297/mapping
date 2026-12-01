@@ -46,6 +46,8 @@ export interface Attack {
   riseMs: number;
   /** how long the sound lasts (ms): until it is SUSTAIN_DROP_DB under its peak, or the next sound in its band */
   sustainMs: number;
+  /** what ended the sustain: its band fell SUSTAIN_DROP_DB under the peak, the next sound in the band began, or the audio ended */
+  endBy?: 'level' | 'next' | 'audio-end';
 }
 
 export const ATTACK_HOP_MS = 0.5;
@@ -58,7 +60,7 @@ export const MIN_RISE_DB = 5;
 export const SUSTAIN_DROP_DB = 10;
 /** a band takes part in a sound when it is within this many dB of the sound's loudest band */
 export const BAND_RELEVANT_DB = 25;
-const BAND_EDGES = [200, 1000, 5000];
+export const BAND_EDGES = [200, 1000, 5000];
 
 // ------------------------------------------------------------------ filters
 
@@ -141,6 +143,12 @@ export interface AttackOptions {
    * mode uses it; the other engines keep those onsets for dense textures.
    */
   requireRise?: boolean;
+  /**
+   * one attack per band and moment instead of one per moment: rises in different bands within
+   * 12 ms stay separate attacks (Vibe Mapping tells simultaneous sounds apart by their stereo
+   * position afterwards), and a sound's sustain ends only at the next attack in its own band
+   */
+  perBand?: boolean;
 }
 
 export function detectAttacks(pcm: Float32Array, sr: number, o: AttackOptions = {}): Attack[] {
@@ -226,12 +234,29 @@ export function detectAttacks(pcm: Float32Array, sr: number, o: AttackOptions = 
   const bandPeak = (b: number, k: number) => { let m = -120; for (let j = k; j < Math.min(n, k + steps(40)); j++) if (env[b][j] > m) m = env[b][j]; return m; };
   const relevant = (c: Rise) => { const own = bandPeak(c.band, c.k); let loud = -120; for (let b = 0; b < 4; b++) loud = Math.max(loud, bandPeak(b, c.k)); return own >= loud - BAND_RELEVANT_DB; };
   for (let i = cands.length - 1; i >= 0; i--) if (!relevant(cands[i])) cands.splice(i, 1);
+  if (o.perBand) {
+    // per band, a quiet passage's noise flickers (in 2 ms windows a narrow band's noise swings
+    // over 10 dB): a sound stands at least 12 dB over the band's local floor (its 20th percentile
+    // within 2 s, every 250 ms) and within 50 dB of the song's loudest moment
+    const block = steps(250), floors = env.map((e) => {
+      const f = new Float32Array(Math.ceil(n / block));
+      for (let i = 0; i < f.length; i++) {
+        const v: number[] = [];
+        for (let j = Math.max(0, (i - 8) * block); j < Math.min(n, (i + 9) * block); j += 8) v.push(e[j]);
+        v.sort((x, y) => x - y);
+        f[i] = v[Math.floor(v.length * 0.2)] ?? -120;
+      }
+      return f;
+    });
+    for (let i = cands.length - 1; i >= 0; i--) { const c = cands[i]; const p = bandPeak(c.band, c.k); if (p < floors[c.band][Math.floor(c.k / block)] + 12 || p < top - 50) cands.splice(i, 1); }
+  }
   // one attack per moment: rises of several bands within 12 ms are one sound
   cands.sort((x, y) => x.k - y.k);
-  const groups: Rise[][] = [];
+  const groups: Rise[][] = [], open: (Rise[] | undefined)[] = [];
   for (const c of cands) {
-    const g = groups[groups.length - 1];
-    if (g && c.k - g[0].k <= steps(12)) g.push(c); else groups.push([c]);
+    // the same sound found by several detectors (rise, flux, swell, beat onset) is one group
+    const g = o.perBand ? open[c.band] : groups[groups.length - 1];
+    if (g && c.k - g[0].k <= steps(12)) g.push(c); else { const ng = [c]; groups.push(ng); open[c.band] = ng; }
   }
   const out: Attack[] = [];
   for (const g of groups) {
@@ -263,8 +288,11 @@ export function detectAttacks(pcm: Float32Array, sr: number, o: AttackOptions = 
   // refined times can bring two groups together: one sound per 12 ms (the stronger rise wins)
   out.sort((x, y) => x.time - y.time);
   for (let i = out.length - 1; i > 0; i--) {
-    if (out[i].time - out[i - 1].time > 12) continue;
-    const [keep, drop] = out[i].rise > out[i - 1].rise ? [i, i - 1] : [i - 1, i];
+    // per band: the nearest earlier attack in the same band
+    let j = i - 1;
+    if (o.perBand) while (j >= 0 && out[j].band !== out[i].band && out[i].time - out[j].time <= 12) j--;
+    if (j < 0 || out[i].time - out[j].time > 12 || (o.perBand && out[j].band !== out[i].band)) continue;
+    const [keep, drop] = out[i].rise > out[j].rise ? [i, j] : [j, i];
     for (let b = 0; b < 4; b++) out[keep].bands[b] = Math.max(out[keep].bands[b], out[drop].bands[b]);
     out.splice(drop, 1);
   }
@@ -277,12 +305,13 @@ export function detectAttacks(pcm: Float32Array, sr: number, o: AttackOptions = 
     let peak = -120, kp = k0;
     for (let j = k0; j < Math.min(n, k0 + steps(60)); j++) if (e[j] > peak) { peak = e[j]; kp = j; }
     let next = n;
-    for (let j = i + 1; j < out.length; j++) if (out[j].band === a.band || out[j].bands[a.band] >= 3) { next = Math.round(out[j].time / ATTACK_HOP_MS); break; }
+    for (let j = i + 1; j < out.length; j++) if (out[j].band === a.band || (!o.perBand && out[j].bands[a.band] >= 3)) { next = Math.round(out[j].time / ATTACK_HOP_MS); break; }
     let k = kp;
     // a 20 ms median of the band level, so a vibrato or a tremolo dip does not end the sound
     const lvl = (j: number) => { const w: number[] = []; for (let q = j - steps(10); q <= j + steps(10); q += 4) w.push(e[Math.max(0, Math.min(n - 1, q))]); w.sort((x, y) => x - y); return w[w.length >> 1]; };
     while (k < next && k < n - 1 && lvl(k) > peak - SUSTAIN_DROP_DB) k += 4;
     a.sustainMs = +((Math.min(k, next) - k0) * ATTACK_HOP_MS).toFixed(1);
+    a.endBy = k >= next ? 'next' : k >= n - 1 ? 'audio-end' : 'level';
   }
   describeAttacks(out, pcm, sr, o.left, o.right);
   // salience: the rise and the level against the attacks of the surrounding 4 s

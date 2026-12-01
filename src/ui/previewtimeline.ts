@@ -3,20 +3,20 @@ import { densePreviewSections } from '../analysis/previewdensity';
 import type { MusicMap, Part, PartSound, SuspectedPitchJump } from '../automap/musicmap';
 import { timbreChange } from '../automap/timbre';
 import type { Note } from '../core/beatmap';
-import type { StrictCollision } from '../automap/strictaudio';
+import type { VibeSound } from '../automap/vibemapping';
 
 export function drawPreviewTimeline(
   timeline: HTMLElement, scope: { lo: number; hi: number }, notes: readonly Note[], keys: number, stars: number,
   music: MusicMap | null, fmtTime: (ms: number) => string, listen: (ms: number) => void,
-  /** strict audio mode: the sounds not written because their lane was taken */
-  collisions?: StrictCollision[],
+  /** Vibe Mapping: every sound, written or blocked */
+  sounds?: VibeSound[],
 ) {
   const pct = (t: number) => (t - scope.lo) * 100 / (scope.hi - scope.lo);
   const density = timeline.querySelector<HTMLElement>('[data-preview-track="density"]')!;
   const pitch = timeline.querySelector<HTMLElement>('[data-preview-track="pitch"]')!;
   const timbre = timeline.querySelector<HTMLElement>('[data-preview-track="timbre"]')!;
   const clash = timeline.querySelector<HTMLElement>('[data-preview-track="collisions"]')!;
-  timeline.querySelectorAll<HTMLElement>('[data-preview-row="collisions"]').forEach((x) => { x.hidden = !collisions; });
+  timeline.querySelectorAll<HTMLElement>('[data-preview-row="collisions"]').forEach((x) => { x.hidden = !sounds; });
   for (const track of [density, pitch, timbre, clash]) track.replaceChildren();
   timeline.querySelector('[data-preview-start]')!.textContent = fmtTime(scope.lo);
   timeline.querySelector('[data-preview-end]')!.textContent = fmtTime(scope.hi);
@@ -65,10 +65,28 @@ export function drawPreviewTimeline(
     marker(timbre, after.time, after.time, label, before.time);
   }
   // every collision is listed (none are merged): the sound that was not written, and what held its lane
-  for (const { sound, blockedBy } of collisions ?? []) {
-    const held = blockedBy.end !== undefined ? `a hold ${fmtTime(blockedBy.time)}–${fmtTime(blockedBy.end)}` : `a note at ${fmtTime(blockedBy.time)}`;
-    const label = `Listen to collision at ${fmtTime(sound.time)} · lane ${sound.lane + 1} (pan ${sound.pan.toFixed(2)}) is taken by ${held} · this sound is not written`;
-    marker(clash, sound.time, sound.time, label, Math.max(scope.lo, blockedBy.time - 150));
+  const held = (b: NonNullable<VibeSound['blockedBy']>) => b.end !== undefined ? `a hold ${fmtTime(b.time)}–${fmtTime(b.end)}` : `a note at ${fmtTime(b.time)}`;
+  for (const s of sounds ?? []) {
+    if (!s.blockedBy) continue;
+    const label = `Listen to collision at ${fmtTime(s.time)} · lane ${s.lane + 1} (position ${s.pan.toFixed(2)}) is taken by ${held(s.blockedBy)} · this sound is not written`;
+    marker(clash, s.time, s.time, label, Math.max(scope.lo, s.blockedBy.time - 150));
+  }
+  // the sound table: start, end and how it was found, left/right energy, lane, written or not
+  const table = timeline.querySelector<HTMLElement>('.sound-table');
+  if (table && sounds) {
+    const row = (cells: string[], cls = '') => { const b = document.createElement('button'); b.type = 'button'; b.className = cls; for (const c of cells) { const span = document.createElement('span'); span.textContent = c; b.append(span); } return b; };
+    const head = row(['start', 'end (found by)', 'lane', 'L / R', 'x', 'written'], 'head');
+    head.disabled = true;
+    const shown = sounds.slice(0, 2000);
+    table.replaceChildren(head, ...shown.map((s) => {
+      const end = s.end !== undefined ? `${s.end} (${s.endBy})` : `tap ${Math.round(s.sustainMs)} ms`;
+      const b = row([String(s.time), end, String(s.lane + 1), `${Math.round(s.left * 100)} / ${Math.round(s.right * 100)}`, s.pan.toFixed(2), s.blockedBy ? `no: ${held(s.blockedBy)}` : 'yes'], s.blockedBy ? 'blocked' : '');
+      b.title = `${s.source}: detected at ${s.detected} ms, sustain ${s.sustainMs} ms (${s.endBy === 'level' ? 'its band fell 10 dB under its peak' : s.endBy === 'next' ? 'the next sound in its band began' : 'the audio ended'}), bands ${s.bands.join(', ')}${s.centred ? ', centred' : ''}`;
+      b.setAttribute('aria-label', `Listen to sound at ${fmtTime(s.time)}, lane ${s.lane + 1}`);
+      b.addEventListener('click', () => listen(Math.max(scope.lo, s.time - 150)));
+      return b;
+    }));
+    if (sounds.length > shown.length) table.append(row([`… ${sounds.length - shown.length} more: narrow the scope`]));
   }
   timeline.hidden = false;
 }

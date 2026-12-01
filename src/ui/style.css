@@ -626,6 +626,12 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .preview-track[data-preview-track="timbre"] button { background: var(--ok); }
 .preview-track[data-preview-track="collisions"] button { background: var(--bad, #e2626f); }
 [data-preview-row][hidden] { display: none; }
+#gen-sounds summary { cursor: pointer; font-size: 12px; margin-top: 6px; }
+.sound-table { max-height: 260px; overflow: auto; font: 11px/1.5 ui-monospace, monospace; }
+.sound-table button { display: grid; grid-template-columns: 7ch 13ch 5ch 11ch 4ch 1fr; gap: 0 6px; width: 100%; min-height: 0; padding: 1px 4px; border: 0; border-radius: 3px; text-align: left; background: none; color: var(--text); font: inherit; }
+.sound-table button:nth-child(odd) { background: var(--surface-2); }
+.sound-table button.blocked { color: var(--bad); }
+.sound-table .head { color: var(--muted); font-weight: 600; }
 .preview-track button:hover, .preview-track button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; z-index: 1; }
 .preview-times { grid-column: 2; display: flex; justify-content: space-between; color: var(--muted); font-variant-numeric: tabular-nums; }
 .workbench-details { border-top: 1px solid var(--line-2); padding: 7px 0; }

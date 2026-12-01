@@ -682,11 +682,10 @@
           <div class="row"><button id="wb-separate" hidden>Separate instruments</button><button id="wb-load-stems">Load stems</button><button id="wb-cancel" hidden>Cancel</button></div>
           <p id="wb-sep-note" class="muted small" role="status"></p>
           <label class="chk"><input type="checkbox" id="gen-instruments" /> Build from instruments</label>
-          <label class="chk" title="Every detected sound becomes a note at its own millisecond, in the lane of its stereo position. No grid, no thinning, no patterns."><input type="checkbox" id="gen-strict" /> Strict audio (stereo position → lane)</label>
-          <div id="gen-strict-opts" class="row wrap" hidden>
-            <label title="A sound lasting at least this long becomes a hold ending where it ends">hold from <input id="gen-strict-hold" type="number" min="20" max="2000" step="10" value="100" /> ms</label>
-            <label title="With an even key count there is no middle lane: centred sounds go just left or just right of the centre">centred sounds <select id="gen-strict-centre"><option value="left">left of centre</option><option value="right">right of centre</option></select></label>
-            <label title="The song's mix, or the stems included in the mixer (each with its own left and right channels)">sounds from <select id="gen-strict-from"><option value="mix">the mix</option><option value="stems">included stems</option></select></label>
+          <label class="chk" title="Every detected sound is a note at its own millisecond and length, in the lane of its left/right position. No trained model, grid, thinning or patterns."><input type="checkbox" id="gen-vibe" /> Vibe Mapping (time, length and stereo position as heard)</label>
+          <div id="gen-vibe-opts" class="row wrap" hidden>
+            <label title="A sound lasting at least this long becomes a hold ending where it ends">hold from <input id="gen-vibe-hold" type="number" min="20" max="2000" step="10" value="100" /> ms</label>
+            <label title="The song's mix, or the stems included in the mixer (each with its own left and right channels)">sounds from <select id="gen-vibe-from"><option value="mix">the mix</option><option value="stems">included stems</option></select></label>
           </div>
           <p id="gen-music" class="small muted" aria-live="polite"></p>
         </div>
@@ -708,6 +707,11 @@
             <span data-preview-row="collisions" hidden>Collisions</span><div class="preview-track" data-preview-track="collisions" data-preview-row="collisions" hidden></div>
             <div class="preview-times"><span data-preview-start></span><span data-preview-end></span></div>
           </div>
+          <details id="gen-sounds" data-preview-row="collisions" hidden>
+            <summary>Sounds</summary>
+            <p class="muted small">Each sound: start and end as detected and as written, what ended it, its left/right energy and lane. Click a row to listen.</p>
+            <div class="sound-table" role="table" aria-label="Sounds in the preview"></div>
+          </details>
         </section>
         <details id="wb-stems" class="workbench-details">
           <summary>Stem mixer</summary>

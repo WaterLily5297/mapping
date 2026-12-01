@@ -28,13 +28,13 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: scripts/release.sh
-      - name: Strict audio mode in the editor (Chromium, 1K–18K)
+      - name: Vibe Mapping in the editor (Chromium, 1K–18K)
         run: |
           npm install --no-save --no-audit --no-fund playwright@1.63.0
           npx playwright install --with-deps chromium
           node dist/cli.mjs editor --port 4197 --no-open &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:4197/ > /dev/null && break; sleep 1; done
-          npx tsx scripts/e2e/editor-strict.ts http://127.0.0.1:4197
+          npx tsx scripts/e2e/editor-vibe.ts http://127.0.0.1:4197
       - uses: actions/upload-artifact@v4
         with:
           name: release
