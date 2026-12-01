@@ -22,6 +22,8 @@ const WIN = Math.round(0.05 * SR), MATCH_MS = 25, EX = 10, QUIET = 0.1;
 const args = process.argv.slice(2);
 const opt = (k: string) => { const i = args.indexOf(k); return i >= 0 ? args.splice(i, 2)[1] : undefined; };
 const jsonOut = opt('--json');
+/** detection options for the mix only (JSON), to compare against the fixed stem reference */
+const mixAttacks = JSON.parse(opt('--mix-attacks') ?? '{}');
 const noFollow = args.includes('--no-follow');
 const dir = args.find((a) => a !== '--no-follow');
 if (!dir) throw new Error('usage: vibe-stem-bench.ts DIR [--json OUT] [--no-follow]');
@@ -40,8 +42,8 @@ function load(path: string): Audio {
   for (let i = 0; i < n; i++) { L[i] = a[2 * i]; R[i] = a[2 * i + 1]; }
   return { L, R, mono: L.map((x, i) => (x + R[i]) / 2) };
 }
-const source = (name: string, a: Audio): VibeSource => ({
-  name, attacks: detectAttacks(a.mono, SR, { left: a.L, right: a.R, ...VIBE_ATTACKS }), pcm: a.mono, rate: SR, left: a.L, right: a.R,
+const source = (name: string, a: Audio, extra = {}): VibeSource => ({
+  name, attacks: detectAttacks(a.mono, SR, { left: a.L, right: a.R, ...VIBE_ATTACKS, ...extra }), pcm: a.mono, rate: SR, left: a.L, right: a.R,
 });
 /** energy of the 50 ms after t (ms) */
 const energy = (x: Float32Array, t: number) => {
@@ -71,7 +73,7 @@ function songRaw(songDir: string): Raw {
   // the reference is fixed: band level alone on each isolated stem (no other instrument over it)
   const refAll = STEMS.flatMap((s) => vibeSounds([source(s, stems[s])], { keys: KEYS, followEnds: false }));
   const refs = refAll.filter((r) => energy(stems[r.source].mono, r.detected) >= QUIET * energy(mix.mono, r.detected));
-  const mixes = vibeSounds([source('mixture', mix)], opts);
+  const mixes = vibeSounds([source('mixture', mix, mixAttacks)], opts);
 
   // greedy, in time order: each reference takes the nearest unmatched mix sound within MATCH_MS
   const byTime = [...mixes].sort((a, b) => a.detected - b.detected);
