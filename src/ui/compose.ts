@@ -91,7 +91,7 @@ export function initCompose(d: ComposeDeps) {
     if (!active || active.hidden) d.showTab(MODE_TABS[m][0]);
     $('rightpanel').hidden = m !== 'compose';
     $('mode-hint').textContent = m === 'compose' ? 'Charting, the song\'s structure and sound' : m === 'timing' ? 'Red lines, meter, snap and scroll speed' : 'Song setup, background, playtest and replays';
-    document.body.dataset.editorMode = m;
+    document.body.dataset.workspace = m;
     try { localStorage.setItem('maniamap.editorMode', m); } catch { /* none */ }
   };
   document.querySelectorAll<HTMLElement>('#modebar [data-editor-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.editorMode as EditorMode)));

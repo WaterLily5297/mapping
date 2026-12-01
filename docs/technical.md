@@ -165,6 +165,130 @@ Review and correction:
 
 **Auto-map across tempo changes.** With *use the chart's timing* on, Quick rules gets every red line of the chart (presets and target stars alike), so each tempo section is mapped on its own grid, and holds end on the grid in force where they end. Off, a whole-song result uses the generator's own timing and its red lines replace the chart's (SV lines stay). A **range** is always mapped on the chart's timing and never changes it (a chart without red lines needs timing first), and the merge stays inside the range: notes that start and end in it are replaced; notes outside it and holds crossing either edge stay as they are; a new note that would land on or under one of them is left out, and a new hold is cut back to the last grid tick before the range end or the next note in its column (a plain note if less than a tick is left). Nothing else in the chart is cleaned up or moved, and the range must have the chart's key count. All of this works the same from 1K to 18K (`src/tools/timingedit.ts`).
 
+### Sound-driven generation
+
+*Sound-driven* (Generate screen engine, the editor's Compose → Generate panel, `automap --engine sound`) builds the chart from the song's own sounds, one by one. It uses no beat grid, no pattern library and no chart model (`src/automap/attacks.ts`, `src/automap/sounddriven.ts`). It was written for music that does not fit the usual structure: odd meters, free rhythm, sudden changes, noise, dense electronic textures.
+
+**Attacks to the millisecond** (`attacks.ts`):
+
+- **Bands and levels.** The mix is split into four bands with zero-phase filters: below 200 Hz, 200 Hz–1 kHz, 1–5 kHz, and above 5 kHz. Each band's level is measured in 2 ms windows every 0.5 ms.
+- **Four ways to find a sound:**
+  - a band rising over the loudest level of its previous 10–50 ms, above its ordinary fluctuation there;
+  - spectral flux in 23 ms windows every 2.9 ms, per band, with a song-wide floor;
+  - swells: a trough followed by at least 9 dB within 120 ms;
+  - the beat-tracking onsets (46 ms flux), which hear a hit inside a dense texture where no band rises cleanly.
+- **Which bands count.** A band takes part in a sound only within 25 dB of the sound's loudest band, so a click in an empty band is not a sound. Sounds are merged per 12 ms.
+- **Timing.** The time is the steepest point of the rise, interpolated.
+- **What each sound records:** rise per band, levels, salience against the surrounding 4 s, centroid, flatness, pitch (YIN), pan, rise time, and sustain (until it is 10 dB down or the next sound in its band starts).
+- **Accuracy on 136 synthetic irregular onsets** (kicks, hats, plucks, swells, glitch clicks, noise bursts, bass glides over a drone):
+  - median error 1.1 ms, 90% within 10 ms, no false sounds;
+  - the 40 ms swell reads 12 ms late, by nature;
+  - the beat-tracking onsets found 57 of the 136, with errors around 20 ms.
+
+**Against ranked charts** (`scripts/bench/attack-bench.ts`):
+
+- **Sync lead.** In ranked charts that play in sync in osu!, notes sit a median 18 ms (−15 to −22) before the acoustic attack as decoded here. This is not a delay in the dataset's audio: its Opus files line up with the original MP3s to the sample. Notes are therefore placed SYNC_LEAD_MS = −18 ms from the attack: one constant, no rounding.
+- **Notes without a sound.** In dense high-difficulty 4K charts, only about a third of the notes have a detected sound within 10 ms. These are stream fills over continuous synths: the pattern-first mapping this engine is meant not to do.
+
+**Do ranked mappers follow Sound Direction?** (`scripts/bench/direction-bench.ts`, 40 songs, 4K):
+
+- When the mix's pitch moves at least a semitone between consecutive single notes, the lane moves the same way in 52% of the steps that move: chance.
+- When the pitch repeats, the note stays in its lane only 8% of the time.
+- Following the sound's direction is a design choice; it cannot be learned from ranked charts.
+
+**Choosing and placing notes** (`sounddriven.ts`):
+
+- **Weights.** Each sound's weight combines:
+  - w_A: salience and how hard it hits;
+  - w_T: a change of the kind of sound (band, tonal or noise, brightness);
+  - w_V: pitched sounds, more inside the voice's regions from Sources;
+  - a bonus for entering after a silence.
+- **Sound Priority marks** raise the sounds of their focus (drums, voice or melody) inside the mark and lower everything else a little.
+- **How many notes.** A threshold on the weight is bisected for the target stars, together with an accent level that gives strong sounds an extra chord note. The search keeps the combination that reaches the target with the fewest notes moved or left out.
+- **When the song is too sparse.** If the song's sounds cannot reach the target, the chart says how far it got and adds nothing.
+- **Lanes.** Each sound has a position relative to the surrounding ±6 s: its pitch when it has one, else its brightness, partly its pan in a wide mix.
+  - Low sounds go left and high sounds right.
+  - Direction is strict per kind of sound (tonal, low, noise, other): up moves right, down moves left, and the same sound stays in its lane.
+  - A line that runs past an edge restarts from the other side, like a roll.
+  - Sounds with several strong bands become chords, low bands to the left.
+  - A sound that lasts becomes a hold as long as the sound; a new attack may end an earlier hold early.
+- **Playability** comes last, as limits measured on ranked charts per key count (`scripts/bench/limits-bench.ts`). The hard limits are 75% of the ranked 5th percentiles: those are typical tightest spacings, not floors.
+
+| 4K, stars | 1–2 | 2–3 | 3–4 | 4–5 | 5–6 | 6–7 | 7–8 | 8–9 |
+|---|---|---|---|---|---|---|---|---|
+| shortest lane repeat (ms) | 341 | 273 | 178 | 150 | 125 | 115 | 101 | 85 |
+| shortest gap between rows (ms) | 159 | 125 | 81 | 68 | 50 | 47 | 41 | 37 |
+| largest chord | 2 | 2 | 3 | 3 | 3 | 3 | 3 | 4 |
+
+- **Other key counts.** Lane repeats grow about (keys/4)^0.25 (at 4–5★: 5K 172 ms, 6K 184 ms, 8K 182 ms, 10K 206 ms). Row gaps hardly depend on the key count. Chords grow with the keys as the stars rise (8K: 5 at 6–7★; 10K: 5–6 at 7–8★) but stay at 2 at low stars on every key count.
+- **Corrections.** A note whose lane is busy moves to the nearest free lane that keeps its direction; else the nearest free lane; else the sound is left out. Every correction is counted.
+
+**Falaise** (the user's experimental electronic track, 3:54) was the test case for the rework:
+
+- **Before:** the beat analysis forced it onto one 288 BPM grid and called 98% of hits "on grid" (at 52 ms per 1/4 tick almost anything is).
+- **Detection now:** 1,542 sounds. The near-silent intro has few; the pulsing noise section at the end has 6–13 a second.
+- **Charts:**
+
+| target | result | notes | sounds left out | direction kept |
+|---|---|---|---|---|
+| 3★ | 3.0★ | 429 | 0 | 72% |
+| 4.5★ | 4.2★ (its sounds' ceiling here) | 1,238 | 0 | 72% |
+| 6★ | 6.0★ | 1,303 | 0 | 87% |
+
+**Unsnapped notes.** The notes are not snapped, which is fine to play but outside the ranking criteria. `snapWithinMs` can move notes that are already within a few ms of the grid onto it.
+
+**Tests.** `test/sounddriven.test.ts`:
+
+- attack timing on irregular sounds (median under 2 ms);
+- the melody's direction on 4K, 7K and 18K;
+- holds as long as the sound;
+- the measured limits on every key count from 1K to 18K;
+- Sound Priority and its focus, the weights, and range-only regeneration.
+
+### Editor workspaces: Compose, Timing & SV, Design & Replay
+
+The editor has three workspaces, after osu!stable's top tabs (`src/ui/compose.ts`, `src/ui/timingdesign.ts`). Each shows its own sidebar tabs, and nothing that existed was removed.
+
+**Compose** holds charting and the song's structure.
+
+- **Song bar.** It shows the named sections (`src/automap/songmap.ts`):
+  - Boundaries come from the music's self-similarity, plus energy jumps of 40% between 2-bar halves, at least 8 bars apart.
+  - Names are a reading of loudness and onset activity together: Intro, Verse, Chorus or Drop, Break, Outro. Alike parts share a letter.
+  - You can drag a boundary, and right-click a section to split, join, rename, mark it, or use it as the auto-map range.
+  - It also shows the parts playing through most of each section (from Sources), the Sound Priority marks and the playhead.
+- **Lanes.** The waveform can sit inside the lanes, low-saturated and see-through, with adjustable opacity, from the song or any stem. Detected attacks can show as ticks at the lane edge.
+- **Right panel**, in four subtabs:
+  - **Stems:** mute, solo and volume per track (the song, the separated voice and background, loaded stems), mixed and played in place of the song. Analysis and export keep the song. A radio button picks which waveform the lanes show.
+  - **Patterns:** *Pattern Size* (Micro, Phrase, Bar, Section) sets the unit around the cursor that candidates and Generate work on. *What emerged here* lists the pattern classifier's reading of the charted notes. *Candidates* weigh the same sounds four ways (as heard, attack-led, timbre-led, voice-led), each with notes, stars and direction kept, to preview as outlines or use. Patterns are an outcome, never a starting point.
+  - **Feel:** for the auto-map range, or what is on screen: shortest row gap and lane repeat, chord share, left/right hand load (a middle lane on its own for odd key counts), jacks, holds, peak notes per second, a lane-to-lane transition map, and the load per second (`src/analysis/feel.ts`).
+  - **Generate:** sound-driven regeneration of a scope (Pattern Size at the cursor, the range, the priority marks, or the whole song) with stars, holds, w_A, w_T, w_V and sensitivity. *Preview* outlines the result; *Regenerate* merges it like a range auto-map (notes outside and holds crossing the edges stay), as one undoable step. *Sound Priority* marks can be suggested (a 2-bar mark where the energy jumps, the sounds thicken, or the voice enters, each with the focus that dominates there) or added for the scope, each with a focus.
+- **Saving.** Sections and marks are kept per chart and saved in the `.osz` as `maniamap-compose.json`.
+
+**Timing & SV** holds red lines, meter and snap (the Timing tab), plus scroll velocity (`src/tools/sv.ts`):
+
+- set the speed at the cursor;
+- ramp it over the range on the beat grid, linear or eased, returning to the speed in force after;
+- remove it in the range;
+- list the points.
+
+The overview draws the speed as a line. Only green lines change.
+
+**Design & Replay** holds song setup and testing:
+
+- **Background:** written into the `.osz` and `[Events]`; an existing storyboard is kept.
+- **Playtest:** from the cursor, with the live-mapping keys.
+- **Replays:** `.osr` import, decompressed with LZMA-JS (MIT).
+
+Playtests and replays are judged like osu!mania by OD (`src/tools/judge.ts`): MAX 16 ms, 300 at 64−3·OD, 200 at 97−3·OD, 100 at 127−3·OD, 50 at 151−3·OD, miss at 188−3·OD, with hold releases. Each run shows accuracy, mean error and UR. The heatmap shows the mean hit error per lane over time (blue early, red late, dark for misses), for one run or the difference between two.
+
+**Frontend stack.** The editor stays on what it is: TypeScript, Vite and Canvas 2D, without a UI framework, served by the local Node server. It already runs offline on Windows and Linux, and the Python engines are managed by that server.
+
+- One map state with undo is held by the editor.
+- Panels re-render from it, and from their own small stores (annotations, compose state).
+- The lanes are drawn as layers each frame: background waveform, priority bands and attack ticks, grid, notes, candidate outlines, judgement line.
+
+`scripts/e2e/editor-compose.mjs` runs all of it in a browser on every key count from 1K to 18K: workspaces, sections, marks, preview, regenerate and undo, candidates, feel, SV, playtest, `.osr`, heatmap, background, and the `.osz` round trip.
+
 ### CLI
 
 ```bash
@@ -535,6 +659,12 @@ src/core/timing.ts       red/green lines, snapping, grid ticks, SV lookup
 src/core/midi.ts         standard MIDI files: parts, notes in ms, regions
 src/automap/sources.ts   where parts play: stems, MIDI alignment, the mix estimate (HPSS)
 src/tools/annotations.ts found regions vs the mapper's annotations (records, corrections, saving)
+src/automap/attacks.ts   attacks to the millisecond and what each sound is
+src/automap/sounddriven.ts  sound-driven generation (weights, Sound Priority, direction, measured limits)
+src/automap/songmap.ts   named song sections, Sound Priority suggestions
+src/analysis/feel.ts     the Feel panel's measurements
+src/tools/sv.ts, judge.ts, osr.ts  scroll velocity edits, osu!mania judging, replay files
+src/ui/compose.ts, timingdesign.ts  the Compose / Timing & SV / Design & Replay workspaces
 src/ai/separation.ts     voice/background separation bridge (Demucs, installed separately); scripts/sep/separate.py
 src/tools/transforms.ts  all map tools (pure functions: Beatmap -> new Beatmap)
 src/analysis/patterns.ts pattern classifier (rows -> windows -> rules -> sections)

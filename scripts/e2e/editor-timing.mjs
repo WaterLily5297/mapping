@@ -126,7 +126,9 @@ for (const keys of KEYS) {
   const blur = () => page.evaluate(() => (document.activeElement)?.blur?.());
   const undo = async () => { await blur(); await page.keyboard.press('Control+z'); };
   const redo = async () => { await blur(); await page.keyboard.press('Control+y'); };
-  const tab = (t) => page.click(`[data-tab="${t}"]`);
+  // tabs live in workspaces (Compose / Timing & SV / Design & Replay): switch to the one that has the tab
+  const WORKSPACE = { timing: 'timing', sv: 'timing', song: 'design', design: 'design' };
+  const tab = async (t) => { await page.click(`[data-editor-mode="${WORKSPACE[t] ?? 'compose'}"]`); await page.click(`[data-tab="${t}"]`); };
 
   await page.setInputFiles('#open-map', osuPath);
   await page.waitForFunction(() => /Opened/.test(document.getElementById('status').textContent));

@@ -89,6 +89,22 @@ await page.click('#r-editor');
 await page.waitForSelector('#view-editor:not([hidden])');
 step(await page.textContent('#status'));
 if (shots) await page.screenshot({ path: join(shots, 'editor.png') });
+
+// the sound-driven engine on several key counts: notes from the song's own sounds
+await page.click('#appbar .viewtabs button[data-view="studio"]');
+await page.click('#st-engine button[data-engine="sound"]');
+for (const k of ['1K', '4K', '7K', '12K', '18K']) {
+  await page.click(`#st-keys .keychip:text-is("${k}")`);
+  await page.fill('#st-stars', '3');
+  await page.dispatchEvent('#st-stars', 'input');
+  await page.click('#st-generate');
+  await page.waitForFunction(() => document.getElementById('st-busy').hidden && /Sound-driven/.test(document.getElementById('r-engine').textContent), null, { timeout: 180000 });
+  const eng = await page.textContent('#r-engine');
+  const ver = await page.textContent('#r-version');
+  step(`sound-driven ${k}: ${ver}, ${await page.textContent('#r-star')}, ${eng}`);
+  if (!ver.includes(k)) throw new Error(`expected a ${k} chart, got ${ver}`);
+  await page.click('#r-new').catch(() => {});
+}
 await browser.close();
 if (errors.length) { console.error('page errors:', errors); process.exit(1); }
 console.log('ok');

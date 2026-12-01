@@ -23,6 +23,11 @@ The **model weights and the charts they create are non-commercial** (MuG Diffusi
 `scripts/mug/mug_generate.py` reproduces the generation steps of MuG Diffusion's `webui.py`
 (MIT) without its web UI.
 
+## LZMA-JS (MIT) — bundled
+
+Design & Replay reads osu! replay files (.osr), whose key data is LZMA-compressed, with the decoder
+of **LZMA-JS** by Nathan Rugg (https://github.com/LZMA-JS/LZMA-JS, MIT licence), bundled into the app.
+
 ## Demucs (MIT) — external tool, not bundled
 
 *Editor > Sources > Separate voice and background* and `maniamap separate` run **Demucs** by
