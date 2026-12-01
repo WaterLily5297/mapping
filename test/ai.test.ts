@@ -123,9 +123,12 @@ describe('half-finished AI setups and failures', () => {
     const { findAiInstall, SETUP_MARKER } = await import('../src/ai/mapperatorinator');
     const dir = mkdtempSync(join(tmpdir(), 'mai-half-'));
     writeFileSync(join(dir, 'inference.py'), '');
-    mkdirSync(join(dir, '.venv', 'bin'), { recursive: true });
+    const { venvPython, IS_WINDOWS } = await import('../src/paths');
+    const { dirname } = await import('node:path');
+    const py = venvPython(dir);
+    mkdirSync(dirname(py), { recursive: true });
     // a "python" that cannot import anything, as after a stopped setup
-    symlinkSync('/bin/false', join(dir, '.venv', 'bin', 'python'));
+    if (IS_WINDOWS) writeFileSync(py, ''); else symlinkSync('/bin/false', py);
     const half = findAiInstall(dir);
     expect(half.available).toBe(false);
     expect(half.problem).toMatch(/did not finish/);

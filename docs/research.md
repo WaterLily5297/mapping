@@ -234,6 +234,32 @@ At high stars the AI writes ranked-like figures and moves like a ranked mapper (
 ### 9. Key layouts
 `layout` (Generate → Advanced, `--layout`): odd key counts let the middle column count as the left or right hand when hands are balanced and chords split (7K at 4.5★: notes per hand with the middle column 1,187 / 971 for left, 945 / 1,235 for right; the effect is modest). 8K N+1: a 7K chart in columns 2–8 and a scratch lane with sparse notes on the strongest low-band hits, at least a beat apart, `SpecialStyle: 1` (one song: 142 scratch notes, 6%; stars on target after one correction for what the lane adds). Even key counts from 8K: co-op, one half-width chart per player at the target stars (12K at 4.5★: players 4.55 / 4.52; the whole chart rates 8.82, so the result shows each player's stars).
 
+### Per-key-count data: 5K and 8K-18K (November 2026)
+
+The learned tables came from 4K, 6K and 7K charts only; other key counts borrowed (8K and up: 7K's chord sizes; others: the nearest shape mix). A scan of 67 of the 74 shards of the project-riz dataset for ranked, approved and loved charts of 1-3K, 5K and 8K-18K (`maniamap data-fetch --keys ... --status 1,2,4`, 1,470 charts from 402 songs) gave, as rice charts with one red line: 5K 248, 8K 196, 9K 96, 10K 191, 12K 22, 16K 26, 18K 8, 14K 5, 1-2K 3 (`scripts/bench/keycount-data.ts`). Wide key counts are mostly loved charts with several red lines.
+
+- **Shape mix** (the pattern-mix panel's "ranked charts use this" starting point, a measurement): own ranked mixes for 5K, 8K, 9K, 10K and 12K from the training songs (set id % 3 != 0), merged with the 4K/6K/7K ones (`shape-bench.ts defaults --merge`). Of two equally near key counts the panel now borrows from the one with data at the chosen stars.
+- **Chord sizes** (auto style; a generation choice, so held-out songs decide). Own tables from training songs, at least 8 charts per star range (`chord-targets.ts --keys 5,8,9,10 --min 8`), against the current behaviour (8K+ borrow 7K's table, which starts at 4 stars; 5K had none), on held-out songs (`generator-bench --heldout-id --style auto --own-chords K`):
+
+| keys (songs) | chord-size TV | skill-mix TV | rhythm F1 | star error | dirt (ranked) |
+|---|---|---|---|---|---|
+| 5K (26) | 0.197 -> **0.124** | 0.377 -> **0.363** | 0.805 -> 0.794 | 0.031 -> **0.026** | 45.7 -> 46.7 (45.2) |
+| 8K (23) | 0.185 -> **0.152** | 0.327 -> 0.331 | 0.775 -> 0.761 | 0.031 -> **0.025** | 36.7 -> 45.2 (63.4) |
+| 9K (10) | 0.229 -> **0.154** | 0.320 -> 0.370 | 0.771 -> 0.735 | 0.021 -> 0.036 | 40.4 -> 51.9 (61.3) |
+| 10K (18) | 0.204 -> **0.147** | 0.275 -> **0.265** | 0.782 -> 0.759 | 0.029 -> 0.033 | 54.7 -> 64.9 (63.7) |
+
+  Own tables always bring the chord sizes closer, but from 8K up they cost rhythm F1 and add dirt: with smaller chords at low stars the star search adds rows that the ranked charts do not have. 5K is better overall and now uses its own table (`CHORD_OWN_KEYS = [5]`); 8K-10K keep 7K's. The samples are small (10-26 songs).
+- **Speed-first** (the star search trying rows before chords, `--speed-first 0`) did not change it: chordstream stayed at 80-88% and the other measures moved within noise, so it stays off. The likely cause is earlier: the rhythm model (trained on 4K/7K) picks fewer fast rows at wide key counts.
+- **Open:** at 5K-10K the generator writes chordstream for 76-86% of the time against 53-64% in ranked charts, and far less plain stream (2-10% against 8-16%), with or without the own tables. That is the next gap for wide key counts (stream rows sized as chords).
+
+### Recurring phrases: do mappers chart audio repeats alike? (December 2026)
+
+Repeats of 4+ bars were found from the audio alone (`src/automap/phrases.ts`: per-bar rhythm, chroma and timbre on the ranked chart's own bars), and each aligned bar pair was compared in the ranked chart: rhythm overlap is the Jaccard of the note positions in the bar (1/12 beat); pattern overlap counts positions and columns, mirrored or not (`scripts/bench/phrase-bench.ts`). The baseline is random bar pairs outside any repeat, as far apart.
+
+- **Agreement rises with audio similarity** (120 training songs, 4K/7K): bar pairs under 0.70 had no more chart rhythm in common than random pairs (0.51 vs 0.52), 0.80-0.85 had 0.81, and 0.90+ about 0.96. The first threshold (Otsu split, floor 0.6) let in mostly weak pairs (0.55 vs 0.52); a floor of 0.78 gives 0.81 vs 0.60.
+- **Held out** (120 other songs): 102 songs have repeats, 19% of their mapped bars; repeats share 0.84 of their chart rhythm (random pairs 0.58), and repeats marked *same* 0.90 (pattern overlap 0.52 vs 0.26). Mappers chart what the analysis calls a repeat nearly the same: copying the first passage is a sound starting point, and the bars the analysis marks as changed (0.79 rhythm overlap) are where the mapper's own decision matters.
+- **Next:** adaptation beyond skipping changed bars (extra percussion, a longer ending), cue persistence in the project, and using approved repeats as a constraint in generation.
+
 ## Experiments that did not help (kept for the record)
 - Retraining small linear models (rhythm, style, energy, tempo) on 3× the data: ±0.003.
 - Larger rhythm hidden layer (64 units, 6 passes): 0.862, same as 32 units.

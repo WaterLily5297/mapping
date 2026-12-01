@@ -43,6 +43,10 @@ export interface TargetResult {
 /** From this target up, auto style decides per song between speed (dense streams / jumpstream /
  *  handstream) and chordjack, the two families the hardest ranked maps split into: */
 export const SPEED_FIRST_STARS = 6;
+/** per key count: from these stars the search tries speed mode (rows, not chords) first; default SPEED_FIRST_STARS */
+let SPEED_FIRST_BY_KEYS: Record<number, number> = {};
+export function _setSpeedFirstStars(keys: number[], stars: number) { SPEED_FIRST_BY_KEYS = Object.fromEntries(keys.map((k) => [k, stars])); }
+const speedFirstAt = (keys: number) => SPEED_FIRST_BY_KEYS[keys] ?? SPEED_FIRST_STARS;
 /** ... songs whose average chordjack probability (style model, at the target) is below this go
  *  speed-first. Chosen on training songs only (scripts/bench, every third song held out). */
 export const CHORDJACK_CUTOFF = 0.39;
@@ -81,7 +85,7 @@ export function generateForStars(
     return { ...p1, map, stars, reached: p1.reached && p2.reached, tries: p1.tries + p2.tries };
   }
   // (speedBias undefined = not decided yet; 0 = decided against speed)
-  if (opts.style === 'auto' && opts.speedBias === undefined && !opts.jackBias && target >= SPEED_FIRST_STARS) {
+  if (opts.style === 'auto' && opts.speedBias === undefined && !opts.jackBias && target >= speedFirstAt(opts.keys)) {
     const probs = songStyleProbs(a, opts.keys, target, opts.bpm, opts.offset);
     if (probs[STYLE_MODEL.classes.indexOf('chordjack')] >= CHORDJACK_CUTOFF) return generateForStars(a, { ...opts, speedBias: 0 });
     const speedy = generateForStars(a, { ...opts, speedBias: 1 });

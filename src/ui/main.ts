@@ -2,15 +2,23 @@ import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate';
 import {
   type Beatmap, parseOsu, writeOsu, createBeatmap, getKeys, osuFileName, cloneBeatmap, sortNotes,
 } from '../core/beatmap';
-import { redLines } from '../core/timing';
+import { redLines, redLineAt } from '../core/timing';
+import { detectTiming, sliceAnalysis } from '../automap/tempomap';
+import { annotatePulse } from '../automap/pulse';
+import { annotateMeters, meterScan, type MeterChange } from '../automap/meter';
+import { checkTiming, flaggedSpans } from '../automap/timingcheck';
+import { proposeLocalFix } from '../automap/timingfix';
+import { diffTiming, diffSummary, applyTimingProposal, barStartTime, mergeRange, withRedLinesOf, chartRedLines, type ProposedLine, type TimingDiffKind } from '../tools/timingedit';
 import * as T from '../tools/transforms';
-import { analyze, analyzeStereo, estimateTempo, type Analysis } from '../automap/analysis';
+import { analyze, analyzeStereo, type Analysis } from '../automap/analysis';
 import { generateFromAnalysis, loudnessForMap, type Difficulty, type StyleChoice, PRESETS } from '../automap/generate';
 import { generateForStars } from '../automap/target';
 import { starRating } from '../analysis/difficulty';
 import { fitDifficulty, rebirthToOfficial } from '../tools/difficultyfit';
 import { AudioPlayer } from './audio';
 import { initStudio } from './studio';
+import { initArtSlot } from './artslot';
+import { initPhrasesPanel, CUES_FILE, type SavedCue } from './phrasespanel';
 import { MANIA_DESCRIPTORS } from '../ai/descriptors';
 import { Editor, defaultLayout, fmtTime } from './editor';
 import { classifyPatterns, notesOfType, summarize, describeTags, PATTERN_INFO, type PatternType } from '../analysis/patterns';
@@ -106,6 +114,9 @@ async function loadOsuFromOsz(name: string) {
     await audio.load(oszFiles[key], key);
     analysisCache = null;
   }
+  if (oszFiles[CUES_FILE]) {
+    try { phrasesPanel.importCues((JSON.parse(strFromU8(oszFiles[CUES_FILE])) as { cues: SavedCue[] }).cues ?? []); } catch { /* unreadable: ignore */ }
+  }
   status(`Opened ${name} (${getKeys(map)}K, ${map.notes.length} notes)`);
 }
 
@@ -152,6 +163,10 @@ $('export-osz').addEventListener('click', () => {
   const audioName = editor.map.general.get('AudioFilename') ?? '';
   if (audio.bytes && audioName && !files[audioName]) files[audioName] = audio.bytes;
   if (!audio.bytes && !oszFiles[audioName]) status('Warning: no audio loaded, so the .osz has no audio file.');
+  // the mapper's review marks on recurring phrases travel with the mapset
+  const cues = phrasesPanel.exportCues();
+  if (cues.length) files[CUES_FILE] = strToU8(JSON.stringify({ version: 1, cues }));
+  else delete files[CUES_FILE];
   const m = editor.map.metadata;
   download(`${m.get('Artist')} - ${m.get('Title')}.osz`.replace(/[\\/:*?"<>|]/g, ''), zipSync(files, { level: 6 }));
 });
@@ -340,25 +355,217 @@ function getAnalysis(): Analysis | null {
   return analysisCache.a;
 }
 
-$('detect-bpm').addEventListener('click', () => {
-  status('Detecting tempo…');
+// ---- detected timing: a proposal the mapper reviews, then applies (one undoable step) or cancels
+
+interface TimingProposal {
+  lines: ProposedLine[];
+  /** share of the strong hits on the grid: the chart's red lines now, and the proposal */
+  fitNow: number | null;
+  fitProposed: number;
+  /** what it was detected for: the audio, the chart, and the chart's red lines at the time */
+  audioKey: string;
+  chartKey: string;
+}
+let proposal: TimingProposal | null = null;
+const audioKey = () => (audio.samples ? `${audio.fileName}:${audio.samples.length}` : '');
+/** the chart a proposal belongs to: a different map, key count or red line makes it stale */
+const chartKey = () => JSON.stringify([
+  editor.loadCount, getKeys(editor.map), editor.map.metadata.get('Title') ?? '', editor.map.metadata.get('Version') ?? '',
+  chartRedLines(editor.map).map((r) => [r.time, r.beatLength, r.meter]),
+]);
+function proposalStale(p: TimingProposal): string | null {
+  if (p.audioKey !== audioKey()) return 'The audio changed since this was detected. Detect again.';
+  if (p.chartKey !== chartKey()) return 'The chart or its red lines changed since this was detected. Detect again.';
+  return null;
+}
+const bpmText = (beatLength: number) => `${+(60000 / beatLength).toFixed(2)} BPM`;
+
+function renderProposal() {
+  const box = $('tp-proposal');
+  box.hidden = !proposal;
+  if (!proposal) return;
+  const rows = diffTiming(editor.map, proposal.lines);
+  const meterMode = $<HTMLSelectElement>('tp-prop-meter').value;
+  const pct = (x: number) => `${Math.round(x * 100)}%`;
+  $('tp-prop-fit').textContent = `Strong hits on the grid: ${proposal.fitNow === null ? '' : `now ${pct(proposal.fitNow)} → `}proposed ${pct(proposal.fitProposed)}.`;
+  $('tp-prop-summary').textContent = `${proposal.lines.length} red line${proposal.lines.length === 1 ? '' : 's'}: ${diffSummary(rows)}`;
+  const stale = proposalStale(proposal);
+  $('tp-prop-stale').hidden = !stale;
+  $('tp-prop-stale').textContent = stale ?? '';
+  $<HTMLButtonElement>('tp-prop-apply').disabled = !!stale;
+  const body = $('tp-prop-rows');
+  body.innerHTML = '';
+  const label: Record<TimingDiffKind, string> = { keep: 'same', replace: 'change', add: 'add', remove: 'remove' };
+  for (const r of rows) {
+    const tr = document.createElement('tr');
+    tr.className = r.kind;
+    const t = (r.proposed ?? r.current)!.time;
+    const cur = r.current ? `${bpmText(r.current.beatLength)} ${r.current.meter}/4 @${Math.round(r.current.time)}` : '—';
+    const p = r.proposed;
+    const keepMeter = r.current ? r.current.meter : (redLineAt(editor.map, t)?.meter ?? 4);
+    const meter = meterMode === '4' ? 4 : meterMode === 'detected' && p?.detectedMeter ? p.detectedMeter : keepMeter;
+    const firstLine = p && p === proposal.lines[0];
+    const at = p ? (meterMode === 'detected' && p.detectedMeter && firstLine ? barStartTime(p, p.detectedMeter) : Math.round(p.time)) : 0;
+    const prop = p ? `${bpmText(p.beatLength)} ${meter}/4 @${at}` : '—';
+    const pulseSel = p?.pulse && p.pulse.length > 1
+      ? `<select class="pulse" aria-label="tempo reading for the line at ${fmtTime(t)}">${[...p.pulse].sort((x, y) => x.factor - y.factor).map((o) => `<option value="${o.factor}"${o.factor === (p.factor ?? 1) ? ' selected' : ''}>${o.factor === 1 ? 'as detected' : o.factor === 2 ? '2×' : '½×'} ${+(60000 / (p.baseBeatLength ?? p.beatLength) * o.factor).toFixed(2)}</option>`).join('')}</select>${p.ambiguous ? ' <span class="amb" title="the audio supports this tempo and its half or double almost equally: choose the one you want to map">also fits</span>' : ''}`
+      : '';
+    const sure = (p?.meterConfidence ?? 0) >= 0.3;
+    const ear = p?.detectedMeter ? `${p.detectedMeter}/4, bar ${fmtTime(p.downbeat!)}${sure ? '' : ' (unsure)'}` : p ? 'too short to tell' : '';
+    tr.innerHTML = `<td class="kind">${label[r.kind]}</td><td>${fmtTime(t)}</td><td>${cur}</td><td>${prop}${pulseSel ? `<br>${pulseSel}` : ''}</td><td class="ear${sure ? ' sure' : ''}">${ear}</td>`;
+    const sel = tr.querySelector<HTMLSelectElement>('select.pulse');
+    if (sel && p) {
+      sel.addEventListener('click', (e) => e.stopPropagation());
+      sel.addEventListener('change', () => {
+        const f = Number(sel.value);
+        p.factor = f;
+        p.beatLength = (p.baseBeatLength ?? p.beatLength) / f;
+        const an = analysisCache?.a;
+        if (an && proposal) proposal.fitProposed = checkTiming(an, proposal.lines).onGrid;
+        renderProposal();
+      });
+    }
+    tr.addEventListener('click', () => editor.seek(t));
+    body.append(tr);
+  }
+}
+
+$('detect-timing').addEventListener('click', () => {
+  if (!audio.samples) { status('Load an audio file first.'); return; }
+  const forAudio = audioKey(), forChart = chartKey();
+  $<HTMLSelectElement>('tp-prop-meter').value = 'keep';
+  status('Detecting timing… (the chart is not changed)');
+  $<HTMLButtonElement>('detect-timing').disabled = true;
   setTimeout(() => {
-    const a = getAnalysis();
-    if (!a) return;
-    const t = estimateTempo(a);
-    const beat = 60000 / t.bpm;
-    let offset = t.offset % beat;
-    if (offset < 0) offset += beat;
-    const next = cloneBeatmap(editor.map);
-    next.timingPoints = next.timingPoints.filter((p) => !p.uninherited);
-    next.timingPoints.unshift({
-      time: Math.round(offset), beatLength: beat, meter: 4, sampleSet: 0, sampleIndex: 0, volume: 70, uninherited: true, effects: 0,
-    });
-    next.timingPoints.sort((x, y) => x.time - y.time || Number(y.uninherited) - Number(x.uninherited));
-    editor.commit(next, `Detected ${t.bpm} BPM, offset ${Math.round(offset)}ms. Check it with hit ticks; adjust the offset with ±1, or use BPM ×2 / ÷2 for half- or double-time songs.`);
-    $<HTMLInputElement>('tp-bpm').value = String(t.bpm);
+    try {
+      const a = getAnalysis();
+      if (!a) return;
+      const lines = detectTiming(a).filter((l) => l.beatLength > 0 && Number.isFinite(l.beatLength) && Number.isFinite(l.time));
+      if (!lines.length) { status('No timing found in this audio. The chart is unchanged.'); return; }
+      // put the first red line on the first beat at or after 0 ms
+      const first = { ...lines[0] };
+      if (first.time < 0) first.time += Math.ceil(-first.time / first.beatLength) * first.beatLength;
+      lines[0] = { time: Math.round(first.time), beatLength: first.beatLength };
+      const rounded = lines.map((l) => ({ time: Math.round(l.time), beatLength: l.beatLength }));
+      const reds = chartRedLines(editor.map);
+      proposal = {
+        lines: annotatePulse(a, annotateMeters(a, rounded), sliceAnalysis),
+        fitNow: reds.length ? checkTiming(a, reds).onGrid : null,
+        fitProposed: checkTiming(a, rounded).onGrid,
+        audioKey: forAudio, chartKey: forChart,
+      };
+      const stale = proposalStale(proposal);
+      if (stale) { proposal = null; status(`Detection finished, but ${stale[0].toLowerCase()}${stale.slice(1)}`); renderProposal(); return; }
+      renderProposal();
+      status(`Detected ${lines.length === 1 ? `one tempo, ${bpmText(lines[0].beatLength)}` : `${lines.length} tempo sections`}. Review it under Timing, then Apply or Cancel.`);
+    } catch (e) {
+      status(`Timing detection failed: ${(e as Error).message}. The chart is unchanged.`);
+    } finally {
+      $<HTMLButtonElement>('detect-timing').disabled = false;
+    }
   }, 20);
 });
+$('tp-prop-meter').addEventListener('change', renderProposal);
+$('tp-prop-cancel').addEventListener('click', () => { proposal = null; renderProposal(); status('Detected timing discarded. The chart is unchanged.'); });
+$('tp-prop-apply').addEventListener('click', () => {
+  if (!proposal) return;
+  const stale = proposalStale(proposal);
+  if (stale) { status(stale); renderProposal(); return; }
+  const rows = diffTiming(editor.map, proposal.lines);
+  const meterMode = $<HTMLSelectElement>('tp-prop-meter').value;
+  const next = applyTimingProposal(editor.map, proposal.lines, meterMode === '4' ? { meter: 4 } : meterMode === 'detected' ? { detected: true } : {});
+  proposal = null;
+  editor.commit(next, `Timing applied (${diffSummary(rows)}). Notes and SV lines did not move; Ctrl+Z undoes it.`);
+  $<HTMLInputElement>('tp-bpm').value = String(+(60000 / chartRedLines(next)[0].beatLength).toFixed(2));
+});
+
+// ---- check the chart's grid against the audio (report only)
+
+$('check-timing').addEventListener('click', () => {
+  if (!audio.samples) { status('Load an audio file first.'); return; }
+  const reds = chartRedLines(editor.map);
+  if (!reds.length) { status('The chart has no red line to check. Add one or detect timing first.'); return; }
+  status('Checking the grid against the audio… (the chart is not changed)');
+  setTimeout(() => {
+    try {
+      const a = getAnalysis();
+      if (!a) return;
+      const c = checkTiming(a, reds);
+      // grid problems and, separately, parts whose bars sound like another meter than the red line's
+      const meters = meterScan(a, reds);
+      const spans: { t0: number; t1: number; verdict: string; meter?: MeterChange }[] = [
+        ...flaggedSpans(c),
+        ...meters.map((m) => ({ t0: m.t0, t1: m.t1, meter: m, verdict: `bars of ${m.meter} here; the red line says ${m.chartMeter}/4` })),
+      ].sort((x, y) => x.t0 - y.t0);
+      const box = $('tp-check');
+      box.hidden = false;
+      const off = Math.round(c.offsetMs);
+      $('tp-check-summary').textContent = `${Math.round(c.onGrid * 100)}% of the strong hits are on the grid; overall the music is ${off === 0 ? 'on' : `${Math.abs(off)} ms ${off > 0 ? 'later than' : 'earlier than'}`} the grid. `
+        + (spans.length ? `${spans.length} part${spans.length === 1 ? '' : 's'} to look at:` : 'Nothing to look at.');
+      const list = $('tp-check-list');
+      list.innerHTML = '';
+      for (const sp of spans) {
+        const d = document.createElement('div');
+        d.className = 'item';
+        const when = document.createElement('span');
+        when.className = 'when';
+        when.textContent = `${fmtTime(sp.t0)}–${fmtTime(sp.t1)}`;
+        const what = document.createElement('span');
+        what.className = 'grow';
+        what.textContent = sp.verdict;
+        const fixBtn = document.createElement('button');
+        fixBtn.textContent = 'Propose a fix';
+        fixBtn.title = 'Measure the tempo and beat of this part on its own and show the red lines that would fit it, for review';
+        fixBtn.addEventListener('click', (e) => { e.stopPropagation(); if (sp.meter) proposeMeterFix(sp.meter); else proposeFixFor(sp.t0, sp.t1); });
+        d.append(when, what, fixBtn);
+        d.title = 'jump there';
+        d.addEventListener('click', () => editor.seek(sp.t0));
+        list.append(d);
+      }
+      status(spans.length ? `Grid check: ${spans.length} part${spans.length === 1 ? '' : 's'} to look at (listed under Timing).` : 'Grid check: the red lines fit the audio.');
+    } catch (e) { status(`Grid check failed: ${(e as Error).message}`); }
+  }, 20);
+});
+
+/** a meter change: red lines at the same BPM, in the heard meter from its bar start, and back after the part */
+function proposeMeterFix(m: MeterChange) {
+  const a = getAnalysis();
+  if (!a) return;
+  const reds = chartRedLines(editor.map);
+  const at = redLineAt(editor.map, m.downbeat)!;
+  const bar = at.beatLength * m.meter;
+  const back = Math.round(m.downbeat + Math.max(1, Math.ceil((m.t1 - m.downbeat) / bar)) * bar);
+  const lines: ProposedLine[] = reds.map((r) => ({ time: Math.round(r.time), beatLength: r.beatLength }));
+  lines.push({ time: Math.round(m.downbeat), beatLength: at.beatLength, detectedMeter: m.meter, meterConfidence: m.confidence });
+  const nextRed = reds.find((r) => r.time > m.downbeat);
+  if (!nextRed || nextRed.time > back + at.beatLength) lines.push({ time: back, beatLength: at.beatLength, detectedMeter: m.chartMeter, meterConfidence: 1 });
+  lines.sort((x, y) => x.time - y.time);
+  proposal = { lines, fitNow: checkTiming(a, reds).onGrid, fitProposed: checkTiming(a, lines).onGrid, audioKey: audioKey(), chartKey: chartKey() };
+  $<HTMLSelectElement>('tp-prop-meter').value = 'detected';
+  renderProposal();
+  editor.seek(m.downbeat);
+  status(`Proposed ${m.meter}/4 from ${fmtTime(m.downbeat)}${lines.some((l) => l.time === back) ? ` back to ${m.chartMeter}/4 at ${fmtTime(back)}` : ''}, at the same BPM. Review it under Timing, then Apply or Cancel.`);
+}
+
+/** a local fix for one flagged part, shown in the same review table as detected timing */
+function proposeFixFor(t0: number, t1: number) {
+  const a = getAnalysis();
+  if (!a) return;
+  const forAudio = audioKey(), forChart = chartKey();
+  const reds = chartRedLines(editor.map);
+  const fix = proposeLocalFix(a, reds, t0, t1);
+  $<HTMLSelectElement>('tp-prop-meter').value = 'keep';
+  if (!fix) { status(`No better grid found for ${fmtTime(t0)}–${fmtTime(t1)}: free rhythm, or add the red lines by hand. The chart is unchanged.`); return; }
+  proposal = {
+    lines: annotateMeters(a, fix.lines.map((l) => ({ time: Math.round(l.time), beatLength: l.beatLength }))),
+    fitNow: checkTiming(a, reds).onGrid,
+    fitProposed: checkTiming(a, fix.lines).onGrid,
+    audioKey: forAudio, chartKey: forChart,
+  };
+  renderProposal();
+  editor.seek(fix.added[0].time);
+  status(`Proposed ${fix.added.map((l) => `a ${bpmText(l.beatLength)} red line at ${fmtTime(l.time)}`).join(' and ')}. Review it under Timing, then Apply or Cancel.`);
+}
 
 // ------------------------------------------------------------------ tools panel
 
@@ -499,8 +706,15 @@ function runAutoMap() {
   if (!a) return;
   const keys = Number($<HTMLInputElement>('am-keys').value);
   if (!(keys >= 1 && keys <= 18)) { status('Keys must be 1..18'); return; }
-  const red = redLines(editor.map)[0];
-  const useTiming = $<HTMLInputElement>('am-timing').checked && !!red;
+  // the chart's timing: every valid red line, in order (tempo changes included)
+  const reds = chartRedLines(editor.map);
+  const range = mapRange();
+  if (range && keys !== getKeys(editor.map)) { status(`Range auto-map needs the same key count as the map (${getKeys(editor.map)}K).`); return; }
+  if (range && !reds.length) { status('A range is mapped on the chart\'s timing, and the chart has no red line yet: add one or detect timing first.'); return; }
+  const wantTiming = $<HTMLInputElement>('am-timing').checked;
+  // a range never changes the chart's timing, so its notes always follow the chart's grid
+  const useTiming = reds.length > 0 && (wantTiming || !!range);
+  const timingNote = range && !wantTiming ? ' (a range always uses the chart\'s timing)' : '';
   const chordV = $<HTMLInputElement>('am-chord').value;
   const divV = $<HTMLSelectElement>('am-div').value;
   const targetV = $<HTMLInputElement>('am-stars').value;
@@ -514,18 +728,19 @@ function runAutoMap() {
     maxChord: chordV ? Number(chordV) : undefined,
     divisor: divV ? Number(divV) : undefined,
     seed: Number($<HTMLInputElement>('am-seed').value) || 1,
-    bpm: useTiming ? 60000 / red.beatLength : undefined,
-    offset: useTiming ? red.time : undefined,
+    timingPoints: useTiming ? reds.map((p) => ({ ...p })) : undefined,
+    bpm: useTiming ? 60000 / reds[0].beatLength : undefined,
+    offset: useTiming ? reds[0].time : undefined,
   };
   if (targetV) {
     const target = Number(targetV);
     const r = generateForStars(a, { ...base, difficulty: undefined, density: undefined, targetStars: target });
     r.map.metadata.set('Version', `${keys}K ${r.stars.toFixed(1)}* (auto)`);
     const note = r.reached ? '' : r.stars < target ? ` (this song tops out around ${r.stars.toFixed(1)}★ at ${keys}K without dirty jacks)` : '';
-    applyGenerated(r.map, keys, useTiming, `Auto-mapped to ${r.stars.toFixed(2)}★ (target ${target}${note})`);
+    applyGenerated(r.map, keys, useTiming, `Auto-mapped to ${r.stars.toFixed(2)}★ (target ${target}${note})${timingNote}`);
     return;
   }
-  applyGenerated(generateFromAnalysis(a, base), keys, useTiming, 'Auto-mapped');
+  applyGenerated(generateFromAnalysis(a, base), keys, useTiming, `Auto-mapped${timingNote}`);
 }
 
 /** The auto-map range in ms, or null for the whole song. */
@@ -546,20 +761,18 @@ function applyGenerated(gen: Beatmap, keys: number, keepTiming: boolean, label: 
   if (range) {
     if (keys !== curKeys) { status(`Range auto-map needs the same key count as the map (${curKeys}K).`); return false; }
     const { lo, hi } = range;
-    const inR = (t: number) => t >= lo && t <= hi;
-    if (!keepTiming) next.timingPoints = [...gen.timingPoints, ...next.timingPoints.filter((p) => !p.uninherited)];
-    next.notes = sortNotes([
-      ...next.notes.filter((n) => !inR(n.time)),
-      ...gen.notes.filter((n) => inR(n.time) && (n.endTime === undefined || n.endTime <= hi)).map((n) => ({ ...n })),
-    ]);
-    editor.commit(T.fixOverlaps(next), `${label} ${fmtTime(lo)}–${Number.isFinite(hi) ? fmtTime(hi) : 'end'}`);
+    // local merge on the chart's own timing: nothing outside the range moves, no chart-wide cleanup
+    const r = mergeRange(editor.map, gen, lo, hi, editor.divisor >= 2 ? editor.divisor : 4);
+    const kept = r.dropped || r.shortened ? `; ${r.dropped} new notes left out and ${r.shortened} holds shortened to keep the notes around them` : '';
+    editor.commit(r.map, `${label} ${fmtTime(lo)}–${Number.isFinite(hi) ? fmtTime(hi) : 'end'}: ${r.removed} notes replaced by ${r.added}${kept}.`);
     return true;
   }
 
   if (editor.map.notes.length && !confirm(`Replace all ${editor.map.notes.length} notes with the generated ${keys}K chart? (Ctrl+Z to undo)`)) return false;
   next.difficulty = new Map(gen.difficulty);
   next.notes = gen.notes.map((n) => ({ ...n }));
-  if (!keepTiming) next.timingPoints = gen.timingPoints.map((t) => ({ ...t }));
+  // the generator's own timing replaces the red lines; SV (green) lines stay
+  if (!keepTiming) next.timingPoints = withRedLinesOf(next, gen);
   if (keys !== curKeys) {
     const v = next.metadata.get('Version') ?? '';
     next.metadata.set('Version', /\b\d+K\b/i.test(v) ? v.replace(/\b\d+K\b/i, `${keys}K`) : gen.metadata.get('Version')!);
@@ -848,6 +1061,15 @@ $('layout-reset').addEventListener('click', () => { editor.layout = defaultLayou
 
 // ------------------------------------------------------------------ refresh
 
+const phrasesPanel = initPhrasesPanel({
+  editor,
+  getAnalysis,
+  samples: () => (audio.samples ? { pcm: audio.samples, rate: AudioPlayer.ANALYSIS_RATE } : null),
+  audioKey: () => audioKey(),
+  status,
+  fmtTime,
+});
+
 function refreshUI() {
   $$('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === editor.mode));
   $('live').classList.toggle('on', editor.live);
@@ -858,6 +1080,8 @@ function refreshUI() {
   if (!document.activeElement || document.activeElement.id !== 'am-keys') $<HTMLInputElement>('am-keys').value = String(k);
   if (document.activeElement?.closest('#meta-form, #diff-form') == null) renderSongForms();
   renderTiming();
+  renderProposal();
+  phrasesPanel.refresh();
   renderRange();
   if (!$('issues').closest('section')!.hidden) renderCheck();
 }
@@ -893,6 +1117,7 @@ initStudio({
     status(`Opened the generated ${getKeys(map)}K chart (${map.notes.length} notes). Edit it by hand, then Export .osz.`);
   },
 });
+initArtSlot();
 
 let startView: View = 'studio';
 try { if (localStorage.getItem(VIEW_KEY) === 'editor' && restored) startView = 'editor'; } catch { /* storage unavailable */ }

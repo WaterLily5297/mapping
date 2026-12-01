@@ -117,7 +117,9 @@ describe('ranked chord-size targets', () => {
     expect(mid).toHaveLength(7);
     expect(Math.abs(mid.reduce((a, b) => a + b, 0) - 1)).toBeLessThan(0.01);
     expect(hard[0]).toBeLessThan(mid[0]);
-    expect(chordTarget(5, 6)).toBeNull();
+    // 5K has its own ranked sizes up to about 6 stars, none far above that
+    expect(chordTarget(5, 3.5)).toHaveLength(5);
+    expect(chordTarget(5, 9)).toBeNull();
   });
 });
 

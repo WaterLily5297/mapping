@@ -290,8 +290,10 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   // every key count for the same stars (3.5-4.5 stars: 6.1-6.7 rows/s from 5K to 12K) with only a
   // little more per row (1.6-1.9 notes); sized by key count, 10K had 3.4 rows/s at 2.5 notes per row
   // and 18K 1.6 at 4 (scripts/bench/keycount-survey.ts, docs/research.md)
-  const chordKeys = keys >= CHORDS_FROM_7K_AT && keys !== 7 && WIDE_CHORDS_FROM_7K ? 7 : keys;
-  const chordDist = auto && CHORD_TARGETS_ON && CHORD_TARGET_KEYS.includes(chordKeys) ? chordTarget(chordKeys, opts.targetStars ?? TIER_STARS[diff]) : null;
+  // a key count with its own ranked chord sizes uses them; 8K and up otherwise borrow ranked 7K's
+  const ownChords = CHORD_OWN_KEYS.includes(keys) && chordTarget(keys, opts.targetStars ?? TIER_STARS[diff]) !== null;
+  const chordKeys = ownChords ? keys : keys >= CHORDS_FROM_7K_AT && keys !== 7 && WIDE_CHORDS_FROM_7K ? 7 : keys;
+  const chordDist = auto && CHORD_TARGETS_ON && (ownChords || CHORD_TARGET_KEYS.includes(chordKeys)) ? chordTarget(chordKeys, opts.targetStars ?? TIER_STARS[diff]) : null;
   // ... and, with energy groups, through the distribution of the row's energy group (the song's
   // measures in quartiles of the energy curve: calm, low, high, peak), ranking the row's strength
   // only against rows of the same group: ranked mappers let calm parts breathe and open up at the climax
@@ -680,6 +682,15 @@ export function _setExpression(chordEnergy: number, lnCalm: number, calmOnly = f
 /** auto style sizes chords through the ranked distribution (chordtargets.ts) */
 let CHORD_TARGETS_ON = true;
 const CHORD_TARGET_KEYS = [7];
+/**
+ * Key counts sized by their own ranked chord distribution (auto style). Held-out songs (set id % 3 == 0)
+ * against borrowing 7K's / no table: 5K chord distance 0.197 -> 0.124, skill mix 0.377 -> 0.363, star
+ * error 0.031 -> 0.026, rhythm F1 0.805 -> 0.794, dirt equal (26 songs). 8K-10K got closer chord sizes
+ * too but lost rhythm F1 (0.02-0.04) and gained dirt, so they keep borrowing 7K's (docs/research.md).
+ */
+let CHORD_OWN_KEYS: number[] = [5];
+export function _setOwnChordKeys(keys: number[]) { CHORD_OWN_KEYS = keys; }
+export const ownChordKeys = (): readonly number[] => CHORD_OWN_KEYS;
 let WIDE_CHORDS_FROM_7K = true, CHORDS_FROM_7K_AT = 8;
 /** benchmarks only: the smallest key count that takes the 7K chord sizes */
 export function _setChordsFrom7KAt(keys: number) { CHORDS_FROM_7K_AT = keys; }

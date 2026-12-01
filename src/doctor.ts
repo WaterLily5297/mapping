@@ -6,6 +6,7 @@ import { existsSync, readdirSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { hasCommand, installHint, toolsHome, exe, commandDir, onPath, IS_WINDOWS } from './paths';
 import { findAiInstall, listLoras } from './ai/mapperatorinator';
 import { findMugInstall } from './ai/mug';
 
@@ -21,8 +22,8 @@ export interface Check {
   setup?: 'ai' | 'mug';
 }
 
-const has = (cmd: string) => spawnSync('sh', ['-c', `command -v ${cmd}`], { encoding: 'utf8' }).status === 0;
-const out = (cmd: string, args: string[]) => { const r = spawnSync(cmd, args, { encoding: 'utf8' }); return r.status === 0 ? (r.stdout || r.stderr).trim() : ''; };
+const has = hasCommand;
+const out = (cmd: string, args: string[]) => { const r = spawnSync(cmd, args, { encoding: 'utf8', windowsHide: true }); return r.status === 0 ? (r.stdout || r.stderr).trim() : ''; };
 
 /** the Hugging Face cache folder holding downloaded models */
 function hfHub(): string {
@@ -39,12 +40,12 @@ export function aiModelDownloaded(repo = 'OliBomby/Mapperatorinator-v32'): boole
 export function runChecks(): Check[] {
   const checks: Check[] = [];
   const nodeMajor = Number(process.versions.node.split('.')[0]);
-  checks.push({ id: 'node', label: 'Node.js', state: nodeMajor >= 20 ? 'ok' : 'missing', detail: `v${process.versions.node}`, fix: nodeMajor >= 20 ? undefined : 'sudo apt install nodejs (version 20 or newer)' });
+  checks.push({ id: 'node', label: 'Node.js', state: nodeMajor >= 20 ? 'ok' : 'missing', detail: `v${process.versions.node}`, fix: nodeMajor >= 20 ? undefined : installHint('node') });
   const ff = has('ffmpeg');
-  checks.push({ id: 'ffmpeg', label: 'ffmpeg (reads audio for the command line and the AI)', state: ff ? 'ok' : 'missing', detail: ff ? out('ffmpeg', ['-version']).split('\n')[0].replace(/ Copyright.*/, '') : 'not installed', fix: ff ? undefined : 'sudo apt install ffmpeg' });
+  checks.push({ id: 'ffmpeg', label: 'ffmpeg (reads audio for the command line and the AI)', state: ff ? 'ok' : 'missing', detail: ff ? out('ffmpeg', ['-version']).split('\n')[0].replace(/ Copyright.*/, '') : 'not installed', fix: ff ? undefined : installHint('ffmpeg') });
   const git = has('git');
-  checks.push({ id: 'git', label: 'git (downloads the AI engines)', state: git ? 'ok' : 'missing', detail: git ? out('git', ['--version']) : 'not installed', fix: git ? undefined : 'sudo apt install git' });
-  const uvLocal = join(process.env.MANIAMAP_HOME ?? join(homedir(), '.local', 'share', 'maniamap'), 'bin', 'uv');
+  checks.push({ id: 'git', label: 'git (downloads the AI engines)', state: git ? 'ok' : 'missing', detail: git ? out('git', ['--version']) : 'not installed', fix: git ? undefined : installHint('git') });
+  const uvLocal = join(toolsHome(), 'bin', exe('uv'));
   const uv = has('uv') || existsSync(uvLocal);
   checks.push({ id: 'uv', label: 'uv (Python manager for the AI)', state: uv ? 'ok' : 'optional', detail: uv ? (has('uv') ? out('uv', ['--version']) : `${out(uvLocal, ['--version'])} (maniamap's own)`) : 'not installed: the AI setup downloads it' });
   const ai = findAiInstall();
@@ -66,8 +67,10 @@ export function runChecks(): Check[] {
     const freeGb = (st.bavail * st.bsize) / 1e9;
     checks.push({ id: 'disk', label: 'Free disk space', state: freeGb >= 6 || ai.available ? 'ok' : 'warn', detail: `${freeGb.toFixed(1)} GB free in your home folder`, fix: freeGb >= 6 || ai.available ? undefined : 'the AI setup needs about 2 GB (5 GB with an NVIDIA GPU)' });
   } catch { /* statfs not available */ }
-  const binOnPath = (process.env.PATH ?? '').split(':').includes(join(homedir(), '.local', 'bin'));
-  checks.push({ id: 'path', label: 'maniamap command on PATH', state: binOnPath ? 'ok' : 'warn', detail: binOnPath ? '~/.local/bin is on PATH' : '~/.local/bin is not on PATH', fix: binOnPath ? undefined : 'log out and in again, or add  export PATH="$HOME/.local/bin:$PATH"  to ~/.bashrc' });
+  const cmdDir = commandDir(), binOnPath = onPath(cmdDir);
+  const shown = IS_WINDOWS ? cmdDir : '~/.local/bin';
+  const pathFix = IS_WINDOWS ? 'open a new terminal (install.ps1 adds it to your user PATH), or run install.ps1 again' : 'log out and in again, or add  export PATH="$HOME/.local/bin:$PATH"  to ~/.bashrc';
+  checks.push({ id: 'path', label: 'maniamap command on PATH', state: binOnPath ? 'ok' : 'warn', detail: `${shown} is ${binOnPath ? '' : 'not '}on PATH`, fix: binOnPath ? undefined : pathFix });
   return checks;
 }
 

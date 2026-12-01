@@ -3,6 +3,12 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      ai:
+        description: 'Also set up the AI mapper on Windows (CPU, about 2 GB) and generate one chart'
+        type: boolean
+        default: false
 
 jobs:
   test:
@@ -18,3 +24,122 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: scripts/release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release/*
+          retention-days: 7
+
+  # the unit tests from source on Windows
+  windows-source:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  # the Windows release package exactly as published: install it, then use it
+  windows-package:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Install from the release zip (Windows PowerShell 5.1, as a user would)
+        shell: powershell
+        run: |
+          $zip = Get-ChildItem release\maniamap-*-windows.zip | Select-Object -First 1
+          $want = ((Get-Content "$($zip.FullName).sha256" -Raw).Trim() -split '\s+')[0]
+          if ((Get-FileHash -Algorithm SHA256 $zip.FullName).Hash.ToLower() -ne $want) { throw 'checksum mismatch' }
+          Expand-Archive $zip.FullName -DestinationPath "$env:RUNNER_TEMP\app"
+          $dir = Get-ChildItem "$env:RUNNER_TEMP\app" | Select-Object -First 1
+          & powershell -NoProfile -ExecutionPolicy Bypass -File "$($dir.FullName)\install.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed ($LASTEXITCODE)" }
+          $bin = "$env:LOCALAPPDATA\maniamap\bin"
+          if (-not (Test-Path "$bin\maniamap.cmd")) { throw 'maniamap.cmd missing' }
+          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'maniamap.lnk'
+          if (-not (Test-Path $lnk)) { throw 'Start menu entry missing' }
+          if (-not ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -eq $bin })) { throw 'not on the user PATH' }
+          Add-Content $env:GITHUB_PATH $bin
+          "APPDIR=$($dir.FullName)" | Add-Content $env:GITHUB_ENV
+      - name: The command works
+        shell: pwsh
+        run: |
+          maniamap version
+          if ($LASTEXITCODE -ne 0) { throw 'version failed' }
+          maniamap doctor
+          maniamap help | Select-Object -First 5
+      - name: Command-line auto-map (Quick rules) of a two-tempo song
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress | Out-Null
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:Path
+          node scripts/e2e/click-track.mjs "$env:RUNNER_TEMP\song.wav" 90
+          maniamap automap "$env:RUNNER_TEMP\song.wav" --keys 7 --stars 4 -o "$env:RUNNER_TEMP\song.osz"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$env:RUNNER_TEMP\song.osz")) { throw 'automap failed' }
+          maniamap sr "$env:RUNNER_TEMP\song.osz"
+      - name: Start the app (no browser) and check it answers
+        shell: pwsh
+        run: |
+          Start-Process -FilePath "$env:LOCALAPPDATA\maniamap\bin\maniamap.cmd" -ArgumentList 'editor','--port','4191','--no-open' -WindowStyle Hidden
+          Start-Process -FilePath "$env:LOCALAPPDATA\maniamap\bin\maniamap.cmd" -ArgumentList 'editor','--port','4190','--no-open' -WindowStyle Hidden
+          for ($i = 0; $i -lt 60; $i++) {
+            try { if ((Invoke-WebRequest -UseBasicParsing http://127.0.0.1:4191/).StatusCode -eq 200 -and (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:4190/).StatusCode -eq 200) { 'up'; exit 0 } } catch { }
+            Start-Sleep 1
+          }
+          throw 'the editor did not start'
+      - name: Browser workflows in Chromium (Generate screen; Editor timing at 1K, 4K, 18K)
+        shell: pwsh
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.63.0
+          npx playwright install chromium
+          node scripts/e2e/studio-smoke.mjs http://127.0.0.1:4190
+          if ($LASTEXITCODE -ne 0) { throw 'studio smoke failed' }
+          node scripts/e2e/editor-timing.mjs http://127.0.0.1:4191 --keys 1,4,18
+          if ($LASTEXITCODE -ne 0) { throw 'editor timing failed' }
+      - name: Uninstall
+        shell: powershell
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:APPDIR\install.ps1" -Uninstall
+          if (Test-Path "$env:LOCALAPPDATA\maniamap\bin\maniamap.cmd") { throw 'still installed' }
+
+  # on demand (Actions > CI > Run workflow > AI): the PowerShell AI setup and one AI chart on the CPU
+  windows-ai:
+    if: github.event_name == 'workflow_dispatch' && inputs.ai
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: maniamap setup ai --cpu (PowerShell setup script)
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress | Out-Null
+          node dist/cli.mjs setup ai --cpu
+          if ($LASTEXITCODE -ne 0) { throw 'setup failed' }
+          node dist/cli.mjs ai-status
+      - name: Generate one AI chart (30 s, CPU)
+        shell: pwsh
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:Path
+          node scripts/e2e/click-track.mjs "$env:RUNNER_TEMP\clip.wav" 30
+          node dist/cli.mjs ai "$env:RUNNER_TEMP\clip.wav" --keys 4 --stars 3 -o "$env:RUNNER_TEMP\clip.osz"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$env:RUNNER_TEMP\clip.osz")) { throw 'AI generation failed' }
+          node dist/cli.mjs sr "$env:RUNNER_TEMP\clip.osz"
