@@ -88,7 +88,7 @@ MuG Diffusion is optional: `scripts/setup-mug-diffusion.sh` clones it, creates i
   - *same*: alike on the whole (0.8+) and in every bar;
   - *changed*: the bars below the threshold are named;
   - *partial*.
-- **Tuning on ranked charts** (`scripts/bench/phrase-bench.ts`): two bars that sound more alike are charted more alike by ranked mappers. On 120 training songs, bar pairs under 0.70 had no more rhythm in common than random pairs, and pairs of 0.80 and up overlapped 0.8–0.95. With the floor at 0.78, the repeats found share 0.81 of their chart rhythm, against 0.60 for random bar pairs as far apart (pattern overlap 0.42 vs 0.26).
+- **Tuning on ranked charts** (`scripts/bench/phrase-bench.ts`): two bars that sound more alike are charted more alike by ranked mappers. On 120 training songs, bar pairs under 0.70 had no more rhythm in common than random pairs, and pairs of 0.80 and up overlapped 0.8–0.95. With the floor at 0.78, the repeats found share 0.81 of their chart rhythm, against 0.60 for random bar pairs as far apart (pattern overlap 0.42 vs 0.26). On 120 held-out songs this holds: 102 have repeats (19% of their mapped bars), charted with 0.84 rhythm overlap against 0.58 for random pairs, and 0.90 for the repeats marked *same* (pattern overlap 0.46 vs 0.26).
 
 The findings change nothing:
 
