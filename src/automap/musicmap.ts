@@ -21,7 +21,7 @@
  */
 import { detectAttacks, type Attack } from './attacks';
 import { timbreAt, guessInstrument, type Timbre, type InstrumentGuess } from './timbre';
-import { pitchTrack, melodyNotes, polyphonyAt, PITCH_FRAME_CENTER_MS, type MelodyNote } from './melody';
+import { pitchTrack, melodyNotes, polyphonyAt, PITCH_FRAME_CENTER_MS, type MelodyNote, type PitchJump } from './melody';
 
 export type Instrument = InstrumentGuess;
 export type DrumHit = 'kick' | 'snare' | 'hat' | 'tom';
@@ -31,7 +31,8 @@ export interface PartInput { instrument: Instrument; pcm: Float32Array; rate: nu
 export interface PartSound extends Attack { timbre: Timbre; drum?: DrumHit; polyphony: number }
 export interface Part { instrument: Instrument; source: PartInput['source']; sounds: PartSound[]; notes: MelodyNote[]; level: Float32Array }
 export interface RoleWindow { t0: number; t1: number; main: Instrument | null; second: Instrument | null; relation: 'solo' | 'counter' | 'doubling' | 'call-response' | 'accompanied' | 'none'; active: Instrument[] }
-export interface MusicMap { parts: Part[]; windows: RoleWindow[]; tension: { stepMs: number; values: number[] }; guessed: boolean }
+export interface SuspectedPitchJump extends PitchJump { instrument?: Instrument }
+export interface MusicMap { suspectedJumps: SuspectedPitchJump[]; parts: Part[]; windows: RoleWindow[]; tension: { stepMs: number; values: number[] }; guessed: boolean }
 
 const PITCHED: Instrument[] = ['vocal', 'piano', 'guitar', 'synth', 'pad', 'other', 'bass'];
 const LEVEL_MS = 50;
@@ -55,7 +56,7 @@ export function drumHit(a: Attack, t: Timbre): DrumHit {
   return 'snare';
 }
 
-function analyzePart(p: PartInput, level = levelCurve(p.pcm, p.rate), loudest?: Float32Array): Part {
+function analyzePart(p: PartInput, level = levelCurve(p.pcm, p.rate), loudest?: Float32Array, jumps?: PitchJump[]): Part {
   const audible = (t: number) => {
     const i = Math.max(0, Math.floor(t / LEVEL_MS));
     return !loudest || (level[i] ?? -120) >= (loudest[i] ?? -120) - STEM_BLEED_DB;
@@ -86,15 +87,15 @@ function analyzePart(p: PartInput, level = levelCurve(p.pcm, p.rate), loudest?: 
   if (p.instrument !== 'drums') {
     const track = pitchTrack(p.pcm, p.rate);
     if (loudest) for (let i = 0; i < track.midi.length; i++) if (!audible(i * track.hopMs + PITCH_FRAME_CENTER_MS)) track.midi[i] = NaN;
-    notes = melodyNotes(track, sounds.map((s) => s.time));
+    notes = melodyNotes(track, sounds.map((s) => s.time), jumps);
     if (['piano', 'guitar', 'other', 'synth', 'pad'].includes(p.instrument)) for (const s of sounds) s.polyphony = Math.max(1, polyphonyAt(p.pcm, p.rate, s.time).length);
   }
   return { instrument: p.instrument, source: p.source, sounds, notes, level };
 }
 
 /** the mix alone: its sounds sorted into likely instruments by timbre, and its loudest pitched line */
-export function partsFromMix(pcm: Float32Array, rate: number, left?: Float32Array, right?: Float32Array): Part[] {
-  const whole = analyzePart({ instrument: 'other', pcm, rate, source: 'mix-guess', left, right });
+export function partsFromMix(pcm: Float32Array, rate: number, left?: Float32Array, right?: Float32Array, jumps?: PitchJump[]): Part[] {
+  const whole = analyzePart({ instrument: 'other', pcm, rate, source: 'mix-guess', left, right }, undefined, undefined, jumps);
   const by = new Map<Instrument, PartSound[]>();
   for (const s of whole.sounds) {
     const g = guessInstrument(s.timbre, s.flatness);
@@ -140,8 +141,14 @@ export function buildMusicMap(inputs: PartInput[]): MusicMap {
   const levels = guessed ? [] : inputs.map((p) => levelCurve(p.pcm, p.rate));
   const loudest = new Float32Array(Math.max(0, ...levels.map((level) => level.length))).fill(-120);
   for (const level of levels) for (let i = 0; i < level.length; i++) loudest[i] = Math.max(loudest[i], level[i]);
-  const parts = guessed ? partsFromMix(inputs[0].pcm, inputs[0].rate, inputs[0].left, inputs[0].right)
-    : inputs.map((p, i) => analyzePart(p, levels[i], p.source === 'separated' ? loudest : undefined));
+  const suspectedJumps: SuspectedPitchJump[] = [];
+  const parts = guessed ? partsFromMix(inputs[0].pcm, inputs[0].rate, inputs[0].left, inputs[0].right, suspectedJumps)
+    : inputs.map((p, i) => {
+      const jumps: PitchJump[] = [];
+      const part = analyzePart(p, levels[i], p.source === 'separated' ? loudest : undefined, jumps);
+      for (const jump of jumps) suspectedJumps.push({ ...jump, instrument: p.instrument });
+      return part;
+    });
   const dur = Math.max(0, ...inputs.map((p) => (p.pcm.length / p.rate) * 1000));
   const windows: RoleWindow[] = [];
   for (let t = 0; t < dur; t += 2000) {
@@ -184,7 +191,7 @@ export function buildMusicMap(inputs: PartInput[]): MusicMap {
   const ranks = feats.map(rank);
   const raw = ranks[0].map((_, i) => (ranks[0][i] * 0.3 + ranks[1][i] * 0.25 + ranks[2][i] * 0.15 + ranks[3][i] * 0.15 + ranks[4][i] * 0.15));
   const values = raw.map((_, i) => { let s = 0, c = 0; for (let j = Math.max(0, i - 2); j <= Math.min(raw.length - 1, i + 2); j++) { s += raw[j]; c++; } return +(s / c).toFixed(3); });
-  return { parts, windows, tension: { stepMs: step, values }, guessed };
+  return { parts, windows, tension: { stepMs: step, values }, guessed, suspectedJumps };
 }
 
 export const tensionAt = (m: MusicMap, t: number) => m.tension.values[Math.max(0, Math.min(m.tension.values.length - 1, Math.floor(t / m.tension.stepMs)))] ?? 0.5;

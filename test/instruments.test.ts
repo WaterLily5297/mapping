@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { timbreAt, guessInstrument } from '../src/automap/timbre';
-import { pitchTrack, melodyNotes, polyphonyAt } from '../src/automap/melody';
+import { pitchTrack, melodyNotes, polyphonyAt, type PitchJump } from '../src/automap/melody';
 
 const SR = 22050;
 let seed = 21;
@@ -87,7 +87,9 @@ describe('melody', () => {
     midi.fill(72, 70);
     const track = { hopMs: 10, midi, clarity: new Float32Array(120).fill(0.95), levelDb: new Float32Array(120).fill(-20) };
     const expected = [[23, 60], [718, 72]];
-    expect(melodyNotes(track, [23]).map((n) => [n.t0, n.midi])).toEqual(expected);
+    const jumps: PitchJump[] = [];
+    expect(melodyNotes(track, [23], jumps).map((n) => [n.t0, n.midi])).toEqual(expected);
+    expect(jumps).toEqual([{ time: 368, interval: -12 }]);
     expect(melodyNotes(track, [23, 723]).map((n) => [n.t0, n.midi])).toEqual([[23, 60], [723, 72]]);
   });
   it('counts the notes of a chord', () => {

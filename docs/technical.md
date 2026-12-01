@@ -251,7 +251,8 @@ In Sources, **Separate all instruments (6 parts)** runs Demucs locally and makes
 piano, vocals and other available for playback, region review and analysis. Background is available
 for listening. The six-part weights download on first use and run from cache afterward. In the Compose Workbench,
 separate or load stems, audition them in the mixer, exclude individual parts, and preview or apply
-the chart. **Build from instruments** uses the selected stems. With just
+the chart. The preview timeline marks dense seconds and short pitch excursions rejected by the tracker.
+Click a marker to listen in the current mix. **Build from instruments** uses the selected stems. With just
 the mix, timbre rules give labelled instrument guesses and the pitch tracker follows the dominant
 line. Synthesizers are part of Demucs' other stem. A named synth stem supplies an independent track.
 The standalone Generate screen uses the separated stems when Demucs is installed. The CLI offers

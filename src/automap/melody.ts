@@ -21,6 +21,7 @@ import { fftInPlace } from './analysis';
 import { toMixRate, MIX_RATE } from './sources';
 
 export interface PitchTrack { hopMs: number; midi: Float32Array; clarity: Float32Array; levelDb: Float32Array }
+export interface PitchJump { time: number; interval: number }
 export type IntervalKind = 'first' | 'repeat' | 'step' | 'skip' | 'leap';
 export interface MelodyNote {
   t0: number;
@@ -84,7 +85,7 @@ export function pitchTrack(pcm: Float32Array, rate: number): PitchTrack {
 const median = (a: number[]) => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 
 /** the part's notes; `attacks` (ms) are where the part attacks again (repeated notes, articulation) */
-export function melodyNotes(track: PitchTrack, attacks: number[] = []): MelodyNote[] {
+export function melodyNotes(track: PitchTrack, attacks: number[] = [], suspectedJumps?: PitchJump[]): MelodyNote[] {
   const { midi, clarity, levelDb, hopMs } = track;
   const n = midi.length;
   const CENTRE = PITCH_FRAME_CENTER_MS;
@@ -116,7 +117,14 @@ export function melodyNotes(track: PitchTrack, attacks: number[] = []): MelodyNo
     unvoiced = 0;
     if (!Number.isFinite(anchor) || isBoundary[f]) { anchor = sm[f]; pend = -1; continue; }
     const change = Math.abs(sm[f] - anchor);
-    if (change < 0.6) { pend = -1; continue; }
+    if (change < 0.6) {
+      if (suspectedJumps && pend >= 0 && f - pend >= settleFrames) {
+        const interval = Math.round(sm[pend] - anchor);
+        if (Math.abs(interval) >= 5) suspectedJumps.push({ time: Math.round(tOf(pend) - hopMs / 2), interval });
+      }
+      pend = -1;
+      continue;
+    }
     if (pend < 0 || Math.abs(sm[f] - sm[pend]) >= 1) pend = f;
     // Confirm large changes over more frames. Keep the boundary at the first supporting frame.
     if (f - pend + 1 >= (change >= 5 ? leapFrames : settleFrames)) {

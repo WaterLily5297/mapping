@@ -73,6 +73,18 @@ try {
   let holds = 0, leftBass = 0, bass = 0, bandLead = 0, lead = 0;
   await page.click('[data-rp="generate"]');
   await page.locator('#gen-holds').press('End');
+  if (music.suspectedJumps.length) {
+    await page.selectOption('#gen-scope', 'song');
+    await page.click('#gen-preview');
+    const jump = page.getByRole('button', { name: /Listen to suspected pitch jump/ }).first();
+    await jump.waitFor({ state: 'visible', timeout: 60000 });
+    await jump.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#play')!.textContent === '❚❚');
+    await page.click('#play');
+    await page.click('#gen-cancel');
+    assert(await page.locator('#gen-timeline').isHidden(), 'clearing the preview removes its markers');
+    console.log('Suspected pitch jump plays from the preview timeline');
+  }
   for (let keys = 1; keys <= 18; keys++) {
     const map = createBeatmap({ keys, title: 'Instruments end to end', version: `${keys}K`, audioFilename: basename(song) });
     await page.setInputFiles('#open-map', { name: `${keys}K.osu`, mimeType: 'text/plain', buffer: Buffer.from(writeOsu(map)) });

@@ -141,7 +141,14 @@ for (const keys of KEYS) {
   const m = note.match(/Preview (\d+):(\d+\.\d+)–(\d+):(\d+\.\d+)/);
   const lo = (+m[1] * 60 + +m[2]) * 1000, hi = (+m[3] * 60 + +m[4]) * 1000;
   check(Math.abs(lo - 36000) < 600 && Math.abs(hi - lo - 2000) < 50 && /\d+ notes/.test(note), 'the preview covers the bar at the cursor');
+  if (keys === 4) {
+    await page.getByRole('button', { name: /Listen to dense section/ }).first().click();
+    await page.waitForFunction(() => document.querySelector('#play').textContent === '❚❚');
+    await page.click('#play');
+    check(await page.isVisible('#gen-timeline'), 'the preview timeline plays from a dense section');
+  }
   await page.click('#gen-apply');
+  check(await page.isHidden('#gen-timeline'), 'applying the preview clears the timeline');
   await page.waitForFunction(() => /Regenerated/.test(document.getElementById('status').textContent), null, { timeout: 120000 });
   await autosave();
   const after = await notes();

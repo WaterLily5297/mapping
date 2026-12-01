@@ -693,6 +693,14 @@
         </div>
         <div class="row wrap"><button id="gen-preview">Preview</button><button id="gen-apply" class="primary">Regenerate</button><button id="gen-cancel">Clear</button></div>
         <p id="gen-note" class="muted small">Notes at the song's own sounds (to the millisecond), lanes following the sound's direction. Notes outside the scope and holds crossing its edges stay.</p>
+        <section id="gen-timeline" aria-label="Preview timeline" hidden>
+          <h4>Preview timeline</h4>
+          <div class="preview-tracks">
+            <span>Density</span><div class="preview-track" data-preview-track="density"></div>
+            <span>Pitch jumps</span><div class="preview-track" data-preview-track="pitch"></div>
+            <div class="preview-times"><span data-preview-start></span><span data-preview-end></span></div>
+          </div>
+        </section>
         <details id="wb-stems" class="workbench-details">
           <summary>Stem mixer</summary>
           <div class="row wrap">

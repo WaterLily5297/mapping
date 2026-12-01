@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { createBeatmap, makeNote, type TimingPoint } from '../src/core/beatmap';
 import { feelOf } from '../src/analysis/feel';
+import { densePreviewSections } from '../src/analysis/previewdensity';
+import { SYNC_LEAD_MS } from '../src/automap/sounddriven';
 import { setSvAt, svRamp, svPoints, removeSvIn, svCurve } from '../src/tools/sv';
 import { svAt } from '../src/core/timing';
 
@@ -29,6 +31,15 @@ describe('feel of a chart', () => {
     const f = feelOf(m, 0, 1000);
     expect(f.notes).toBe(3);
     expect(f.hands).toEqual({ left: 1 / 3, right: 1 / 3, middle: 1 / 3 });
+  });
+});
+
+describe('preview density', () => {
+  it('merges busy seconds on the acoustic timeline and clips them to the preview range', () => {
+    const notes = [450, ...Array.from({ length: 13 }, (_, i) => 1000 + i * 50), 2500]
+      .map((time, i) => makeNote(time + SYNC_LEAD_MS, i % 4));
+    expect(densePreviewSections(notes, { lo: 500, hi: 1900 }, 4, 3.5)).toEqual([{ t0: 1000, t1: 1900, peak: 13 }]);
+    expect(densePreviewSections(notes, { lo: 500, hi: 1400 }, 4, 3.5)).toEqual([]);
   });
 });
 

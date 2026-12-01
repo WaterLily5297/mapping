@@ -147,11 +147,16 @@ export function bands(roles: Role[], K: number): Map<Role, { lo: number; hi: num
   return out;
 }
 
-function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: MusicMap, limitBursts = false) {
-  const K = o.keys, lim = limits(o.stars, K), lead = SYNC_LEAD_MS, holdsAmt = o.holds ?? 0.5;
-  const rowGap = Math.round(lim.rowMs / LIMIT_SHARE);
+export function instrumentLimits(stars: number, keys: number) {
+  const limitsForChart = limits(stars, keys);
+  const rowGap = Math.round(limitsForChart.rowMs / LIMIT_SHARE);
   // A rolling second allows one note per measured row plus room for one full chord.
-  const peakNotes = limitBursts ? Math.ceil(1000 / rowGap) + lim.maxChord - 1 : Infinity;
+  return { ...limitsForChart, rowGap, peakNotes: Math.ceil(1000 / rowGap) + limitsForChart.maxChord - 1 };
+}
+
+function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: MusicMap, limitBursts = false) {
+  const K = o.keys, lim = instrumentLimits(o.stars, K), lead = SYNC_LEAD_MS, holdsAmt = o.holds ?? 0.5;
+  const peakNotes = limitBursts ? lim.peakNotes : Infinity;
   const inRange = (t: number) => !o.range || (t >= o.range.lo && t <= o.range.hi);
   // Use the measured row gap for instrument charts. Layered attacks within 8 ms keep their times.
   const order = ev.map((_, i) => i).filter((i) => ev[i].weight >= threshold && inRange(ev[i].t)).sort((a, b) => ev[b].weight - ev[a].weight);
@@ -160,7 +165,7 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
   const pos = (t: number) => { let lo = 0, hi = times.length; while (lo < hi) { const md = (lo + hi) >> 1; if (times[md] < t) lo = md + 1; else hi = md; } return lo; };
   for (const i of order) {
     const t = Math.round(ev[i].t), k = pos(t);
-    if ((times[pos(t + 9)] ?? Infinity) < t + rowGap || (times[pos(t - 8) - 1] ?? -Infinity) > t - rowGap) continue;
+    if ((times[pos(t + 9)] ?? Infinity) < t + lim.rowGap || (times[pos(t - 8) - 1] ?? -Infinity) > t - lim.rowGap) continue;
     times.splice(k, 0, t);
     chosen.push(i);
   }

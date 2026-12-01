@@ -25,8 +25,9 @@ import { parseOsu, getKeys, type Note, type Beatmap } from '../core/beatmap';
 import { redLines } from '../core/timing';
 import { mergeRange } from '../tools/timingedit';
 import type { SongTrack } from './sourcespanel';
-import { tensionAt, windowAt, type MusicMap, type PartInput } from '../automap/musicmap';
+import { tensionAt, windowAt, type MusicMap, type PartInput, type SuspectedPitchJump } from '../automap/musicmap';
 import { musicRole } from '../automap/musicchart';
+import { drawPreviewTimeline } from './previewtimeline';
 
 export interface ComposeDeps {
   editor: Editor;
@@ -74,6 +75,7 @@ export function initCompose(d: ComposeDeps) {
   const loadIfNew = () => {
     const id = chartId();
     if (id === loadedFor) return;
+    if (loadedFor) clearPreview();
     loadedFor = id;
     state = { sections: null, marks: [] };
     try { const raw = localStorage.getItem(id); if (raw) state = sanitize(JSON.parse(raw)); } catch { /* none */ }
@@ -356,9 +358,10 @@ export function initCompose(d: ComposeDeps) {
     const audio = d.audio.samples;
     if (!(await (useMusic ? findMusic() : findSounds())) || d.audio.samples !== audio) return null;
     const currentMusic = music;
-    const r = await call<{ results: GenResult[] }>({ type: 'generate', instruments: useMusic, opts: options(sc), variants });
+    const opts = options(sc);
+    const r = await call<{ results: GenResult[] }>({ type: 'generate', instruments: useMusic, opts, variants });
     if (d.audio.samples !== audio || instruments.checked !== useMusic || (useMusic && currentMusic !== music)) return null;
-    return r.results.map((x) => ({ ...x, instruments: useMusic, notes: parseOsu(x.osu).notes.filter((n) => n.time >= Math.round(sc.lo + SYNC_LEAD_MS) && n.time <= sc.hi) }));
+    return r.results.map((x) => ({ ...x, instruments: useMusic, keys: opts.keys, targetStars: opts.stars, jumps: useMusic ? currentMusic?.suspectedJumps : undefined, notes: parseOsu(x.osu).notes.filter((n) => n.time >= Math.round(sc.lo + SYNC_LEAD_MS) && n.time <= sc.hi) }));
   };
   const apply = (notes: Note[], sc: { lo: number; hi: number }, label: string, exactHolds: boolean) => {
     const gen: Beatmap = { ...ed.map, notes } as Beatmap;
@@ -366,17 +369,37 @@ export function initCompose(d: ComposeDeps) {
     ed.commit(r.map, `${label}: ${r.added} notes from the song's sounds${r.removed ? `, ${r.removed} replaced` : ''}${r.dropped ? `, ${r.dropped} left out where notes stay` : ''}. Ctrl+Z undoes it.`);
     ed.ghostNotes = [];
   };
+  const timeline = $('gen-timeline');
   let preview: { notes: Note[]; sc: { lo: number; hi: number }; instruments: boolean } | null = null;
+  let previewRequest = 0;
+  const clearPreview = () => {
+    previewRequest++;
+    if (preview) $('gen-note').textContent = '';
+    preview = scope = null;
+    ed.ghostNotes = [];
+    timeline.hidden = true;
+    timeline.style.setProperty('--preview-cursor-visible', 'hidden');
+  };
   const describe = (x: GenResult) => `${x.notes?.length ?? 0} notes (★ ${x.stars.toFixed(2)} for these notes alone), direction kept ${x.report.directionSteps ? Math.round((x.report.directionKept / x.report.directionSteps) * 100) : 100}%`;
+  const showPreview = (r: GenResult & { notes: Note[]; keys: number; targetStars: number; jumps?: SuspectedPitchJump[] }, sc: { lo: number; hi: number }) => {
+    preview = { notes: r.notes, sc, instruments: r.instruments };
+    scope = sc;
+    ed.ghostNotes = r.notes;
+    $('gen-note').textContent = `Preview ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}: ${describe(r)}. Outlined in the lanes; Regenerate puts it in.`;
+    drawPreviewTimeline(timeline, sc, r.notes, r.keys, r.targetStars, r.jumps, d.fmtTime, (time) => {
+      ed.seek(Math.max(0, time));
+      if (!d.audio.playing) void d.audio.toggle().catch((err: Error) => d.status(err.message));
+    });
+    drawBar();
+  };
   $('gen-preview').addEventListener('click', async () => {
     const sc = scopeFor($<HTMLSelectElement>('gen-scope').value); if (!sc) return;
+    clearPreview();
+    const request = previewRequest;
     scope = sc; drawBar();
     try {
       const r = await generate(sc);
-      if (!r) return;
-      preview = { notes: r[0].notes, sc, instruments: r[0].instruments };
-      ed.ghostNotes = r[0].notes;
-      $('gen-note').textContent = `Preview ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}: ${describe(r[0] as GenResult & { notes: Note[] })}. Outlined in the lanes; Regenerate puts it in.`;
+      if (r && request === previewRequest) showPreview(r[0], sc);
     } catch (e) { d.status(`Generation failed: ${(e as Error).message}`); }
   });
   $('gen-apply').addEventListener('click', async () => {
@@ -385,10 +408,11 @@ export function initCompose(d: ComposeDeps) {
       const result = preview ?? (await generate(sc))?.[0];
       if (!result?.notes) return;
       apply(result.notes, sc, `Regenerated ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, result.instruments);
-      preview = null; scope = null; drawBar();
+      clearPreview(); drawBar();
     } catch (e) { d.status(`Generation failed: ${(e as Error).message}`); }
   });
-  $('gen-cancel').addEventListener('click', () => { preview = null; ed.ghostNotes = []; scope = null; $('gen-note').textContent = ''; drawBar(); });
+  $('gen-cancel').addEventListener('click', () => { clearPreview(); drawBar(); });
+  $('gen-scope').addEventListener('change', () => { clearPreview(); drawBar(); });
   $('gen-find').addEventListener('click', () => { attacksFor = ''; void findSounds(); });
   for (const id of ['gen-wa', 'gen-wt', 'gen-wv']) $(id).addEventListener('input', () => { $(`${id}-v`).textContent = Number($<HTMLInputElement>(id).value).toFixed(1); });
 
@@ -414,16 +438,16 @@ export function initCompose(d: ComposeDeps) {
         row.className = 'item cand';
         const t = document.createElement('span'); t.className = 'grow'; t.textContent = `${r.name}: ${describe(r)}`;
         const pv = document.createElement('button'); pv.textContent = 'Preview';
-        pv.addEventListener('click', (e) => { e.stopPropagation(); ed.ghostNotes = r.notes; list.querySelectorAll('.cand').forEach((x) => x.classList.toggle('on', x === row)); });
+        pv.addEventListener('click', (e) => { e.stopPropagation(); previewRequest++; showPreview(r, sc); list.querySelectorAll('.cand').forEach((x) => x.classList.toggle('on', x === row)); });
         const use = document.createElement('button'); use.textContent = 'Use';
-        use.addEventListener('click', (e) => { e.stopPropagation(); apply(r.notes, sc, `${r.name} for ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, r.instruments); scope = null; drawBar(); });
+        use.addEventListener('click', (e) => { e.stopPropagation(); apply(r.notes, sc, `${r.name} for ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, r.instruments); clearPreview(); drawBar(); });
         row.append(t, pv, use);
         row.addEventListener('click', () => ed.seek(sc.lo));
         list.append(row);
       }
     } catch (e) { list.textContent = `Failed: ${(e as Error).message}`; }
   });
-  $('ps-clear').addEventListener('click', () => { ed.ghostNotes = []; $('ps-list').innerHTML = ''; scope = null; drawBar(); });
+  $('ps-clear').addEventListener('click', () => { clearPreview(); $('ps-list').innerHTML = ''; drawBar(); });
 
   /** the patterns that emerged in the chart around the scope (the classifier's reading, not templates) */
   const renderEmerged = () => {
@@ -570,11 +594,13 @@ export function initCompose(d: ComposeDeps) {
     else ed.attackTicks = [];
   });
   const clearMusic = () => {
-    if (preview) $('gen-note').textContent = 'Preview cleared after the audio or stems changed.';
-    music = null; musicPending = null; preview = null; ed.ghostNotes = []; $('gen-music').textContent = '';
+    const hadPreview = !!preview;
+    clearPreview();
+    if (hadPreview) $('gen-note').textContent = 'Preview cleared after the audio or stems changed.';
+    music = null; musicPending = null; $('gen-music').textContent = '';
   };
   instruments.addEventListener('change', () => {
-    preview = null; ed.ghostNotes = [];
+    clearPreview();
     if (instruments.checked && d.audio.samples) void findMusic().catch((e: Error) => d.status(e.message));
   });
   const refreshMusic = () => {
@@ -600,7 +626,16 @@ export function initCompose(d: ComposeDeps) {
   };
 
   // ------------------------------------------------------------------ keep things fresh
-  setInterval(() => { if (mode === 'compose') { drawBar(); renderFeel(); showMusic(); } }, 250);
+  setInterval(() => {
+    if (mode !== 'compose') return;
+    drawBar(); renderFeel(); showMusic();
+    if (preview) {
+      const { lo, hi } = preview.sc, t = d.audio.now();
+      const inside = t >= lo && t < hi;
+      timeline.style.setProperty('--preview-cursor-visible', inside ? 'visible' : 'hidden');
+      if (inside) timeline.style.setProperty('--preview-cursor', `${(t - lo) * 100 / (hi - lo)}%`);
+    }
+  }, 250);
   let startMode: EditorMode = 'compose';
   try { const m = localStorage.getItem('maniamap.editorMode'); if (m === 'timing' || m === 'design') startMode = m; } catch { /* none */ }
   setMode(startMode);
