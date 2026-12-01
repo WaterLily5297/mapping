@@ -1,0 +1,98 @@
+/**
+ * Vibe Mapping measurements.
+ *
+ *   npx tsx scripts/bench/vibe-bench.ts synthetic
+ *     The test song with known sounds (vibe-song.ts). Two errors, kept apart:
+ *     - detection: each true sound against the sound found for it (start, end, position), plus
+ *       sounds missed and sounds found that are not there;
+ *     - writing: each written note against the detected sound it came from (start and end after
+ *       rounding to the millisecond, lane against the lane of the measured position).
+ *   npx tsx scripts/bench/vibe-bench.ts FILE... [--keys 4,7] [--json OUT]
+ *     Real songs (decoded with ffmpeg to 22.05 kHz stereo). There is no truth here, so it reports
+ *     what was picked up and where to listen: sounds per second, holds and what ended them, how
+ *     many are centred, stereo width, collisions per key count (the busiest places), and possible
+ *     misses: onsets the beat tracker hears (46 ms spectral flux) with no sound within 30 ms.
+ */
+import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { basename } from 'node:path';
+import { detectAttacks } from '../../src/automap/attacks';
+import { analyze, detectOnsets } from '../../src/automap/analysis';
+import { generateVibe, laneForPan, VIBE_ATTACKS, type VibeSource } from '../../src/automap/vibemapping';
+import { vibeTestSong, SR } from './vibe-song';
+
+const args = process.argv.slice(2);
+const opt = (k: string) => { const i = args.indexOf(k); return i >= 0 ? args.splice(i, 2)[1] : undefined; };
+const keys = (opt('--keys') ?? '4,7').split(',').map(Number);
+const jsonOut = opt('--json');
+const q = (x: number[], p: number) => { const s = [...x].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : NaN; };
+const ms = (t: number) => `${Math.floor(t / 60000)}:${((t % 60000) / 1000).toFixed(3).padStart(6, '0')}`;
+const source = (name: string, L: Float32Array, R: Float32Array): VibeSource => {
+  const mono = L.map((x, i) => (x + R[i]) / 2);
+  return { name, attacks: detectAttacks(mono, SR, { left: L, right: R, ...VIBE_ATTACKS }), pcm: mono, rate: SR, left: L, right: R };
+};
+
+if (args[0] === 'synthetic') {
+  const song = vibeTestSong(), src = source('test', song.L, song.R);
+  const r = generateVibe([src], { keys: 7, holdFromMs: 100 });
+  const det = { start: [] as number[], end: [] as number[], pan: [] as number[] };
+  let missed = 0;
+  for (const t of song.truth) {
+    const s = r.sounds.filter((x) => Math.abs(x.detected - t.t) <= 8).sort((a, b) => Math.abs(a.pan - t.pan) - Math.abs(b.pan - t.pan))[0];
+    if (!s) { missed++; continue; }
+    det.start.push(s.detected - t.t);
+    det.pan.push(Math.abs(s.pan - t.pan));
+    if (t.len >= 100 && !t.overlapped) det.end.push(s.detected + s.sustainMs - (t.t + t.len));
+  }
+  const extra = r.sounds.filter((s) => !song.truth.some((t) => Math.abs(s.detected - t.t) <= 8 && Math.abs(s.pan - t.pan) < 0.2)).length;
+  const abs = (x: number[]) => x.map(Math.abs);
+  console.log(`detection: ${song.truth.length} true sounds, ${missed} missed, ${extra} extra`);
+  console.log(`  start (found - true): median ${q(det.start, 0.5).toFixed(2)} ms, |error| median ${q(abs(det.start), 0.5).toFixed(2)}, 90% ${q(abs(det.start), 0.9).toFixed(2)}, max ${Math.max(...abs(det.start)).toFixed(2)} ms`);
+  console.log(`  end of ${det.end.length} holds (found - true): median ${q(det.end, 0.5).toFixed(1)} ms, |error| max ${Math.max(...abs(det.end)).toFixed(1)} ms`);
+  console.log(`  position |error|: median ${q(det.pan, 0.5).toFixed(3)}, max ${Math.max(...det.pan).toFixed(3)} (−1 left … 1 right)`);
+  for (let K = 1; K <= 18; K++) {
+    const g = generateVibe([src], { keys: K, holdFromMs: 100 });
+    let start = 0, end = 0, lane = 0;
+    for (const s of g.sounds.filter((x) => !x.blockedBy)) {
+      const n = g.map.notes.find((x) => x.time === s.time && x.column === s.lane)!;
+      start = Math.max(start, Math.abs(n.time - s.detected));
+      if (n.endTime !== undefined) end = Math.max(end, Math.abs(n.endTime - (s.detected + s.sustainMs)));
+      if (n.column !== laneForPan(s.pan, K)) lane++;
+    }
+    if (K === 1 || K === 4 || K === 7 || K === 18) console.log(`writing ${K}K: ${g.map.notes.length} notes, ${g.report.collisions} collisions listed; start error max ${start.toFixed(2)} ms, end error max ${end.toFixed(2)} ms, lanes off their position ${lane}`);
+  }
+} else {
+  const rows: unknown[] = [];
+  for (const file of args) {
+    const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-ac', '2', '-ar', String(SR), '-f', 'f32le', '-'], { maxBuffer: 1 << 30 });
+    const all = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
+    const L = new Float32Array(all.length / 2), R = new Float32Array(all.length / 2);
+    for (let i = 0; i < L.length; i++) { L[i] = all[2 * i]; R[i] = all[2 * i + 1]; }
+    const t0 = Date.now(), src = source(basename(file), L, R), secs = L.length / SR;
+    let side = 0, mid = 0;
+    for (let i = 0; i < L.length; i += 3) { side += (L[i] - R[i]) ** 2; mid += (L[i] + R[i]) ** 2; }
+    const onsets = detectOnsets(analyze(src.pcm, SR), 0.5).map((o) => o.time);
+    const res = keys.map((K) => ({ K, r: generateVibe([src], { keys: K, holdFromMs: 100 }) }));
+    const { r } = res[0];
+    const times = r.sounds.map((s) => s.detected).sort((a, b) => a - b);
+    const near = (t: number) => { let lo = 0, hi = times.length; while (lo < hi) { const m = (lo + hi) >> 1; if (times[m] < t) lo = m + 1; else hi = m; } return Math.min(Math.abs((times[lo] ?? 1e9) - t), Math.abs((times[lo - 1] ?? -1e9) - t)); };
+    const misses = onsets.filter((t) => near(t) > 30);
+    const busiest = (list: number[]) => { const bins = new Map<number, number>(); for (const t of list) bins.set(Math.floor(t / 5000), (bins.get(Math.floor(t / 5000)) ?? 0) + 1); return [...bins].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([b, n]) => `${ms(b * 5000)} (${n})`); };
+    const endBy: Record<string, number> = {};
+    for (const s of r.sounds) if (s.end !== undefined) endBy[s.endBy] = (endBy[s.endBy] ?? 0) + 1;
+    const row = {
+      song: basename(file), seconds: +secs.toFixed(1), analysisSeconds: +((Date.now() - t0) / 1000).toFixed(1),
+      stereoWidth: +(side / Math.max(1e-12, mid)).toFixed(3), mono: r.report.mono,
+      sounds: r.sounds.length, perSecond: +(r.sounds.length / secs).toFixed(2),
+      simultaneous: r.sounds.filter((s, i) => r.sounds.some((o, j) => j !== i && Math.abs(o.detected - s.detected) <= 12)).length,
+      holds: r.sounds.filter((s) => s.end !== undefined).length, endBy, centred: +(r.report.centred / Math.max(1, r.sounds.length)).toFixed(2),
+      collisions: Object.fromEntries(res.map(({ K, r: x }) => [`${K}K`, x.report.collisions])),
+      collisionPlaces: Object.fromEntries(res.map(({ K, r: x }) => [`${K}K`, busiest(x.sounds.filter((s) => s.blockedBy).map((s) => s.time))])),
+      trackerOnsets: onsets.length, possibleMisses: misses.length, missPlaces: busiest(misses), firstMisses: misses.slice(0, 5).map(ms),
+      lanes: Object.fromEntries(res.map(({ K, r: x }) => [`${K}K`, x.report.perLane])),
+    };
+    rows.push(row);
+    console.log(JSON.stringify(row));
+  }
+  if (jsonOut) writeFileSync(jsonOut, JSON.stringify(rows, null, 1));
+}

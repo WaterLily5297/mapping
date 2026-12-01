@@ -5,6 +5,13 @@ import { timbreChange } from '../automap/timbre';
 import type { Note } from '../core/beatmap';
 import type { VibeSound } from '../automap/vibemapping';
 
+const END_HOW: Record<VibeSound['endBy'], string> = {
+  level: 'its band fell 10 dB under its peak',
+  'own-bins': 'followed on its own frequencies and channels until they fell 10 dB',
+  masked: 'a later sound at nearly the same place took over its frequencies: struck again, or not separable in the mix',
+  'audio-end': 'the audio ended',
+};
+
 export function drawPreviewTimeline(
   timeline: HTMLElement, scope: { lo: number; hi: number }, notes: readonly Note[], keys: number, stars: number,
   music: MusicMap | null, fmtTime: (ms: number) => string, listen: (ms: number) => void,
@@ -81,7 +88,7 @@ export function drawPreviewTimeline(
     table.replaceChildren(head, ...shown.map((s) => {
       const end = s.end !== undefined ? `${s.end} (${s.endBy})` : `tap ${Math.round(s.sustainMs)} ms`;
       const b = row([String(s.time), end, String(s.lane + 1), `${Math.round(s.left * 100)} / ${Math.round(s.right * 100)}`, s.pan.toFixed(2), s.blockedBy ? `no: ${held(s.blockedBy)}` : 'yes'], s.blockedBy ? 'blocked' : '');
-      b.title = `${s.source}: detected at ${s.detected} ms, sustain ${s.sustainMs} ms (${s.endBy === 'level' ? 'its band fell 10 dB under its peak' : s.endBy === 'next' ? 'the next sound in its band began' : 'the audio ended'}), bands ${s.bands.join(', ')}${s.centred ? ', centred' : ''}`;
+      b.title = `${s.source}: detected at ${s.detected} ms, sustain ${s.sustainMs} ms (${END_HOW[s.endBy]}${s.through ? `, through ${s.through} later sound${s.through === 1 ? '' : 's'}` : ''}${s.maskedBy !== undefined ? `, taken over at ${s.maskedBy} ms` : ''}), bands ${s.bands.join(', ')}${s.centred ? ', centred' : ''}`;
       b.setAttribute('aria-label', `Listen to sound at ${fmtTime(s.time)}, lane ${s.lane + 1}`);
       b.addEventListener('click', () => listen(Math.max(scope.lo, s.time - 150)));
       return b;

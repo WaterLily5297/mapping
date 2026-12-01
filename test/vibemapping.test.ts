@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { detectAttacks } from '../src/automap/attacks';
 import { generateVibe, laneForPan, panFromRatio, isMono, CENTRE_PAN, VIBE_ATTACKS, type VibeSource } from '../src/automap/vibemapping';
-import { vibeTestSong, SR } from '../scripts/bench/vibe-song';
+import { vibeTestSong, overlapTestSong, SR } from '../scripts/bench/vibe-song';
+import { vibeSounds } from '../src/automap/vibemapping';
 import { writeOsu, parseOsu } from '../src/core/beatmap';
 
 const source = (L: Float32Array, R: Float32Array): VibeSource => {
@@ -110,5 +111,39 @@ describe('Vibe Mapping rules', () => {
     expect(r.report.mono).toBe(true);
     expect(r.report.centred).toBe(r.report.sounds);
     expect(new Set(r.map.notes.map((n) => n.column))).toEqual(new Set([2]));
+  });
+});
+
+describe('Vibe Mapping with overlapping sounds (a sound still ringing when another comes in, in the same band)', () => {
+  const song = overlapTestSong();
+  const mono = song.L.map((x, i) => (x + song.R[i]) / 2);
+  const src = { name: 'mix', attacks: detectAttacks(mono, SR, { left: song.L, right: song.R, ...VIBE_ATTACKS }), pcm: mono, rate: SR, left: song.L, right: song.R };
+  const after = vibeSounds([src], { keys: 7 }), before = vibeSounds([src], { keys: 7, followEnds: false });
+  const find = (list: typeof after, t: { t: number; pan: number }) => list.filter((x) => Math.abs(x.detected - t.t) <= 8).sort((a, b) => Math.abs(a.pan - t.pan) - Math.abs(b.pan - t.pan))[0];
+  for (const c of song.cases) {
+    it(`${c.what}: both starts, both ends and both positions`, () => {
+      for (const [name, t] of [['first', c.a], ['second', c.b]] as const) {
+        const s = find(after, t);
+        expect(s, `${name} sound found`).toBeDefined();
+        expect(Math.abs(s.detected - t.t), `${name} start`).toBeLessThanOrEqual(6);
+        // the first sound struck again ends where the second begins
+        const end = name === 'first' && c.maskedA ? c.b.t : t.t + t.len;
+        expect(Math.abs(s.detected + s.sustainMs - end), `${name} end: ${s.detected + s.sustainMs} vs ${end} (${s.endBy})`).toBeLessThan(15);
+        // known limit: the same pitch on the other side at the same time is pulled toward the centre
+        if (c.what === 'same pitch, other place' && name === 'second') expect(s.pan).toBeGreaterThan(0.3);
+        else expect(Math.abs(s.pan - t.pan), `${name} position`).toBeLessThan(0.06);
+      }
+      if (c.maskedA) expect(find(after, c.a).endBy).toBe('masked');
+    });
+  }
+  it('the band level alone ended the first sound early or the second late; following its own frequencies fixes both', () => {
+    let early = 0, late = 0;
+    for (const c of song.cases.filter((x) => !x.maskedA)) {
+      const a = find(before, c.a), b = find(before, c.b);
+      if (a.detected + a.sustainMs < c.a.t + c.a.len - 50) early++;
+      if (b.detected + b.sustainMs > c.b.t + c.b.len + 50) late++;
+    }
+    expect(early).toBeGreaterThanOrEqual(4);
+    expect(late).toBeGreaterThanOrEqual(4);
   });
 });

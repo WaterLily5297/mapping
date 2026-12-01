@@ -374,53 +374,83 @@ The Falaise preview marked the other stem near 1:29.17, where spectral centroid 
 1,453 Hz and the measured attack shortened from 64 to 2 ms. Near 2:13.29, the drum stem's centroid
 fell from 3,200 to 383 Hz between two attacks. These are estimates from the separated audio.
 
-### Strict audio mode (stereo position → lane)
+### Vibe Mapping (time, length and stereo position as heard)
 
-In Compose → Generate, **Strict audio** is a separate choice from instrument building and Ranked
-lane placement. Nothing in it was fitted to charts (`src/automap/strictaudio.ts`).
+In Compose → Generate, **Vibe Mapping** is a choice separate from instrument building and the
+Ranked lane model. The chart is the song's sounds: each sound's start, its length and where it sits
+between the speakers. Nothing in `src/automap/vibemapping.ts` was fitted to charts. There is no grid,
+no sync lead, no thinning to a star target, no chord or jack reduction and no pattern. The star
+rating is reported, not chosen.
 
-- **Every detected sound is a note** at its attack, rounded only to the millisecond that `.osu`
-  stores. There is no grid, no sync lead, no thinning to a star target and no pattern. The star
-  rating is reported, not chosen. Detection uses the attack detector with `requireRise`: a
-  beat-tracking onset is kept only where some frequency band's level actually rises, because the
-  end of a short sound otherwise reads as an onset.
-- **Length.** A sound lasting at least **hold from** (100 ms by default) becomes a hold that ends
-  where its measured sustain ends, 10 dB under its peak. The detector also ends a sustain where
-  another sound starts in the same frequency band, so two overlapping sounds in one band shorten
-  the measured length. That is a limit of the measurement, not a chart decision.
-- **Lane.** For each sound, the bands that carry its attack are measured on the left and right
-  channels: the energy each channel gains over the 50 ms before the attack, so that a sound still
-  ringing does not count. That gives the energy ratio p = (R − L) / (R + L), and the pan position
-  is x = asin(p) · 2/π, the inverse of the equal-power pan law. The keyboard splits −1…1 into equal
-  parts, one per lane, and the sound goes to the lane holding x. Pitch, instrument and role never
-  move it.
-- **Centre and mono.** A sound with |x| < 0.05 (about 0.7 dB between the channels) is centred.
-  With an odd key count it lands in the middle lane. With an even key count there is no middle
-  lane, so all centred sounds go just left of the centre (the default) or just right, as chosen.
-  Mono audio, meaning one channel or two identical ones, makes every sound centred. The preview
-  says so.
-- **Collisions.** When a sound asks for a lane that a hold still occupies, or that already has a
-  note at that millisecond, a valid `.osu` cannot hold both. The later sound is not written. It is
-  not moved to another lane, and the hold is not shortened. The preview gives the count and puts
-  each collision on a **Collisions** track; clicking a marker plays the song from just before the
-  blocking note. Regenerate only adds notes where the chart outside the scope leaves room, and
-  the status line counts any that were left out.
-- **Sources.** By default the sounds come from the song's mix. **Sounds from: included stems**
-  detects them on each stem in the mixer instead, each stem with its own left and right channels.
-  Loaded stereo stems and the separator's stereo parts now keep both channels: they used to be
-  decoded to mono. Their stereo position is measured the same way.
-- The density, suspected pitch-jump and timbre-shift markers stay on the preview timeline. Their
-  instrument analysis runs alongside, without changing the chart.
+**Sounds.** Attacks are found per frequency band (< 200 Hz, < 1 kHz, < 5 kHz, above) with the
+attack detector (`perBand`, `requireRise`):
+- The same sound reported by several detectors in one band within 12 ms is one attack.
+- Attacks in different bands stay apart until their positions are known; pieces within 12 ms at
+  the same place (|Δx| < 0.15) are then one sound across bands.
+- A per-band noise gate keeps quiet-passage flicker out: a band attack must stand 12 dB over the
+  band's local floor and within 50 dB of the song's loudest moment.
+- A weak attack within 30 ms before a stronger one in the same band, whose own frequencies did not
+  rise 10 dB, is the zero-phase band filter's echo of that sound and is dropped.
 
-Tests: `test/strictaudio.test.ts` uses equal-power-panned test tones at known positions, times
-and lengths. The measured pan is within 0.05 of the true position for every sound. Each sound
-lands in its lane at 1K–18K, holds end within 15 ms of the sound's end, the collision is listed
-with the hold that blocked it, and mono input centres every sound.
-`npx tsx scripts/e2e/editor-strict.ts URL` runs a stereo test song through the editor at every
-key count from 1K to 18K. The saved chart equals the generator's output note for note, start
-times have a median error of 1 ms and a maximum of 6 ms against the true sounds, and the
-collision marker plays. One limit: a tone at a band edge (a 220 Hz tone, next to the 200 Hz split)
-was detected 9 ms early, because the zero-phase band filters smear its energy slightly earlier.
+**Position.** In the window after the attack (up to 46 ms, shorter when the band attacks again
+sooner) against the same window before it:
+- Each FFT bin in the bands that rose counts by the energy it gained, at its left/right balance
+  after the attack. Where the bin already held a quarter of that energy (another sound at the same
+  frequency), the balance of what each channel gained is used instead.
+- Each bin's position is x = asin((R − L)/(R + L)) · 2/π, the equal-power pan law inverted.
+- An energy-weighted histogram of x has one peak per source. Separate peaks are simultaneous sounds
+  at different places: at least 0.3 apart, each over 20% of the new energy, with a dip between them.
+- A sound's position is the energy-weighted mean x of the bins within ±0.15 of its peak.
+
+**Lane.** The keyboard splits −1…1 into equal parts. The centre rule is fixed:
+- |x| < 0.05 is centred.
+- An odd key count puts centred sounds in the middle lane.
+- An even key count, which has no middle lane, puts them in the lane just left of the centre.
+- Mono audio (one channel, or two identical ones) centres every sound.
+
+Loaded stereo stems and separated parts keep both channels through to analysis. Nothing is mixed
+down to mono first.
+
+**Length.** A sound lasting at least **hold from** (100 ms by default) is a hold to its measured
+end; the length is never changed for playability. The end is first the band level: 10 dB under the
+sound's peak, or the next sound in its band. When other sounds are involved, the sound is followed
+on its own frequencies instead:
+- **Who is followed:**
+  - a sound whose band was cut by a later sound;
+  - a sound starting while an earlier sound in its band still rings;
+  - a sound struck again.
+- **Signature bins:** the FFT bins where the sound at least doubled the energy at its attack.
+  They are weighted by the sound's own left/right shares and followed every 10 ms in 46 ms windows.
+- **End:** the sound ends where the signature energy (median of three frames) falls 10 dB under
+  its strongest frame in the first 60 ms. It also ends when it is back to twice what those
+  frequencies held just before the sound.
+- **A later sound at nearly the same place** (|Δx| < 0.5) takes away the bins where it doubled the
+  energy. A later sound elsewhere is told apart by the channels.
+- **Struck again:** a later sound at the same place in the same band that raises the sound's own
+  frequencies by 1.5 dB or more, while bringing little elsewhere, struck the same pitch again. The
+  earlier sound ends there, and the later one is followed on its frequencies.
+- **Masked:** if what is left of the sound is under 20% of its energy, a later sound took over its
+  frequencies. The sound ends at that start, marked `masked` (not separable in the mix alone).
+
+**What ended a sound.** The preview's sound table says how each end was found:
+- `level`: the band fell 10 dB;
+- `own-bins`: followed through later sounds;
+- `masked`: struck again, or not separable;
+- `audio-end`.
+
+**Collisions.** Sounds are taken in a fixed order: time, then lane, position, band, source. A sound
+whose lane is still held, or already has a note at that millisecond, cannot be written in a valid
+`.osu`. It is listed with the sound that blocked it on the preview's **Collisions** track; nothing is
+moved or shortened.
+
+**Preview.** The preview's **Sounds** table lists every sound in the scope:
+- detected and written start;
+- end and how it was found;
+- left/right shares;
+- position and lane;
+- written, or blocked by what.
+
+Clicking a row, a collision or a timbre or density marker plays the mix from just before it.
 
 ### Editor workspaces: Compose, Timing & SV, Design & Replay
 

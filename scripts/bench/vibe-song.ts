@@ -55,3 +55,51 @@ export function vibeTestSong(seconds = 16) {
 }
 
 const band = (f: number) => (f < 200 ? 0 : f < 1000 ? 1 : f < 5000 ? 2 : 3);
+
+/**
+ * Overlaps: a sound still sounding when another comes in, in the same frequency band (200 Hz–1 kHz
+ * or 1–5 kHz). Each case is 2.4 s apart. `a` starts first; `b` comes in while `a` sounds.
+ * `maskedA`: the same pitch at the same place struck again, where `a` ends at `b`'s start.
+ */
+export interface OverlapCase { what: string; a: TruthSound; b: TruthSound; maskedA?: boolean }
+export function overlapTestSong() {
+  const cases: [string, [number, number, number, number, number], [number, number, number, number, number], boolean?][] = [
+    // what, a: [delay, len, f, pan, amp], b: [delay after a, len, f, pan, amp]
+    ['same place, other pitch', [0, 1500, 450, -0.5, 0.3], [400, 300, 650, -0.5, 0.3]],
+    ['other place', [0, 1200, 450, 0.6, 0.3], [500, 250, 650, -0.6, 0.3]],
+    ['louder later sound', [0, 1000, 2600, 0, 0.2], [300, 200, 3100, 0, 0.5]],
+    ['quieter later sound', [0, 1200, 300, -1, 0.3], [600, 200, 650, -1, 0.1]],
+    ['later sound outlasts', [0, 500, 450, 0.3, 0.3], [200, 900, 650, 0.3, 0.3]],
+    ['same pitch, other place', [0, 1000, 650, -0.8, 0.3], [300, 300, 650, 0.8, 0.3]],
+  ];
+  const seconds = 2.4 * (cases.length + 1) + 1;
+  const L = new Float32Array(Math.ceil(seconds * SR)), R = new Float32Array(L.length);
+  let seed = 3;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < L.length; i++) { L[i] = 0.002 * (rnd() * 2 - 1); R[i] = 0.002 * (rnd() * 2 - 1); }
+  const tone = (t: number, len: number, f: number, pan: number, amp: number, what: string): TruthSound => {
+    const th = ((pan + 1) * Math.PI) / 4, gl = Math.cos(th), gr = Math.sin(th);
+    const s0 = Math.round((t * SR) / 1000), n = Math.round((len * SR) / 1000), a = 0.002 * SR, rel = 0.02 * SR;
+    for (let i = 0; i < n && s0 + i < L.length; i++) {
+      const env = Math.min(1, i / a, (n - i) / rel);
+      const v = amp * env * (Math.sin((2 * Math.PI * f * i) / SR) + 0.3 * Math.sin((4 * Math.PI * f * i) / SR));
+      L[s0 + i] += gl * v; R[s0 + i] += gr * v;
+    }
+    return { t, len, pan, f, what };
+  };
+  const out: OverlapCase[] = cases.map(([what, a, b, maskedA], i) => {
+    const t0 = 417 + i * 2400;
+    return { what, a: tone(t0 + a[0], a[1], a[2], a[3], a[4], what), b: tone(t0 + a[0] + b[0], b[1], b[2], b[3], b[4], what), maskedA };
+  });
+  // the same pitch at the same place struck again: one vibration, its amplitude back up at 450 ms
+  // (a decaying tone re-excited, as a string or a synth voice retriggered); 'a' ends where 'b' starts
+  const t0 = 417 + cases.length * 2400, th = (1.2 * Math.PI) / 4, s0 = Math.round((t0 * SR) / 1000);
+  for (let i = 0; i < Math.round(0.9 * SR); i++) {
+    const ms = (i / SR) * 1000, since = ms < 450 ? ms : ms - 450;
+    const env = Math.min(1, since / 2, (900 - ms) / 20) * Math.exp(-since / 1500) * 0.3;
+    const v = env * (Math.sin((2 * Math.PI * 450 * i) / SR) + 0.3 * Math.sin((4 * Math.PI * 450 * i) / SR));
+    L[s0 + i] += Math.cos(th) * v; R[s0 + i] += Math.sin(th) * v;
+  }
+  out.push({ what: 'same pitch struck again', a: { t: t0, len: 450, pan: 0.2, f: 450, what: 'struck' }, b: { t: t0 + 450, len: 450, pan: 0.2, f: 450, what: 'struck again' }, maskedA: true });
+  return { L, R, cases: out };
+}
