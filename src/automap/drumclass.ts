@@ -1,8 +1,7 @@
 /**
  * Kick / snare / hat / tom from the sound itself: a small softmax regression on the features of an
  * attack and its timbre, fitted on MDB Drums (scripts/bench/train-drum-class.ts, docs/technical.md
- * "Drum hits against annotated data"). A cleaner alternative to the rule-based `drumHit`
- * (musicmap.ts); not wired in.
+ * "Drum hits against annotated data"). `drumHit` in musicmap.ts uses it.
  */
 import type { Attack } from './attacks';
 import type { Timbre } from './timbre';

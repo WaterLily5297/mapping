@@ -19,6 +19,7 @@
  * - tension (0..1 over the song): loudness, density of sounds, the main line's register,
  *   brightness and how many parts play, each against the song, smoothed over 2 s.
  */
+import { classifyDrum } from './drumclass';
 import { detectAttacks, type Attack } from './attacks';
 import { timbreAt, guessInstrument, type Timbre, type InstrumentGuess } from './timbre';
 import { pitchTrack, melodyNotes, polyphonyAt, PITCH_FRAME_CENTER_MS, type MelodyNote, type PitchJump } from './melody';
@@ -48,12 +49,14 @@ function levelCurve(pcm: Float32Array, rate: number): Float32Array {
  * The kind of drum hit: kick (low band, dark), hat or cymbal (all treble: little body between 200 Hz
  * and 1 kHz), tom (pitched, low-mid), else snare (noise with a body).
  */
+/**
+ * Kick, snare or hat: the classifier fitted on MDB Drums (drumclass.ts). On held-out tracks it named
+ * 76% of drum-only hits and 62% of full-mix hits right, against 24% and 11% for the earlier rules,
+ * which never found a kick (a kick's spectral centroid after the attack is 2–4 kHz, not under 600 Hz).
+ * It does not tell toms apart: they had 90 annotations.
+ */
 export function drumHit(a: Attack, t: Timbre): DrumHit {
-  if (a.band === 0 && t.centroid < 600) return 'kick';
-  const body = Math.max(a.levels[0], a.levels[1]);
-  if (a.levels[3] - body >= 12 || t.centroid > 7000) return 'hat';
-  if (t.harmonicity > 0.6 && t.f0 > 0 && t.f0 < 400) return 'tom';
-  return 'snare';
+  return classifyDrum(a, t);
 }
 
 function analyzePart(p: PartInput, level = levelCurve(p.pcm, p.rate), loudest?: Float32Array, jumps?: PitchJump[]): Part {
