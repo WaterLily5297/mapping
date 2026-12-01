@@ -83,3 +83,30 @@ describe('sound-driven chart', () => {
     }
   });
 });
+
+describe('Sound Priority, weights and local regeneration', () => {
+  // plucks (pitched) and hats (noise) alternating, 16 s
+  const out = new Float32Array(16 * SR);
+  let t = 300;
+  while (t < 15500) { if (rnd() < 0.5) pluck(out, t, 250 + rnd() * 300, 0.3); else hat(out, t, 0.3); t += 180 + rnd() * 160; }
+  const atk = detectAttacks(out, SR, { detect: 'both', timeFrom: 'band', timePoint: 'slope' });
+  const count = (m: { notes: { time: number }[] }, lo: number, hi: number) => m.notes.filter((n) => n.time >= lo && n.time <= hi).length;
+  it('a priority mark draws notes into its range, and its focus picks the kind of sound', () => {
+    const plain = generateSoundDriven(atk, { keys: 4, stars: 2 });
+    const marked = generateSoundDriven(atk, { keys: 4, stars: 2, priority: [{ t0: 4000, t1: 8000 }] });
+    expect(count(marked.map, 4000, 8000) / marked.map.notes.length).toBeGreaterThan(count(plain.map, 4000, 8000) / plain.map.notes.length);
+    const drums = generateSoundDriven(atk, { keys: 4, stars: 2, priority: [{ t0: 0, t1: 16000, focus: 'drums' }] });
+    const melody = generateSoundDriven(atk, { keys: 4, stars: 2, priority: [{ t0: 0, t1: 16000, focus: 'melody' }] });
+    const pitchedShare = (m: { notes: { time: number }[] }) => m.notes.filter((n) => atk.some((a) => a.pitch > 0 && Math.abs(a.time + SYNC_LEAD_MS - n.time) <= 3)).length / m.notes.length;
+    expect(pitchedShare(melody.map)).toBeGreaterThan(pitchedShare(drums.map));
+  });
+  it('the voice weight favours pitched sounds; a range regenerates only inside it', () => {
+    const v = generateSoundDriven(atk, { keys: 4, stars: 2, weights: { voice: 2, attack: 0.5 } });
+    const a = generateSoundDriven(atk, { keys: 4, stars: 2, weights: { voice: 0, attack: 1.5 } });
+    const pitched = (m: { notes: { time: number }[] }) => m.notes.filter((n) => atk.some((x) => x.pitch > 0 && Math.abs(x.time + SYNC_LEAD_MS - n.time) <= 3)).length / m.notes.length;
+    expect(pitched(v.map)).toBeGreaterThan(pitched(a.map));
+    const r = generateSoundDriven(atk, { keys: 4, stars: 2, range: { lo: 5000, hi: 9000 } });
+    expect(r.map.notes.length).toBeGreaterThan(5);
+    expect(r.map.notes.every((n) => n.time >= 5000 + SYNC_LEAD_MS - 1 && n.time <= 9000)).toBe(true);
+  });
+});

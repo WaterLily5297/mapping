@@ -44,7 +44,25 @@ export interface SoundDrivenOptions {
   /** sync shift (ms), default SYNC_LEAD_MS */
   leadMs?: number;
   durationMs?: number;
+  /**
+   * how much each side of a sound counts when choosing notes (default 1 each): attack (how hard and
+   * how much it stands out), timbre (a change of kind of sound), voice (pitched sounds, and sounds
+   * inside `voiceRegions`)
+   */
+  weights?: { attack?: number; timbre?: number; voice?: number };
+  /** where the human voice sings (e.g. regions of a separated voice), for the voice weight */
+  voiceRegions?: { t0: number; t1: number }[];
+  /**
+   * the mapper's Sound Priority marks: inside, the sounds of the focus count more and accents may
+   * get chords; outside every mark (when there are marks), sounds count a little less, leaving room
+   */
+  priority?: PriorityMark[];
+  /** only sounds in this range (ms) become notes: local regeneration */
+  range?: { lo: number; hi: number };
 }
+
+export type PriorityFocus = 'any' | 'drums' | 'voice' | 'melody';
+export interface PriorityMark { t0: number; t1: number; focus?: PriorityFocus; strength?: number }
 
 export interface SoundDrivenResult {
   map: Beatmap;
@@ -55,18 +73,38 @@ export interface SoundDrivenResult {
 
 // ------------------------------------------------------------------ what each sound is worth
 
+/** does a sound belong to a focus: drums (noise or low hits), voice (pitched, in a voice region if given), melody (pitched) */
+export function inFocus(a: Attack, f: PriorityFocus, voice?: { t0: number; t1: number }[]): boolean {
+  if (f === 'any') return true;
+  if (f === 'drums') return a.flatness > 0.3 || (a.band === 0 && a.pitch === 0);
+  if (f === 'voice') return a.pitch > 0 && (!voice?.length || voice.some((r) => a.time >= r.t0 && a.time <= r.t1));
+  return a.pitch > 0 && a.flatness < 0.3;
+}
+
 /** weight of each sound for becoming a note (0..1): stands out, hits hard, enters after silence, changes timbre */
-export function soundWeights(atk: Attack[]): number[] {
+export function soundWeights(atk: Attack[], o: Pick<SoundDrivenOptions, 'weights' | 'voiceRegions' | 'priority'> = {}): number[] {
   const n = atk.length;
   const rises = atk.map((a) => a.rise).sort((x, y) => x - y);
   const rank = (v: number) => { let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (rises[m] < v) lo = m + 1; else hi = m; } return n > 1 ? lo / (n - 1) : 1; };
+  const wA = o.weights?.attack ?? 1, wT = o.weights?.timbre ?? 1, wV = o.weights?.voice ?? 1;
+  const voice = o.voiceRegions ?? [];
+  const marks = o.priority ?? [];
   return atk.map((a, i) => {
     const prev = atk[i - 1];
     const gap = prev ? a.time - prev.time : Infinity;
     const entry = gap > 600 ? 0.25 : gap > 300 ? 0.1 : 0;
     // a change of kind of sound: band, tonal/noise, or brightness jump
     const change = prev ? (prev.band !== a.band ? 0.06 : 0) + Math.min(0.08, Math.abs(Math.log2((a.centroid + 50) / (prev.centroid + 50))) * 0.06) + (Math.abs(a.flatness - prev.flatness) > 0.25 ? 0.05 : 0) : 0.1;
-    return Math.min(1, 0.55 * a.salience + 0.3 * rank(a.rise) + entry + change);
+    // the voice weight: pitched sounds, more inside the voice's regions
+    const sung = a.pitch > 0 ? (voice.length ? (voice.some((r) => a.time >= r.t0 && a.time <= r.t1) ? 0.12 : 0) : 0.04) : 0;
+    let w = wA * (0.55 * a.salience + 0.3 * rank(a.rise)) + entry + wT * change + (wV - 1) * 0.15 * (a.pitch > 0 ? 1 : 0) + wV * sung;
+    // Sound Priority: the focus inside a mark counts more; with marks, the rest a little less
+    if (marks.length) {
+      const m = marks.find((x) => a.time >= x.t0 && a.time <= x.t1);
+      if (m) w += (inFocus(a, m.focus ?? 'any', voice) ? 0.25 : 0.05) * (m.strength ?? 1);
+      else w -= 0.08;
+    }
+    return Math.max(0, Math.min(1, w));
   });
 }
 
@@ -273,7 +311,9 @@ function makeSnapper(o: SoundDrivenOptions): (t: number) => number {
  */
 export function generateSoundDriven(atk: Attack[], o: SoundDrivenOptions): SoundDrivenResult {
   const lim = limits(o.stars, o.keys);
-  const w = soundWeights(atk), pos = soundPositions(atk);
+  const w = soundWeights(atk, o), pos = soundPositions(atk);
+  // local regeneration: sounds outside the range never become notes (positions still use their neighbours)
+  if (o.range) atk.forEach((a, i) => { if (a.time < o.range!.lo || a.time > o.range!.hi) w[i] = -1; });
   // for each accent level, bisect the threshold to the target; then keep the one that reaches the
   // target with the fewest notes moved off their sound's lane or left out (the most faithful chart)
   let best: { b: Built; stars: number; score: number } | null = null;
