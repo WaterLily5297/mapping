@@ -301,6 +301,7 @@
         <button data-tab="tools">Tools</button>
         <button data-tab="auto">Auto-map</button>
         <button data-tab="patterns">Patterns</button>
+        <button data-tab="phrases">Phrases</button>
         <button data-tab="check">Check</button>
         <button data-tab="help">Keys</button>
       </nav>
@@ -493,6 +494,19 @@
         </div>
         <div class="row"><button id="am-run" class="primary">Generate</button><button id="ai-cancel" hidden>Cancel</button><span id="am-status" class="muted"></span></div>
         <p class="muted small">When a range is set, only the notes inside it are replaced, on the chart's own timing. Notes outside it and holds crossing its edges stay; new notes that would collide with them are left out or shortened.</p>
+      </section>
+
+      <section data-panel="phrases" hidden>
+        <h3>Recurring phrases <span class="ja" lang="ja" aria-hidden="true">繰り返し</span></h3>
+        <p class="muted small">Finds passages of 4 bars or more that the music repeats (the same, changed, or in part), on the chart's own bars. Finding and approving change nothing in the chart; copying notes is one step you can undo.</p>
+        <div class="row"><button id="ph-find">Find repeats</button></div>
+        <div class="row wrap">
+          <label class="chk"><input id="ph-mirror" type="checkbox" /> mirror when copying</label>
+          <label class="chk" title="Notes already in the target stay; the copy only fills free spots"><input id="ph-keep" type="checkbox" checked /> keep notes already there</label>
+        </div>
+        <p id="ph-stale" class="warn small" hidden>The timing changed since these were found. Find repeats again before copying.</p>
+        <p id="ph-summary" class="small"></p>
+        <div id="ph-list" class="list"></div>
       </section>
 
       <section data-panel="patterns" hidden>

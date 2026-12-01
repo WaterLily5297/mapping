@@ -18,6 +18,7 @@ import { fitDifficulty, rebirthToOfficial } from '../tools/difficultyfit';
 import { AudioPlayer } from './audio';
 import { initStudio } from './studio';
 import { initArtSlot } from './artslot';
+import { initPhrasesPanel } from './phrasespanel';
 import { MANIA_DESCRIPTORS } from '../ai/descriptors';
 import { Editor, defaultLayout, fmtTime } from './editor';
 import { classifyPatterns, notesOfType, summarize, describeTags, PATTERN_INFO, type PatternType } from '../analysis/patterns';
@@ -1053,6 +1054,15 @@ $('layout-reset').addEventListener('click', () => { editor.layout = defaultLayou
 
 // ------------------------------------------------------------------ refresh
 
+const phrasesPanel = initPhrasesPanel({
+  editor,
+  getAnalysis,
+  samples: () => (audio.samples ? { pcm: audio.samples, rate: AudioPlayer.ANALYSIS_RATE } : null),
+  audioKey: () => audioKey(),
+  status,
+  fmtTime,
+});
+
 function refreshUI() {
   $$('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === editor.mode));
   $('live').classList.toggle('on', editor.live);
@@ -1064,6 +1074,7 @@ function refreshUI() {
   if (document.activeElement?.closest('#meta-form, #diff-form') == null) renderSongForms();
   renderTiming();
   renderProposal();
+  phrasesPanel.refresh();
   renderRange();
   if (!$('issues').closest('section')!.hidden) renderCheck();
 }

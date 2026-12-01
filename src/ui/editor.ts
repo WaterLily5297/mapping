@@ -48,6 +48,8 @@ export class Editor {
   /** latest pattern classification (set by the Patterns panel) and whether to draw its lane */
   patterns: PatternResult | null = null;
   showPatterns = true;
+  /** recurring-phrase occurrences marked on the overview strip (left edge), coloured per family */
+  phraseMarks: { t0: number; t1: number; color: string; dim?: boolean }[] = [];
   live = false;
   layout = defaultLayout(4);
   /** range for range-based tools (auto-map into range) */
@@ -717,6 +719,13 @@ export class Editor {
         ctx.fillRect(W - 8, y1, 8, Math.max(1, yOf(sec.start) - y1));
       }
     }
+    for (const m of this.phraseMarks) {
+      ctx.globalAlpha = m.dim ? 0.3 : 0.9;
+      ctx.fillStyle = m.color;
+      const y1 = yOf(m.t1);
+      ctx.fillRect(0, y1, 6, Math.max(2, yOf(m.t0) - y1));
+    }
+    ctx.globalAlpha = 1;
     ctx.fillStyle = 'rgba(255,255,255,0.12)';
     ctx.fillRect(0, yOf(tTop), W, Math.max(2, yOf(tBottom) - yOf(tTop)));
     ctx.fillStyle = '#ff5fa8';

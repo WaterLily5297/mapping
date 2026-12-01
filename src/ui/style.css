@@ -552,3 +552,13 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* recurring phrases (Editor > Phrases) */
+.ph-family { display: flex; align-items: center; gap: 8px; margin: 12px 0 4px; font-family: var(--display); font-weight: 800; }
+.ph-family i { width: 12px; height: 12px; border-radius: 3px; }
+.ph-occ { font-size: 12px; font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+.ph-occ.first { box-shadow: 4px 0 0 var(--lav) inset; }
+.ph-occ.changed .grow, .ph-occ.partial .grow { color: var(--warn); }
+.ph-occ.approved { border-color: var(--peri); background: var(--peri-soft); }
+.ph-occ.dismissed { opacity: .5; }
+.ph-occ button { font-size: 11px; padding: 1px 8px; min-height: 22px; }
