@@ -302,6 +302,7 @@
         <button data-tab="auto">Auto-map</button>
         <button data-tab="patterns">Patterns</button>
         <button data-tab="phrases">Phrases</button>
+        <button data-tab="sources">Sources</button>
         <button data-tab="check">Check</button>
         <button data-tab="help">Keys</button>
       </nav>
@@ -509,6 +510,29 @@
         <p id="ph-stale" class="warn small" hidden>The timing changed since these were found. Find repeats again before copying.</p>
         <p id="ph-summary" class="small"></p>
         <div id="ph-list" class="list"></div>
+      </section>
+
+      <section data-panel="sources" hidden>
+        <h3>Instruments and vocals <span class="ja" lang="ja" aria-hidden="true">パート</span></h3>
+        <p class="muted small">Where each part starts and stops. Stems you load are the most reliable, then a MIDI file; the estimate from the mix alone is rough and marked as such. Accept what is right into your annotations, correct the edges, add what is missing. None of this changes the chart.</p>
+        <div class="row wrap">
+          <label class="btn" title="Audio files of single parts (vocals.wav, drums.wav…), exported from the same song">Load stems<input id="src-stems" type="file" accept="audio/*,.wav,.flac,.ogg,.mp3,.opus" multiple hidden /></label>
+          <label class="btn" title="A MIDI file of the song: each track or channel becomes a part">Load MIDI<input id="src-midi" type="file" accept=".mid,.midi,audio/midi" hidden /></label>
+          <button id="src-mix" title="Drums, bass and a mid-range pitched part, from the mix alone (no stems): low confidence">Estimate from the mix</button>
+        </div>
+        <div class="row wrap">
+          <label title="Silences shorter than this inside a stem or a MIDI part do not split a region (a breath, a rest)">Join gaps under <input id="src-gap" type="number" min="0" max="10" step="0.1" value="0.6" /> s</label>
+        </div>
+        <p id="src-summary" class="small"></p>
+        <h4>Found</h4>
+        <div id="src-events" class="list"></div>
+        <h4>Your annotations</h4>
+        <div class="row wrap">
+          <input id="src-new-name" type="text" placeholder="vocals" size="10" aria-label="part name for a new region" />
+          <button id="src-add" title="Start a region of this part at the playback position">Add at the cursor</button>
+        </div>
+        <p id="src-notes-empty" class="muted small">None yet. Accept a found region, or add one at the cursor.</p>
+        <div id="src-notes" class="list"></div>
       </section>
 
       <section data-panel="patterns" hidden>

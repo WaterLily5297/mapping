@@ -105,6 +105,51 @@ The findings change nothing:
   - They are separate from the notes, so undo does not touch them.
   - *Find repeats* shows them on the occurrences they belong to.
 
+**Instruments and vocals.** *Editor → Sources* shows where each part starts and stops. There are three kinds of record, and they stay apart (`src/tools/annotations.ts`):
+
+- a **found region** is an acoustic finding: a part, a span, an uncertainty on each edge (ms), a confidence (0–1) and where it came from. It is never edited. Finding again from the same origin (the mix, a stem file, a MIDI file) replaces that origin's findings only. A finding's id comes from its origin, part and span, so a rejection, or the link from an annotation, survives finding the same thing again.
+- an **annotation** is the mapper's: a finding they accepted, or a region added by hand. It keeps its attribution (origin and finding), records whether its edges or name were corrected, and is a draft or approved.
+- **chart notes** are in the Beatmap. Nothing in Sources reads or changes them, and nothing in it depends on the key count.
+
+Where findings come from (`src/automap/sources.ts`, `src/core/midi.ts`):
+
+- **Stems** (most reliable). Each stem is decoded to mono 22.05 kHz and its level measured in 20 ms frames. It plays where it is within 35 dB of its own loud parts (95th percentile, and above −70 dBFS), with 6 dB hysteresis. Gaps shorter than *Join gaps under* (0.6 s by default: a breath) are bridged, and regions shorter than 0.25 s dropped. An edge sits halfway through the level's crossing from quiet to playing, and its uncertainty is half that crossing plus half a frame (±20 ms on a clean stem). Confidence is at most 0.95. The stem's name comes from its file name ("Song - Vocals.wav" → vocals). Its onsets are cross-correlated with the song's within ±2 s: an offset is applied only when one lag clearly wins (6 standard deviations above the other lags, and 10% above the next-best peak). On a steady beat a beat early fits as well, so then the stem is taken as it is: stems exported from one session start together.
+- **MIDI.** Format 0 and 1 files are read (note on/off, tempo map, track names, programs). Each track is a part, split by channel when a track has several; channel 10 is drums, and unnamed tracks take their General MIDI family. Notes join into regions across rests shorter than the gap setting. Confidence is 0.9, with exact edges. The note starts are lined up with the song's onsets within ±5 s under the same clarity rule; otherwise the file is taken from 0 ms as written.
+- **The mix alone** (low confidence, marked as an estimate).
+  - The method is harmonic/percussive separation by median filtering. The mix is resampled to 11.025 kHz and analysed in 93 ms windows with 23 ms hops; the medians run over 17 frames (time) and 17 bins (frequency), with soft masks. No trained model is used.
+  - Drums: the rises of the noise-like percussive energy above 250 Hz (percussive energy weighted by its spectral flatness squared). So a loud bass does not hide the drums, and a synth's note changes, which are narrow-band, are not counted as drums.
+  - Bass: the harmonic energy at 40–250 Hz, counted where it carries at least 6% of the mix.
+  - **Melody or vocals:** the harmonic energy at 250–3400 Hz, counted where it carries at least 8% of the mix.
+  - Energies are averaged over 0.5 s. A part plays within 12 dB (drums) or 18 dB (others) of its loud parts; regions shorter than 2 s are dropped, gaps under 1.5 s bridged, and regions that are mostly bridged gaps dropped.
+  - Confidence is capped at 0.6 for drums, 0.5 for bass and 0.4 for melody or vocals, scaled by how far above the threshold the part plays.
+  - The estimate runs in a worker: about 6.5 s for a 6-minute song.
+  - What it is good for is section-scale instrumentation: where the drums or the bass stop (a breakdown, an intro). In a dense mix the mid-range part plays almost everywhere.
+  - It does not say which part is a voice. We tried pitch movement (the strongest partial's change per frame, which catches vibrato and glides). It separated a sung line from a steady synth in synthetic tests, but on real songs two instrumental tracks scored as high as a vocal one (share of moving frames 0.54 and 0.47, against 0.46). So the label stays "melody or vocals". For vocals, load a vocal stem, for example from a separation tool you run yourself.
+
+Review and correction:
+
+- **Accept** turns a finding into an approved annotation (*Accept all* does it for a part); **Reject** greys a finding out.
+- On an annotation:
+  - *Start = now* and *End = now* set an edge from the playback position (an end before the start swaps them);
+  - the name field renames it;
+  - *Approve*/*Unapprove* toggles draft and cue;
+  - *Delete* removes the annotation (its finding stays);
+  - *Use as range* sets the auto-map range to it.
+- *Add at the cursor* starts a hand-made region.
+- Clicking a row jumps there.
+- Findings (faint) and annotations are drawn in a strip on the overview, coloured by part.
+- Everything is kept per chart in the browser and written into the exported `.osz` as `maniamap-annotations.json`.
+
+**Tests.**
+
+- `test/sources.test.ts` (synthetic signals):
+  - stem edges within 60 ms, with a breath bridged;
+  - a 300 ms late stem lined up, while a steady-beat stem is left alone;
+  - a mix with drums 0–20 s, bass 6–26 s, a sung line 10–18 s and a synth 22–30 s, each found within 1.2 s, with the synth's note changes not taken as drums;
+  - MIDI parsing and regions;
+  - the record rules.
+- `scripts/e2e/editor-sources.mjs` runs the whole panel in a browser at 1K, 4K and 18K. It covers estimate, stem, MIDI, accept, correct, rename, use as range, reject, add, and the `.osz` round trip, and checks that the chart is unchanged throughout.
+
 **Auto-map across tempo changes.** With *use the chart's timing* on, Quick rules gets every red line of the chart (presets and target stars alike), so each tempo section is mapped on its own grid, and holds end on the grid in force where they end. Off, a whole-song result uses the generator's own timing and its red lines replace the chart's (SV lines stay). A **range** is always mapped on the chart's timing and never changes it (a chart without red lines needs timing first), and the merge stays inside the range: notes that start and end in it are replaced; notes outside it and holds crossing either edge stay as they are; a new note that would land on or under one of them is left out, and a new hold is cut back to the last grid tick before the range end or the next note in its column (a plain note if less than a tick is left). Nothing else in the chart is cleaned up or moved, and the range must have the chart's key count. All of this works the same from 1K to 18K (`src/tools/timingedit.ts`).
 
 ### CLI
@@ -474,6 +519,9 @@ The map is autosaved to the browser's localStorage. The audio is not saved, so r
 ```
 src/core/beatmap.ts      .osu v14 parser/writer (lossless round trip), column <-> x for any key count
 src/core/timing.ts       red/green lines, snapping, grid ticks, SV lookup
+src/core/midi.ts         standard MIDI files: parts, notes in ms, regions
+src/automap/sources.ts   where parts play: stems, MIDI alignment, the mix estimate (HPSS)
+src/tools/annotations.ts found regions vs the mapper's annotations (records, corrections, saving)
 src/tools/transforms.ts  all map tools (pure functions: Beatmap -> new Beatmap)
 src/analysis/patterns.ts pattern classifier (rows -> windows -> rules -> sections)
 src/automap/analysis.ts  FFT, spectral flux, onsets, BPM/offset estimation (no dependencies)

@@ -562,3 +562,18 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .ph-occ.approved { border-color: var(--peri); background: var(--peri-soft); }
 .ph-occ.dismissed { opacity: .5; }
 .ph-occ button { font-size: 11px; padding: 1px 8px; min-height: 22px; }
+
+/* Sources: instrument and vocal regions */
+[data-panel="sources"] h4 { margin: 14px 0 4px; font-family: var(--display); font-weight: 800; font-size: 13px; }
+.src-group { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; font-size: 13px; flex-wrap: wrap; }
+.src-group i, .src-an i { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+.src-group button, .src-ev button, .src-an button { font-size: 11px; padding: 1px 8px; min-height: 22px; }
+.src-ev, .src-an { font-size: 12px; font-variant-numeric: tabular-nums; flex-wrap: wrap; align-items: center; gap: 6px; }
+.src-ev.estimate .grow { color: var(--warn); }
+.src-ev.accepted, .src-ev.rejected { opacity: .55; }
+.src-an.approved { border-color: var(--peri); background: var(--peri-soft); }
+.src-an.edited .grow { font-style: italic; }
+.src-name { width: 9em; font-size: 12px; padding: 1px 6px; min-height: 22px; }
+.src-group .grow { flex: 1 1 10em; }
+.list .item.src-an .grow { flex: 1 1 100%; order: 3; }
+.list .item.src-an button { order: 4; }

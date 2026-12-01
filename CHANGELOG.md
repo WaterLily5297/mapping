@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Editor
+- **Instruments and vocals** (Editor > Sources): where each part starts and stops, to review and correct.
+  - **Load stems** (vocals.wav, drums.wav…) for the most reliable regions. Edges are within a few tens of ms, each with its uncertainty, and a stem that starts late is lined up with the song when the offset is clear.
+  - **Load MIDI** for one part per track or channel.
+  - **Estimate from the mix** gives drums, bass and "melody or vocals" at the scale of sections. These estimates are low confidence and marked as such, and the mix alone does not say which part is a voice.
+  - Every region shows how sure it is and where it came from. Accept findings into your own annotations, then:
+    - set an edge to the playback position, rename, approve, delete, or add a region by hand;
+    - use a region as the auto-map range.
+  - Findings, your annotations and the chart's notes are separate: none of this changes the chart.
+  - Regions are drawn on the overview, kept with the chart and saved in the exported `.osz`.
+
 ## 1.6.0 — 2026-12-01
 
 ### Windows
