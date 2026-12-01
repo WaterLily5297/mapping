@@ -171,12 +171,12 @@ export function stemRegions(pcm: Float32Array, rate: number, opts: { gapMs?: num
 /**
  * Settings for a part separated from the mix (voice or background, src/ai/separation.ts), tuned on
  * held-out songs with true stems (scripts/bench/separation-bench.ts). A separated part plays within
- * `below` dB of its loud parts: 30 dB, a little tighter than a real stem's 35, because a separator
- * drops a voice's breaths and keeps a faint leakage of the band. `share` optionally also asks for
- * the part to be that many dB against the mix (-99: off; measured, it only cost sung frames).
- * `cap` is the most a separated region can be trusted.
+ * `below` dB of its loud parts (30 dB, a little tighter than a real stem's 35: a separator drops a
+ * voice's breaths) and only where it is at least `share` dB against the mix (−30: where the band is
+ * loud and the voice silent, the separated voice still holds a faint leakage of the band; −99 turns
+ * the gate off). `cap` is the most a separated region can be trusted.
  */
-export const SEPARATED = { below: 30, share: -99, cap: 0.9 };
+export const SEPARATED = { below: 30, share: -30, cap: 0.9 };
 
 export function separatedRegions(stem: Float32Array, mix: Float32Array, rate: number, opts: { gapMs?: number; below?: number; share?: number } = {}): Region[] {
   const below = opts.below ?? SEPARATED.below, share = opts.share ?? SEPARATED.share;

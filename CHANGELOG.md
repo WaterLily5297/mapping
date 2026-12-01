@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.0 — 2026-12-01
 
 ### Editor
 - **Separate voice and background** (Editor > Sources). maniamap can now split the song into the human voice and everything else, on your computer, with Demucs:

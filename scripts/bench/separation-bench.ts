@@ -45,7 +45,7 @@ function sdr(ref: Float32Array, est: Float32Array) {
 }
 
 const songs = readdirSync(dir).filter((d) => existsSync(join(dir, d, 'sepvocals22k.f32')));
-const settings: [number, number][] = [[35, 0], [25, -99], [30, -99], [35, -99], [30, -36], [30, -30]];
+const settings: [number, number][] = [[35, 0], [30, -99], [25, -36], [30, -40], [30, -36], [30, -33], [30, -30], [35, -36]];
 const agg = new Map<string, { acc: number[]; p: number[]; r: number[]; s: number[]; e: number[]; n: number[] }>();
 console.log(`${songs.length} songs; the true voice within ${truthBelow} dB of its loud parts`);
 for (const song of songs) {

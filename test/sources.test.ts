@@ -184,10 +184,10 @@ describe('voice and background separated from the mix', async () => {
     const r = separatedRegions(voice, mix, SR);
     expect(r.map((x) => [Math.round(x.t0 / 100) / 10, Math.round(x.t1 / 100) / 10])).toEqual([[4, 9], [13, 19]]);
     expect(r.every((x) => x.confidence <= 0.9 && x.confidence > 0.6)).toBe(true);
-    // a leak of −25 dB: the threshold alone takes it for singing; the gate (the voice no more than 20 dB under the mix) does not
+    // a leak of −25 dB: the threshold alone (no gate) takes it for singing; a gate of −20 dB against the mix does not
     const loud = voice.map((v, i) => v + band[i] * (10 ** (-25 / 20) - leak));
     const mix2 = loud.map((v, i) => v + band[i]);
-    expect(separatedRegions(loud, mix2, SR).some((x) => x.t1 - x.t0 > 20000)).toBe(true);
+    expect(separatedRegions(loud, mix2, SR, { share: -99 }).some((x) => x.t1 - x.t0 > 20000)).toBe(true);
     expect(separatedRegions(loud, mix2, SR, { share: -20 }).map((x) => [Math.round(x.t0 / 100) / 10, Math.round(x.t1 / 100) / 10])).toEqual([[4, 9], [13, 19]]);
   });
   it('reads what separate.py prints', () => {
