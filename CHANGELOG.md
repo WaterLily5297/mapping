@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.1 — 2026-12-01
+
+### AI
+- **The AI mapper no longer waits for the internet.** Once its model is downloaded, every run used to ask Hugging Face whether the model had changed. On a slow or missing connection that stalled each run on retries ("Retrying in 2s [Retry 2/5]"). Now it runs from the cached model without going online, and goes online only if a file it needs is not cached yet.
+
 ## 1.9.0 — 2026-12-01
 
 ### Generate
