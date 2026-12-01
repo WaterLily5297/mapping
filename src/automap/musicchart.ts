@@ -21,6 +21,7 @@
  * - Playability last, with the limits measured on ranked charts per key count (sounddriven.ts).
  */
 import { type Beatmap, type Note, createBeatmap, sortNotes } from '../core/beatmap';
+import { LoopGuard } from '../core/guard';
 import { starRating } from '../analysis/difficulty';
 import { limits, LIMIT_SHARE, SYNC_LEAD_MS, type PriorityMark } from './sounddriven';
 import type { MusicMap, Part, PartSound, Role, RoleWindow, Instrument, DrumHit } from './musicmap';
@@ -141,7 +142,12 @@ export function bands(roles: Role[], K: number): Map<Role, { lo: number; hi: num
   if (K <= 3 || uniq.length <= 1) { for (const r of uniq) out.set(r, { lo: 0, hi: K - 1 }); return out; }
   // lanes per role: one each, the main line the rest (at least half); too many roles share
   let roleList = uniq;
-  while (roleList.length > Math.max(2, K - Math.ceil(K / 2) + 1)) roleList = roleList.filter((r) => r !== (roleList.includes('accompaniment') ? 'accompaniment' : roleList.includes('doubling') ? 'doubling' : roleList[1]));
+  for (let guard = 0; guard < uniq.length && roleList.length > Math.max(2, K - Math.ceil(K / 2) + 1); guard++) {
+    const drop = roleList.includes('accompaniment') ? 'accompaniment' : roleList.includes('doubling') ? 'doubling' : roleList[1];
+    const next = roleList.filter((r) => r !== drop);
+    if (next.length >= roleList.length) break;
+    roleList = next;
+  }
   const main = roleList.includes('main') ? 'main' : roleList[roleList.length - 1];
   const others = roleList.filter((r) => r !== main);
   const each = Math.max(1, Math.floor((K - Math.ceil(K / 2)) / Math.max(1, others.length)));
@@ -278,12 +284,13 @@ export function generateFromMusic(m: MusicMap, o: MusicChartOptions): MusicChart
   const ev = musicEvents(m, o);
   let lo = 0, hi = 1.5, bestThreshold = 0, bestErr = Infinity;
   const rating = (map: Beatmap) => map.notes.length ? starRating(map).stars : 0;
-  for (let it = 0; it < 15; it++) {
+  const guard = new LoopGuard({ maxIterations: 15, maxMs: 30_000, convergenceEps: 1e-4, stagnationLimit: 4 });
+  for (let it = 0; it < 15 && guard.step(); it++) {
     const th = it === 0 ? 0 : (lo + hi) / 2;
     const st = rating(build(ev, th, o, m).map);
     const err = Math.abs(st - o.stars);
     if (err < bestErr) { bestThreshold = th; bestErr = err; }
-    if (err < 0.03) break;
+    if (err < 0.03 || guard.observe(bestErr)) break;
     if (it === 0) continue;
     if (st > o.stars) lo = th; else hi = th;
   }

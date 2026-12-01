@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "featureNames": [
+    "jackStrain",
+    "microJackRate",
+    "anchorLoad",
+    "alternationFlow",
+    "rollFluidity",
+    "stretchPenalty",
+    "handImbalance",
+    "lnHoldInterference",
+    "lnReleaseStagger",
+    "transitionSmoothness",
+    "rhythmicCoherence",
+    "peakFatigueSpike"
+  ],
+  "bias": -0.8816,
+  "weights": [
+    -1.4634,
+    -0.0638,
+    -0.0822,
+    0.9313,
+    1.6882,
+    -0.5796,
+    -1.3019,
+    -1.2068,
+    -0.8958,
+    0.1293,
+    0.7406,
+    -0.2786
+  ],
+  "scoreScale": 1.1545,
+  "provenance": {
+    "method": "self-supervised-pairwise-contrastive-random-init",
+    "seed": 42,
+    "epochs": 500,
+    "learningRate": 0.6,
+    "l2Reg": 0.015,
+    "trainPairs": 720,
+    "valPairs": 180,
+    "trainGroups": 24,
+    "valGroups": 6,
+    "valPairwiseAccuracy": 0.9833,
+    "valAuc": 0.9647
+  }
+}

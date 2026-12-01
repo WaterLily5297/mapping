@@ -632,6 +632,11 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .sound-table button:nth-child(odd) { background: var(--surface-2); }
 .sound-table button.blocked { color: var(--bad); }
 .sound-table .head { color: var(--muted); font-weight: 600; }
+.vibe-tools { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.vibe-tools button.on { background: var(--accent, #6f8cff); color: #0b0e14; }
+.vibe-inspector { margin: 6px 0; padding: 6px 8px; border-radius: 4px; background: var(--surface-2); font: 11px/1.45 ui-monospace, monospace; white-space: pre-wrap; color: var(--text); max-height: 180px; overflow: auto; }
+.vibe-diff { padding: 4px 6px; border-radius: 4px; background: var(--surface-2); font: 11px/1.4 ui-monospace, monospace; }
+.vibe-diff-list { max-height: 140px; }
 .preview-track button:hover, .preview-track button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; z-index: 1; }
 .preview-times { grid-column: 2; display: flex; justify-content: space-between; color: var(--muted); font-variant-numeric: tabular-nums; }
 .workbench-details { border-top: 1px solid var(--line-2); padding: 7px 0; }

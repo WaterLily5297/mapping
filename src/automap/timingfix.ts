@@ -8,6 +8,7 @@
 import type { Analysis } from './analysis';
 import { estimateTempo, phaseOffset } from './analysis';
 import { sliceAnalysis, timingFit } from './tempomap';
+import { safeFoldBpm } from '../core/guard';
 
 export interface Line { time: number; beatLength: number }
 export interface LocalFix {
@@ -22,7 +23,7 @@ export interface LocalFix {
 /** a fix must fit the song at least this much better (relative) to be offered */
 export const MIN_GAIN = 0.02;
 
-const fold = (bpm: number, ref: number) => { let b = bpm; while (b > ref * 1.42) b /= 2; while (b < ref / 1.42) b *= 2; return b; };
+const fold = (bpm: number, ref: number) => safeFoldBpm(bpm, ref, 1.42);
 const lineAt = (ls: Line[], t: number) => { let r = ls[0]; for (const l of ls) { if (l.time <= t + 0.5) r = l; else break; } return r; };
 
 /** the beats of `grid` within [t0, t1] */

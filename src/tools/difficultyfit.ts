@@ -10,6 +10,7 @@
  * A bisection over "how many of the ranked changes to apply" finds the target.
  */
 import { type Beatmap, type Note, cloneBeatmap, getKeys, isLN, makeNote, sortNotes } from '../core/beatmap';
+import { LoopGuard } from '../core/guard';
 import { redLineAt, snapTime } from '../core/timing';
 import { rng } from '../core/rng';
 import { handOf } from '../analysis/patterns';
@@ -98,8 +99,8 @@ function removalOrder(map: Beatmap, rand: () => number, loud?: (t: number) => nu
   const order: Note[] = [];
   let pool = base;
   const rounds = 60;
-  const per = Math.ceil(pool.length / rounds);
-  while (pool.length) {
+  const per = Math.max(1, Math.ceil(pool.length / rounds));
+  for (let iter = 0; pool.length && iter < rounds + 2; iter++) {
     const scored = pool.map((x) => {
       const w = win(x.n.time);
       const l = left.get(w) ?? 0, r = right.get(w) ?? 0;
@@ -231,7 +232,8 @@ function applyAdditions(map: Beatmap, cands: Candidate[], count: number, jackBea
 
 export function fitDifficulty(map: Beatmap, target: number, opts: FitOptions = {}): FitResult {
   const tol = opts.tolerance ?? 0.1;
-  const maxIter = opts.maxIter ?? 12;
+  const maxIter = Math.max(1, Math.min(32, opts.maxIter ?? 12));
+  const guard = new LoopGuard({ maxIterations: maxIter * 2, maxMs: 20_000, convergenceEps: 1e-4, stagnationLimit: 4 });
   const rand = rng(opts.seed ?? 1);
   const start = starRating(map).stars;
   const base: FitResult = { map: cloneBeatmap(map), stars: start, startStars: start, added: 0, removed: 0, reached: Math.abs(start - target) <= tol };
@@ -247,13 +249,13 @@ export function fitDifficulty(map: Beatmap, target: number, opts: FitOptions = {
       return m;
     };
     let lo = 0, hi = Math.floor(map.notes.length * 0.95), best = base;
-    for (let i = 0; i < maxIter && lo <= hi; i++) {
+    for (let i = 0; i < maxIter && lo <= hi && guard.step(); i++) {
       const mid = (lo + hi) >> 1;
       const m = drop(mid);
       const s = starRating(m).stars;
       const cand: FitResult = { map: m, stars: s, startStars: start, added: 0, removed: mid, reached: Math.abs(s - target) <= tol };
       if (Math.abs(s - target) < Math.abs(best.stars - target)) best = cand;
-      if (cand.reached) return cand;
+      if (cand.reached || guard.observe(best.stars)) return best;
       if (s > target) lo = mid + 1; else hi = mid - 1;
     }
     return best;
@@ -266,17 +268,17 @@ export function fitDifficulty(map: Beatmap, target: number, opts: FitOptions = {
   for (const jackBeats of opts.allowJacks ? [0.5, 0.25] : [0.5]) {
     let lo = 0, hi = cands.length;
     let top = -Infinity;
-    for (let i = 0; i < maxIter && lo <= hi; i++) {
+    for (let i = 0; i < maxIter && lo <= hi && guard.step(); i++) {
       const mid = (lo + hi) >> 1;
       const { map: m, added } = applyAdditions(map, cands, mid, jackBeats);
       const s = starRating(m).stars;
       top = Math.max(top, s);
       const cand: FitResult = { map: m, stars: s, startStars: start, added, removed: 0, reached: Math.abs(s - target) <= tol };
       if (Math.abs(s - target) < Math.abs(best.stars - target)) best = cand;
-      if (cand.reached) return cand;
+      if (cand.reached || guard.observe(best.stars)) return best;
       if (s < target) lo = mid + 1; else hi = mid - 1;
     }
-    if (top >= target) break;
+    if (top >= target || guard.state().stoppedBy) break;
   }
   return best;
 }

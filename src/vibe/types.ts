@@ -1,60 +1,80 @@
 /**
- * Vibe Mapping v2: the shared records of an independent sound-event pipeline.
+ * Vibe Mapping v2: shared records of the independent, strict sound-event pipeline.
  *
- * The pipeline is: source (samples, time base, provenance) → candidates (raw detections) → sound
- * events (one per independent sound: start, end, pitch, timbre, stereo position, each with its
- * evidence) → lanes (a fixed map from stereo position) → notes (`.osu` rows, collisions resolved by a
- * fixed order, nothing moved or shortened). Every record keeps the ids it came from, so a note can
- * be traced back to the sound and the detections behind it, and a sound that is not in the chart
- * says why.
+ * Responsibilities are cleanly separated into 7 stages:
+ *   1. Audio loading & stereo timebase (SourceInfo with hash, sample rate, decode & offset metadata)
+ *   2. Per-event onset detection & multi-note tracking (Candidate -> SoundEvent with full provenance)
+ *   3. Extended musical analysis (MusicalAnalysis — strictly descriptive, never mutates notes/lanes)
+ *   4. Per-event stereo panning -> absolute lane mapping (strict sound direction, fixed centre rule)
+ *   5. Deterministic chart-format collision handling (VibeCollision log, never moves or shortens LNs)
+ *   6. Lossless `.osu` export & round-trip verification (ExportVerification)
+ *   7. Compose Workbench synced comparison & diagnostics
  *
- * Times are milliseconds from the start of the decoded audio, kept as floats; only the written
- * note rounds to the millisecond `.osu` stores. Nothing here depends on a beat grid, a star target
- * or a trained chart model.
+ * Times are milliseconds from the start of the decoded audio, kept as sub-ms floats internally;
+ * only the written `.osu` note rounds to integer milliseconds. Nothing here depends on beat grids,
+ * star targets, pattern templates, or any pretrained/external model weights.
  */
+import type { StopReason } from '../core/guard';
 
-/** where the samples came from and how they were decoded */
+/** Stage 1: where the samples came from and how they were decoded */
 export interface SourceInfo {
   /** a short name for display (file name, stem name) */
   name: string;
-  /** SHA-256 of the encoded file, when known (hex) */
+  /** SHA-256 of the encoded file or raw PCM buffer (hex), when computed */
   sha256?: string;
+  /** analysis sample rate (Hz) */
   sampleRate: number;
-  /** channels in the file; analysis keeps left and right when there are two */
+  /** original encoded/decoded sample rate before any resampling (Hz) */
+  originalSampleRate?: number;
+  /** channels in the file; analysis preserves left and right when there are two */
   channels: number;
   frames: number;
   durationMs: number;
-  /** how it was decoded and resampled ("ffmpeg -ac 2 -ar 44100 f32le", "WebAudio OfflineAudioContext 22050") */
+  /** how it was decoded and resampled (e.g. "ffmpeg -ac 2 -ar 44100 f32le", "WebAudio decodeAudioData") */
   decode: string;
-  /** a known, measured delay the decoding adds, already subtracted from every time (ms) */
+  /** known measured decoder delay already subtracted from every time (ms) */
   decodeDelayMs: number;
-  /** what the samples are: the mix, a recorded stem (from the original session), or a stem a separation model produced */
+  /** explicit user/chart offset applied (ms, default 0 in strict mode) */
+  offsetMs: number;
+  /** mix, recorded stem, separated stem, or synthetic test signal */
   kind: 'mix' | 'recorded-stem' | 'separated-stem' | 'synthetic';
 }
 
-/** one raw detection, before detections are joined into sounds */
+export type CandidateDisposition = 'accepted' | 'merged' | 'dropped';
+
+/** Stage 2: one raw detection before candidates are joined into SoundEvents */
 export interface Candidate {
   id: string;
-  /** which detector found it */
+  /** which detector found it (e.g. "new-energy:harmonic", "new-energy:unpitched", "swell", "restrike") */
   detector: string;
   timeMs: number;
   /** frequency range it was found in (Hz) */
   hzLo: number;
   hzHi: number;
-  /** detector-specific strength (dB over what was there) */
+  /** detector-specific strength (dB over gate) */
   strengthDb: number;
+  /** estimated stereo pan (-1 .. 1) of this raw candidate */
+  pan: number;
+  /** what happened to this candidate */
+  disposition: CandidateDisposition;
+  /** event id that absorbed this candidate ('accepted' or 'merged') */
+  mergedInto?: string;
+  /** reason when 'merged' or 'dropped' */
+  reason?: string;
 }
 
-/** how the end of a sound was decided */
-export type EndReason =
-  /** its own partials fell `endDropDb` under their peak (acoustic decay or release) */
-  | 'decay'
-  /** the same pitch at the same place was struck again: the earlier sound ends at the new start */
-  | 'restruck'
-  /** a later sound took over its frequencies and the mix alone cannot tell them apart */
-  | 'taken-over'
-  /** the audio ended while it sounded */
-  | 'audio-end';
+/**
+ * How the end of a sound was decided:
+ * - 'decay': natural continuous acoustic decay until `endDropDb` below peak
+ * - 'release': rapid amplitude drop after a sustained plateau (explicit note-off / key release)
+ * - 'reverb-tail': rapid drop followed by a slow exponential room tail (ended at the decay knee / threshold)
+ * - 'restruck': the same pitch at the same place was re-articulated (earlier sound ends at new start)
+ * - 'taken-over': a later sound at nearly the same place took over its spectral bins (>80% of energy)
+ * - 'audio-end': the audio ended while the sound was still sustaining
+ */
+export type EndReason = 'decay' | 'release' | 'reverb-tail' | 'restruck' | 'taken-over' | 'audio-end';
+
+export type CenterKind = 'mono' | 'true-center' | 'low-confidence' | 'off-center';
 
 export interface StereoEstimate {
   /** shares of the sound's own energy in the left and right channel (sum 1) */
@@ -62,10 +82,12 @@ export interface StereoEstimate {
   right: number;
   /** position -1 (left) … 1 (right), equal-power pan law inverted */
   pan: number;
-  /** 0 … 1: how consistently the sound's own components agree on the position (1 for a clean single source) */
+  /** 0 … 1: how consistently the sound's own components agree on the position */
   confidence: number;
   /** 'components': from the sound's own spectral components; 'mono': no stereo information */
   method: 'components' | 'mono';
+  /** distinguishes truly centered stereo from mono and from diffuse/low-confidence panning */
+  centerKind: CenterKind;
 }
 
 export interface Timbre {
@@ -79,76 +101,186 @@ export interface Timbre {
   attackMs: number;
   /** decay rate after the peak (dB/s, negative is decaying) */
   decayDbPerS: number;
-  /** peak level relative to the loudest moment of the source (dB) */
+  /** peak level relative to the loudest moment of the source (dB, preserves quiet-vs-loud contrast) */
   levelDb: number;
+  /** level relative to the local 4 s median event level (dB) */
+  relativeDynamicsDb: number;
+}
+
+export type InstrumentLabel =
+  | 'kick'
+  | 'snare'
+  | 'hat'
+  | 'percussion'
+  | 'bass'
+  | 'melody'
+  | 'harmony'
+  | 'pad'
+  | 'texture'
+  | 'unknown';
+
+export type MusicalRole = 'drums' | 'bass' | 'melody' | 'harmony' | 'texture' | 'unknown';
+
+export interface InstrumentEstimate {
+  label: InstrumentLabel;
+  role: MusicalRole;
+  /** 0 … 1 acoustic heuristic confidence; never treated as ground truth */
+  confidence: number;
 }
 
 export type EventStatus =
-  /** written as a note */
+  /** exported as a note in the `.osu` chart */
   | 'written'
-  /** found, but its lane was taken at that time (by `blockedBy`) */
+  /** detected, but its lane was already occupied by an active LN or same-ms note (`blockedBy`) */
   | 'blocked'
-  /** found, but outside the requested range */
-  | 'out-of-range';
+  /** detected, but outside the requested scope range */
+  | 'out-of-range'
+  /** absorbed into another event during de-duplication */
+  | 'merged'
+  /** rejected by noise/energy gate */
+  | 'dropped';
 
 export interface SoundEvent {
-  /** stable id: the same audio and settings give the same id */
+  /** stable deterministic eventId: same audio and settings produce the same id */
   id: string;
   source: string;
-  /** detected start and end (ms, unrounded) */
+  /** detected start and end (ms, unrounded sub-ms precision) */
   startMs: number;
   endMs: number;
   endReason: EndReason;
-  /** the event that ended it ('restruck', 'taken-over') */
+  /** event id that ended this sound ('restruck' or 'taken-over') */
   endedBy?: string;
   /** fundamental (Hz) when pitched, null for unpitched sounds */
   pitchHz: number | null;
   /** how clearly pitched, 0 … 1 */
   pitchClarity: number;
-  /** pitch over time when it moves (ms, Hz), sparse */
+  /** pitch over time when it moves ([timeMs, hz]), sparse */
   pitchTrack?: [number, number][];
-  /** the frequencies (Hz) of the components that make up the sound */
+  /** frequencies (Hz) of the spectral components that make up the sound */
   partialsHz: number[];
   timbre: Timbre;
-  /** a guess, with its confidence; never treated as known */
-  instrument: { label: string; confidence: number };
+  /** acoustic heuristic instrument & role estimate with explicit confidence */
+  instrument: InstrumentEstimate;
   stereo: StereoEstimate;
-  /** the candidates joined into this sound, and why they were joined */
+  /** pre-merge candidate ids joined into this sound, and human-readable reasons */
   candidates: string[];
   joinedBecause: string[];
-  /** lane from the stereo position (fixed map), and what happened to it */
+  /** absolute column 0 .. (K-1) from strict stereo position mapping */
   lane: number;
   status: EventStatus;
-  /** the event whose note held the lane ('blocked') */
+  /** event id whose note held the lane when status === 'blocked' */
   blockedBy?: string;
-  /** the note as written ('written'): start and end rounded to the millisecond */
+  /** deterministic collision resolution rule applied */
+  selectionRule?: string;
+  /** note as written to `.osu` (only present when status === 'written') */
   note?: { timeMs: number; endMs?: number; lane: number };
 }
 
+/** Stage 5: explicit record of an unrepresentable / collided event */
+export interface VibeCollision {
+  eventId: string;
+  blockedByEventId: string;
+  timeMs: number;
+  endMs: number;
+  lane: number;
+  pan: number;
+  blockingStartMs: number;
+  blockingEndMs?: number;
+  selectionRule: string;
+}
+
+/** Stage 3: descriptive musical segment analysis (read-only; never mutates strict chart output) */
+export type SegmentMood = 'sparse' | 'calm' | 'ambient' | 'building' | 'driving' | 'intense';
+
+export interface MusicalSegment {
+  t0Ms: number;
+  t1Ms: number;
+  /** mean event level in dB relative to song peak (preserves quiet vs loud contrast) */
+  meanLevelDb: number;
+  peakLevelDb: number;
+  dynamicRangeDb: number;
+  /** detected events per second in this segment */
+  eventRateHz: number;
+  /** rhythmic/percussive events per second */
+  drumRateHz: number;
+  /** mean MIDI pitch of pitched melodic events (null if none) */
+  melodyMidiMean: number | null;
+  bassPresent: boolean;
+  /** pitch-class / register spread of simultaneous pitched events (0 .. 1) */
+  harmonySpread: number;
+  mood: SegmentMood;
+  /** normalized relative energy 0 .. 1 preserving global song contrast */
+  energy: number;
+  /** explicit uncertainty 0 .. 1 (higher when sparse, low confidence, or mixed cues) */
+  uncertainty: number;
+}
+
+export interface MusicalAnalysis {
+  dynamicFloorDb: number;
+  dynamicPeakDb: number;
+  dynamicContrastDb: number;
+  segments: MusicalSegment[];
+  instrumentShare: Record<string, number>;
+  roleShare: Record<string, number>;
+  /** rough IOI-derived pulse estimate in BPM (descriptive only; never used for snapping) */
+  estimatedPulseBpm: number | null;
+}
+
+export type CentreRule = 'odd-middle-even-left' | 'odd-middle-even-right';
+
 export interface VibeSettings {
   keys: number;
-  /** a sound lasting at least this long is a hold (ms) */
+  /** sounds lasting at least this long (ms) are exported as LNs to their measured end */
   holdFromMs: number;
-  /** a sound ends where its own partials fall this far under their peak (dB) */
+  /** acoustic sustain drop threshold under peak (dB) */
   endDropDb: number;
-  /** centred sounds with an even key count go to the lane left of the centre (fixed) */
-  centreRule: 'odd-middle-even-left';
+  /** fixed documented centre rule for mono / centered sounds */
+  centreRule: CentreRule;
   range?: { lo: number; hi: number };
+  /** optional wall-clock safety cap for analysis (ms) */
+  maxMs?: number;
+  /** optional timing red lines (display/metadata only — NEVER used for snapping) */
+  timing?: { time: number; beatLength: number; meter?: number }[];
+  metadata?: { title?: string; artist?: string; creator?: string; version?: string; audioFilename?: string };
+}
+
+/** Stage 6: lossless `.osu` export & round-trip verification report (strictly separate from analysis error) */
+export interface ExportVerification {
+  ok: boolean;
+  expectedNotes: number;
+  exportedNotes: number;
+  roundTripNotes: number;
+  maxStartDiffMs: number;
+  maxEndDiffMs: number;
+  laneMismatches: number;
+  shortenedHolds: number;
+  missingNotes: number;
+  extraNotes: number;
+  errors: string[];
 }
 
 export interface VibeTrace {
   engine: 'vibe2';
-  version: number;
+  version: 2;
   sources: SourceInfo[];
   settings: VibeSettings;
   candidates: Candidate[];
   events: SoundEvent[];
+  collisions: VibeCollision[];
+  musicalAnalysis: MusicalAnalysis;
+  /** post-hoc Star Rating Rebirth readout only — NEVER targeted or used to alter notes */
+  stars: number;
+  exportVerification: ExportVerification;
+  guardStoppedBy: StopReason | null;
   summary: {
     events: number;
     written: number;
     holds: number;
     blocked: number;
+    outOfRange: number;
     centred: number;
+    trueCentred: number;
+    lowConfidencePan: number;
     mono: boolean;
     perLane: number[];
     endReasons: Record<EndReason, number>;

@@ -990,6 +990,39 @@ The rules were written for separated stems and do not transfer: in the hits insp
 
 Limits: 23 tracks of one label and one drum-recording style, so the absolute numbers are optimistic for other music; no rule thresholds were re-tuned, so "rules" means the shipped rules only; the full-mix numbers skip the drum gate; onset recall is capped by what `detectAttacks` finds (23 % of annotated hits are missed even in the drum-only audio).
 
+### Independent Strict Vibe Mapping v2 (`src/vibe/`)
+
+To eliminate legacy coupling with `attacks.ts`, sample-rate-dependent fixed FFT lengths (`N = 1024/2048`), band-level premature LN cutoffs, and whole-mix panning bleed, `src/vibe/` implements a completely independent 7-stage strict pipeline (with legacy `src/automap/vibemapping.ts` kept intact for A/B comparison):
+
+1. **Audio loading & stereo timebase (`SourceInfo`)**: Preserves original L/R channels and records SHA-256 hash, original & analysis sample rates, duration, decode/resample provenance, decode delay, and explicit offset.
+2. **Sample-rate-invariant spectral analysis (`src/vibe/spectra.ts`)**: Window (`WIN_MS = 46.4 ms`) and hop (`HOP_MS = 5 ms`) are defined in milliseconds. Every FFT power bin is Parseval-normalized by `2 / (N * sum(w[i]^2))`, and energy is integrated over fixed Hz main-lobe half-widths (`±26 Hz`) capped at `min(10.5 kHz, 0.46 * rate)`. Onsets are refined to sub-millisecond precision using continuous-frequency 8 ms Hann heterodyning on top unmasked partials.
+3. **Per-event detection, stereo demixing & tracking (`src/vibe/engine.ts`)**:
+   - Detects new spectral energy on total L+R and on L and R channels independently (allowing same-pitch different-pan overlaps to trigger cleanly even when total L+R rises < 6 dB).
+   - Suppresses vibrato/chorus jitter using moving-bin neighbors (`post < 0.85 * pre`) so stationary ringing harmonics never mask new neighboring pitches.
+   - Estimates per-peak pan on already-occupied bins via amplitude-difference gain `max(0, sqrt(p) - sqrt(q))^2`, eliminating coherent cross-term pan bias (reducing `same pitch, other place` pan error from 0.40 in v1 to ≤ 0.01 in v2).
+   - Tracks simultaneous same-pitch different-pan sounds via exact 2×2 non-negative stereo power demixing, detects same-pitch re-articulations (`restruck`) on active sounds, and classifies acoustic termination into `decay`, `release`, `reverb-tail`, `restruck`, `taken-over`, or `audio-end`.
+   - Distinguishes `mono`, `true-center`, `low-confidence`, and `off-center` stereo events explicitly, and enforces `LoopGuard` / `MAX_LIVE` / `MAX_CANDIDATES` safety bounds.
+4. **Extended musical analysis (`src/vibe/analysis.ts`)**: Purely descriptive read-only stage computing heuristic instrument/role labels with confidence, contrast-preserving dynamic floor/peak/range, and 4 s segment mood/energy with explicit uncertainty. Never mutates strict note timestamps, durations, or lanes.
+5. **Strict sound-direction lane map & deterministic collision handling (`src/vibe/chart.ts`)**: Maps `[-1, 1]` evenly across `0 .. (K-1)` with documented fixed centre rules (`odd-middle-even-left` default, optional `odd-middle-even-right`). Collided events are logged in `trace.collisions` with blocking note/LN and `selectionRule = "earliest-start-then-lane-then-pan-then-id"`; no note is moved and no LN is shortened. Star Rating Rebirth is computed post-hoc as a readout only.
+6. **Lossless `.osu` export & round-trip verification (`verifyVibeExportRoundTrip`)**: Strictly separates acoustic analysis error from serialization/export error, verifying exact integer-ms match and zero shortened LNs across 1K–18K.
+7. **Compose Workbench synced comparison & diagnostics (`src/ui/compose.ts`, `previewtimeline.ts`)**: Synced playback/seek/loop between Strict v2, Previous Vibe v1, and Ranked/Instruments, quick-jump markers (`3:25.17`, `3:46.00`), onset/LN/lane diff view, musical analysis track, per-event inspector, and full `VibeTrace` JSON export.
+
+**Hard independence guarantee:** Static tests in `test/vibe2.test.ts` verify `src/vibe/*` never imports `learnedlanes`, `lane-model.json`, `vibemapping`, `attacks`, `sounddriven`, `musicchart`, or `src/ai/*`.
+
+### Standalone Mathematical Feel-Scoring Module (`src/analysis/feelmodel.ts`, `src/analysis/feel.ts`, `maniamap feel`)
+
+Completely decoupled from strict Vibe Mapping and chart generation, `scoreFeel(map)` evaluates any 1K–18K chart standalone (and via CLI `maniamap feel <chart.osu|.osz> [--osr replay.osr] [--json]`):
+
+- **Zero manual feel labels:** Derives objective rhythmic prominence ("strong/weak" weighting $w_i$) directly from inter-key intervals ($\Delta t$), local median IOI ratio, chord density, and rhythmic transitions.
+- **Fine-grained biomechanical state model:** Assigns columns anatomically to left/right hands and fingers (dynamic lowest-fatigue hand assignment for odd-K center thumb) and tracks 12 dimensionless features: same-finger jack strain with exponential recovery ($\tau = 240\text{ ms}$), micro-jack rate ($\Delta t < 95\text{ ms}$), anchor & burst-to-LN load, cross-hand alternation flow, adjacent-finger roll/trill fluidity, multi-K awkward stretches & 3+ same-hand chords, windowed L/R hand imbalance, LN hold finger-independence interference, staggered LN release interference (12–75 ms same-hand offset), IOI-weighted transition smoothness, rhythmic coherence, and 95th-percentile peak fatigue spike.
+- **4K vs. multi-K structural awareness:** Smooth tightness factor $\kappa(K) = (1 + \exp((K - 5.5)/1.2))^{-1}$ ($\kappa(4) \approx 0.78$, $\kappa(7) \approx 0.22$, $\kappa(10) \approx 0.02$) weights 4K jack/anchor/burst-to-LN tightness higher while weighting multi-K finger stretches and 3+ same-hand chords higher on 7K/10K+.
+- **Single universal parameter vector (`FeelModelParams` in `src/analysis/feel-params.json`):** Trained from pure random initialization (`seed = 42`, zero manual labels, zero external weights) via self-supervised Bradley-Terry pairwise ranking (`scripts/bench/train-feel-model.ts`) contrasting clean multi-K reference charts (and optional `.osr` high-accuracy replay segments via `src/tools/osr.ts`) against 5 structure-corrupting negatives (`column-shuffle`, `micro-jack-inject`, `broken-alternation`, `staggered-ln`, `awkward-stretch`), strictly grouped by song/recording/mapper (held-out validation: 98.3% pairwise accuracy, 0.965 AUC).
+
+### Loop & OOM Safety Guards (`src/core/guard.ts`) and Ranked SQL Corpus Track (`scripts/bench/prepare-lane-corpus.py`)
+
+- `LoopGuard` enforces `maxIterations`, wall-clock `maxMs`, soft heap memory cap, and convergence guards across iterative search/refinement loops (`target.ts`, `ai/bestof.ts`, `sounddriven.ts`, `musicchart.ts`, `difficultyfit.ts`, `vibe/engine.ts`), always returning the best candidate found so far upon hitting a cap. `safeFoldBpm` and bounded guards also eliminate non-positive/NaN infinite-loop hazards in `analysis.ts`, `timingfix.ts`, `tempomap.ts`, `phrases.ts`, and `percussive.ts`.
+- As a separate non-blocking track for the 3,000-chart Ranked lane corpus, `scripts/bench/prepare-lane-corpus.py` implements a character-level SQL state-machine parser handling `CREATE TABLE` schema mapping, single/double quotes, backslash and doubled-quote escapes, binary/hex literals (`0x...`, `X'...'`, `_binary '...'`), and structured rejection logging (`--rejected-log`, verified by `--self-test`).
+
 ## Related projects worth studying
 
 | Project | Why it's useful here |

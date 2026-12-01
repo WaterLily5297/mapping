@@ -13,6 +13,10 @@ on:
         description: 'Also set up voice and background separation (CPU, about 1.3 GB) on Linux and Windows and separate a clip'
         type: boolean
         default: false
+      train_feel:
+        description: 'Run reproducible self-supervised Feel-Scoring training and verify byte-exact reproducibility'
+        type: boolean
+        default: false
 
 jobs:
   test:
@@ -26,6 +30,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: Vibe v2 synthetic 12-regime benchmark (22.05 / 44.1 / 48 kHz + mono)
+        run: npx tsx scripts/bench/vibe-bench.ts v2-suite --json release-vibe-v2-suite.json
+      - name: Ranked SQL corpus parser self-test
+        run: python3 scripts/bench/prepare-lane-corpus.py --self-test
       - run: npm run build
       - run: scripts/release.sh
       - name: Vibe Mapping in the editor (Chromium, 1K–18K)
@@ -38,7 +46,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release
-          path: release/*
+          path: |
+            release/*
+            release-vibe-v2-suite.json
           retention-days: 7
 
   # the unit tests from source on Windows
@@ -188,3 +198,30 @@ jobs:
           node dist/cli.mjs separate "$RUNNER_TEMP/clip.wav" --out "$RUNNER_TEMP/stems"
           ls -la "$RUNNER_TEMP/stems"
           test -s "$RUNNER_TEMP/stems/vocals.flac" && test -s "$RUNNER_TEMP/stems/background.flac"
+
+  # on demand (Actions > CI > Run workflow > train_feel): reproducible self-supervised Feel-Scoring training
+  feel-train:
+    if: github.event_name == 'workflow_dispatch' && inputs.train_feel
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: .cache/feel-train
+          key: feel-train-${{ hashFiles('src/analysis/feelmodel.ts', 'scripts/bench/train-feel-model.ts') }}
+      - run: npm ci
+      - name: Train FeelModelParams from random initialization and verify reproducibility
+        run: |
+          mkdir -p .cache/feel-train
+          npx tsx scripts/bench/train-feel-model.ts --out .cache/feel-train/feel-params.json --seed 42
+          diff -u src/analysis/feel-params.json .cache/feel-train/feel-params.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: feel-params
+          path: .cache/feel-train/feel-params.json
+          retention-days: 14

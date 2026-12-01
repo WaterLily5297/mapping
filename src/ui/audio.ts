@@ -17,6 +17,11 @@ export class AudioPlayer {
   envelope: Float32Array | null = null;
   static readonly ANALYSIS_RATE = 22050;
   static readonly ENVELOPE_MS = 5;
+  /** Stage-1 provenance metadata recorded on decode */
+  sha256 = '';
+  originalSampleRate = AudioPlayer.ANALYSIS_RATE;
+  decodeInfo = `WebAudio OfflineAudioContext ${AudioPlayer.ANALYSIS_RATE} Hz`;
+  decodeDelayMs = 0;
   /** when not playing, the editor owns the time */
   private pausedTime = 0;
   /** lead-in before 0 so the start of a song can be edited */
@@ -47,16 +52,27 @@ export class AudioPlayer {
     this.samples = null;
     this.stereo = null;
     this.envelope = null;
+    this.sha256 = '';
+    this.originalSampleRate = AudioPlayer.ANALYSIS_RATE;
+    this.decodeDelayMs = 0;
+    try {
+      if (globalThis.crypto?.subtle) {
+        const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes.slice().buffer);
+        this.sha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch { /* subtle crypto unavailable in non-secure context */ }
     await this.decode().catch((e) => console.warn('decode failed', e));
   }
 
-  /** Decode to mono 22.05 kHz for analysis; also builds the waveform envelope. */
+  /** Decode to stereo/mono ANALYSIS_RATE for analysis; also builds the waveform envelope and records provenance. */
   private async decode(): Promise<void> {
     if (!this.bytes) return;
     this.ctx ??= new AudioContext();
     const buf = await this.ctx.decodeAudioData(this.bytes.slice().buffer);
+    this.originalSampleRate = buf.sampleRate;
     const rate = AudioPlayer.ANALYSIS_RATE;
     const ch = buf.numberOfChannels >= 2 ? 2 : 1;
+    this.decodeInfo = `WebAudio decodeAudioData (${buf.sampleRate} Hz, ${buf.numberOfChannels}ch) -> OfflineAudioContext (${rate} Hz, ${ch}ch)`;
     const off = new OfflineAudioContext(ch, Math.ceil(buf.duration * rate), rate);
     const src = off.createBufferSource();
     src.buffer = buf;

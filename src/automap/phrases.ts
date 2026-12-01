@@ -49,9 +49,10 @@ export function barsOf(lines: Line[], durationMs: number): Bar[] {
   const out: Bar[] = [];
   ls.forEach((l, i) => {
     const meter = Math.max(1, Math.round(l.meter || 4)), len = l.beatLength * meter;
+    if (!(len > 0) || !Number.isFinite(len)) return;
     const end = Math.min(durationMs, ls[i + 1]?.time ?? durationMs);
     let t = l.time;
-    if (i === 0) while (t - len >= 0) t -= len; // the first line also covers what comes before it
+    if (i === 0 && t > 0) t -= Math.floor(t / len) * len; // the first line also covers what comes before it
     for (; t + len * 0.5 < end; t += len) {
       if (t + len <= 0) continue;
       out.push({ index: out.length, t0: Math.round(t), t1: Math.round(Math.min(end, t + len)), beatLength: l.beatLength, meter });

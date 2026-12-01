@@ -17,6 +17,9 @@ import { classifyPatterns, PATTERN_INFO, summarize, describeTags, type PatternTy
 import { generateFromAnalysis, resolveDirection, loudnessForMap, type Difficulty, STYLES, type StyleChoice } from './automap/generate';
 import { generateForStars, generateBestOf, QR_CANDIDATES } from './automap/target';
 import { starRating } from './analysis/difficulty';
+import { scoreFeel } from './analysis/feel';
+import { parseOsr } from './tools/osr';
+import { judge } from './tools/judge';
 import { fitDifficulty, rebirthToOfficial, officialToRebirth } from './tools/difficultyfit';
 import { analyze, analyzeStereo, estimateTempo, stereoWidth } from './automap/analysis';
 import { aiBestOf } from './ai/bestof';
@@ -66,6 +69,9 @@ map tools (input: .osu file, output: -o FILE, default "<input>.<command>.osu"):
   sr       <map.osu|.osz> [--rate 1.2] [--json]
                                            star rating (Star Rating Rebirth, any key count) with
                                            the osu! estimate and a difficulty graph over time
+  feel     <map.osu|.osz> [--from ms --to ms] [--osr replay.osr] [--json]
+                                           standalone mathematical biomechanical feel score (0-100,
+                                           any key count, 4K vs multi-K aware, zero manual labels)
   adjust   <map.osu> --stars X [--tolerance 0.1] [--allow-jacks] [--seed S]
            [--audio FILE | --no-contrast]  contrast-aware with the song's audio (default: the
                                     map's own audio file next to it, when found)
@@ -1091,6 +1097,51 @@ async function main() {
       for (const x of rows) {
         console.log(`${x.version} (${x.keys}K${rate !== 1 ? `, ${rate}x` : ''}): ${x.stars.toFixed(2)} stars (Rebirth) ~ ${x.osu.toFixed(2)} osu!${x.r.extrapolated ? '  [key count outside the paper table: weights extrapolated]' : ''}`);
         console.log(`  ${sparkline(x.r.curve, 60)}  difficulty over time`);
+      }
+      return;
+    }
+    case 'feel': {
+      if (!input) die('usage: maniamap feel <map.osu|.osz> [--from ms --to ms] [--osr replay.osr] [--json]');
+      const maps: [string, Beatmap][] = [];
+      if (input.endsWith('.osz')) {
+        for (const [name, data] of Object.entries(unzipSync(readFileSync(input)))) {
+          if (!name.endsWith('.osu')) continue;
+          try { maps.push([name, parseOsu(strFromU8(data))]); } catch (e) { console.log(`skipped ${name}: ${(e as Error).message}`); }
+        }
+      } else maps.push([input, loadMap(input)]);
+      const lo = num(a, 'from', -Infinity)!;
+      const hi = num(a, 'to', Infinity)!;
+      const osrPath = typeof a.osr === 'string' ? a.osr : undefined;
+      const osrBytes = osrPath ? new Uint8Array(readFileSync(osrPath)) : undefined;
+      const rows = maps.map(([name, m]) => {
+        const f = scoreFeel(m, { lo, hi });
+        let replay: { player: string; accuracy: number; misses: number; meanAbsErrorMs: number } | undefined;
+        if (osrBytes) {
+          try {
+            const rep = parseOsr(osrBytes, f.keys);
+            const j = judge(m.notes, rep.events, Number(m.difficulty.get('OverallDifficulty') ?? 8));
+            const errs = j.results.map((h) => (h.error !== null ? Math.abs(h.error) : NaN)).filter(Number.isFinite);
+            const meanAbs = errs.length ? errs.reduce((s, v) => s + v, 0) / errs.length : 0;
+            replay = { player: rep.player, accuracy: +(j.accuracy * 100).toFixed(2), misses: j.counts.miss, meanAbsErrorMs: +meanAbs.toFixed(1) };
+          } catch { /* replay mismatch */ }
+        }
+        return { name, version: m.metadata.get('Version') ?? '', ...f, ...(replay ? { replay } : {}) };
+      });
+      if (a.json) { console.log(JSON.stringify(rows, null, 2)); return; }
+      for (const x of rows) {
+        console.log(`${x.version || x.name} (${x.keys}K, ${x.notes} notes, ${x.holds} holds)`);
+        console.log(`  feel score: ${x.score.toFixed(1)} / 100  (logit ${x.logit.toFixed(2)}, 4K tightness κ=${x.keyTightness.toFixed(2)})`);
+        console.log(`  sub-scores: flow ${x.subScores.flow} | jack comfort ${x.subScores.jackComfort} | hand balance ${x.subScores.handBalance} | LN indep ${x.subScores.lnIndependence} | rhythm ${x.subScores.rhythmicCoherence} | peak ${x.subScores.peakComfort}`);
+        if (x.windows.length) {
+          console.log(`  ${sparkline(Float32Array.from(x.windows.map((w) => w.score)), 60)}  feel over time`);
+        }
+        if (x.hotspots.length) {
+          console.log('  top strain hotspots:');
+          for (const h of x.hotspots.slice(0, 5)) console.log(`    ${fmtMs(h.timeMs).padStart(9)}  [${h.kind}]  sev=${h.severity.toFixed(2)}  ${h.detail}`);
+        }
+        if (x.replay) {
+          console.log(`  replay (${x.replay.player}): acc ${x.replay.accuracy}% | misses ${x.replay.misses} | mean |err| ${x.replay.meanAbsErrorMs} ms`);
+        }
       }
       return;
     }

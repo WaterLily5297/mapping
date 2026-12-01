@@ -1,317 +1,1247 @@
 /**
- * Vibe Mapping v2: finding and following each sound of a recording, independent of the other
- * engines (no shared attack detector, no trained weights, no chart model).
+ * Vibe Mapping v2: independent per-event onset detection, harmonic/spatial grouping,
+ * multi-note frequency tracking with 2x2 stereo power demixing, re-articulation detection,
+ * and acoustic sustain termination classification (decay vs. release vs. reverb-tail).
  *
- * One pass over frames (spectra.ts: WIN_MS windows every HOP_MS, left and right):
- *
- * 1. New energy. A frame starting at s is compared with the frame ending at s (the window before
- *    it). A bin gained when it is at least 6 dB over the loudest bin within ±65 Hz before (a vibrato,
- *    a leaking neighbour or a spectrum widening as a sound stops is not new) and 10 dB over the
- *    bin's quiet level (a slow low percentile of its power: noise flicker is not new). Spectral peaks among those bins are the
- *    components of whatever started.
- * 2. Sounds in a frame. Peaks are grouped by stereo position (a gap of more than 0.25 between
- *    sorted positions separates sources), then, within a position, by harmonic relation (a sieve:
- *    the fundamental whose multiples, within 3%, explain most of the new energy). A harmonic group
- *    is one pitched sound; new energy no group explains (at least a quarter of it) is one unpitched
- *    sound (a hit, a breath, noise). Each is a candidate with an id.
- * 3. Joining. A sound's own start is seen in several frames while the window slides over it: a
- *    candidate at the same place (|Δx| < 0.15) sharing at least half its bins with a sound that
- *    started within one window joins that sound, and the reason is recorded. Nothing else joins:
- *    sounds close in time with other frequencies or another place stay apart.
- * 4. Start. On 8 ms windows every 0.5 ms around the first frame, the energy in the sound's own
- *    frequencies (its partials, or its band if unpitched): the start is the steepest rise.
- * 5. Following. Each sound is followed on its own bins, weighted by its own left/right shares, every
- *    frame. Pitched sounds move their bins with their pitch (a glide or vibrato), within a semitone
- *    a frame. A sound ends ('decay') where that energy (median of three frames) falls `endDropDb`
- *    under its strongest frame in its first 60 ms, or back to twice what its bins held before it.
- *    A new sound at the same place and pitch ends it ('restruck'). A new sound at nearly the same
- *    place (|Δx| < 0.5) takes its shared bins out of the follow; when what is left had under 20% of
- *    the sound's energy, the new sound took it over ('taken-over': the mix alone cannot tell them
- *    apart). A new sound elsewhere in the stereo field is told apart by the channel weights.
- * 6. Position. From the components' bins at the start: each bin at x = asin((R − L)/(R + L))·2/π
- *    (the equal-power pan law inverted), energy-weighted; where a bin already held another sound
- *    (a quarter of its energy), from what each channel gained instead. The confidence is the share
- *    of the sound's energy within ±0.15 of its position.
+ * Strictly independent:
+ * - Zero external pretrained weights, zero ranked-lane models, zero chart/pattern templates.
+ * - Sub-millisecond internal timestamps; no beat grid, no sync lead, no star-target culling.
+ * - Sample-rate invariant across 22.05 / 44.1 / 48 kHz via Parseval-normalized lobe integration.
+ * - Per-channel stereo onset detection so same-pitch different-pan overlaps are detected cleanly.
  */
-import { analyzer, stopPoint, WIN_MS, HOP_MS, SHORT_WIN_MS, SHORT_HOP_MS, type Analyzer } from './spectra';
-import type { Candidate, EndReason, SoundEvent, SourceInfo, Timbre } from './types';
+import { LoopGuard, type StopReason } from '../core/guard';
+import {
+  analyzer,
+  refineStartMs,
+  stopPoint,
+  WIN_MS,
+  HOP_MS,
+  SHORT_WIN_MS,
+  LOBE_HALF_HZ,
+  type Analyzer,
+} from './spectra';
+import type {
+  Candidate,
+  CenterKind,
+  EndReason,
+  SoundEvent,
+  SourceInfo,
+  StereoEstimate,
+  Timbre,
+} from './types';
 
-export interface EngineSource { info: SourceInfo; left: Float32Array; right: Float32Array | null }
-export interface EngineOptions { endDropDb?: number }
-
-const GAIN_DB = 6, JOIN_PLACE = 0.15, SHARE_PLACE = 0.5, PAN_GAP = 0.25, HARM_TOL = 0.03, TAKEN_SHARE = 0.2;
-const FAINT = 0.05, FAINT_DB = 13, SPREAD_HZ = 65, PEAK_MS = 60, END_FROM_MS = 20, GATE_DB = -50, RESTRIKE_CENTS = 50;
-
-interface Comp { noise?: number; bins: number[]; peaks: { hz: number; e: number }[]; f0: number | null; clarity: number; l: number; r: number; x: number; conf: number; e: number; noisy: boolean; lo: number; hi: number }
-interface Live {
-  ev: SoundEvent;
-  bins: Set<number>;
-  binPeak: Map<number, number>;
-  wl: number; wr: number;
-  first: number; peak: number; pre: number;
-  recent: number[]; prevE: number; prevT: number;
-  f0: number | null; harmonics: number;
+export interface EngineSource {
+  info: SourceInfo;
+  left: Float32Array;
+  right: Float32Array | null;
 }
 
-const xOf = (l: number, r: number) => (l + r > 0 ? (Math.asin(Math.max(-1, Math.min(1, (r - l) / (r + l)))) * 2) / Math.PI : 0);
+export interface EngineOptions {
+  endDropDb?: number;
+  /** wall-clock safety cap in ms (default 60_000 ms) */
+  maxMs?: number;
+}
+
+export interface EngineOutput {
+  events: SoundEvent[];
+  candidates: Candidate[];
+  guardStoppedBy: StopReason | null;
+}
+
+export const CENTRE_PAN_THRESHOLD = 0.05;
+export const LOW_CONFIDENCE_PAN = 0.55;
+
+const GAIN_DB = 7;
+const SWELL_GAIN_DB = 10;
+const FLOOR_DB = 12;
+const JOIN_PLACE = 0.24;
+const SAME_PITCH_PAN_MERGE = 0.55;
+const SHARE_PLACE = 0.45;
+const PAN_GAP = 0.28;
+const HARM_TOL = 0.032;
+const TAKEN_SHARE = 0.2;
+const FAINT = 0.05;
+const FAINT_DB = 13;
+const FRAME_SPLATTER_DB = 18;
+const LOCAL_MASK_DB = -11.5;
+const SPREAD_HZ = 36;
+const SIDELOBE_HZ = 120;
+const SIDELOBE_DB = 15;
+const PEAK_MS = 65;
+const END_FROM_MS = 22;
+const GATE_DB = -36;
+const RESTRIKE_CENTS = 55;
+const MAX_HARMONIC_F0_HZ = 4500;
+const MAX_PAN_GROUP_SPAN = 0.42;
+const MAX_LIVE = 48;
+const MAX_CANDIDATES = 120_000;
+
+interface Peak {
+  bin: number;
+  hz: number;
+  e: number;
+  l: number;
+  r: number;
+  x: number;
+  detector: 'new-energy' | 'swell';
+}
+
+interface Comp {
+  noise?: number;
+  lobesHz: number[];
+  bins: number[];
+  peaks: { hz: number; e: number }[];
+  f0: number | null;
+  clarity: number;
+  l: number;
+  r: number;
+  x: number;
+  conf: number;
+  e: number;
+  noisy: boolean;
+  lo: number;
+  hi: number;
+  detector: 'new-energy' | 'swell';
+}
+
+interface TrackedLobe {
+  hz: number;
+  lo: number;
+  hi: number;
+  peakE: number;
+}
+
+interface Live {
+  ev: SoundEvent;
+  detectFrameMs: number;
+  lobes: TrackedLobe[];
+  bins: Set<number>;
+  wl: number;
+  wr: number;
+  first: number;
+  peak: number;
+  peakMs: number;
+  pre: number;
+  recent: number[];
+  prevE: number;
+  prevT: number;
+  f0: number | null;
+  harmonics: number;
+  /** for re-articulation tracking */
+  minAfterPeak: number;
+  minAfterPeakMs: number;
+  /** sparse dB envelope history for release vs decay vs reverb-tail classification */
+  hist: [number, number][];
+}
+
+const xOf = (l: number, r: number) =>
+  l + r > 0 ? (Math.asin(Math.max(-1, Math.min(1, (r - l) / (r + l)))) * 2) / Math.PI : 0;
 const cents = (a: number, b: number) => 1200 * Math.abs(Math.log2(a / b));
 const db = (x: number) => 10 * Math.log10(Math.max(x, 1e-30));
 
-/** split new-energy peaks into sounds: by stereo position, then by harmonic relation */
-function components(peaks: { bin: number; hz: number; e: number; l: number; r: number; x: number }[], a: Analyzer): Comp[] {
+export function isMonoSignal(left: Float32Array, right: Float32Array | null): boolean {
+  if (!right || right.length !== left.length) return true;
+  let diff = 0;
+  let sum = 0;
+  const step = Math.max(1, Math.floor(left.length / 200_000));
+  for (let i = 0; i < left.length; i += step) {
+    const d = left[i] - right[i];
+    diff += d * d;
+    sum += left[i] * left[i] + right[i] * right[i];
+  }
+  return sum === 0 || diff / sum < 1e-6;
+}
+
+export function classifyCenterKind(pan: number, confidence: number, mono: boolean): CenterKind {
+  if (mono) return 'mono';
+  if (confidence < LOW_CONFIDENCE_PAN) return 'low-confidence';
+  if (Math.abs(pan) < CENTRE_PAN_THRESHOLD) return 'true-center';
+  return 'off-center';
+}
+
+/** Compute O(bins) sliding window maximum of `src` over [b - spread, b + spread]. */
+function slidingMax(src: Float32Array, out: Float32Array, deque: Int32Array, minBin: number, maxBin: number, spread: number): void {
+  let dHead = 0;
+  let dTail = 0;
+  const initEnd = Math.min(maxBin, minBin + spread);
+  for (let k = minBin; k <= initEnd; k++) {
+    while (dTail > dHead && src[deque[dTail - 1]] <= src[k]) dTail--;
+    deque[dTail++] = k;
+  }
+  for (let b = minBin; b <= maxBin; b++) {
+    const addIdx = b + spread;
+    if (addIdx <= maxBin && addIdx > initEnd) {
+      while (dTail > dHead && src[deque[dTail - 1]] <= src[addIdx]) dTail--;
+      deque[dTail++] = addIdx;
+    }
+    while (dHead < dTail && deque[dHead] < b - spread) dHead++;
+    out[b] = src[deque[dHead]];
+  }
+}
+
+/** Split new-energy spectral peaks into sounds: first by stereo position, then by harmonic sieve. */
+function groupComponents(peaks: Peak[], a: Analyzer): Comp[] {
   const out: Comp[] = [];
   const byX = [...peaks].sort((p, q) => p.x - q.x);
-  const groups: (typeof peaks)[] = [];
-  for (const p of byX) { const g = groups[groups.length - 1]; if (g && p.x - g[g.length - 1].x <= PAN_GAP) g.push(p); else groups.push([p]); }
+  const groups: Peak[][] = [];
+  for (const p of byX) {
+    const g = groups[groups.length - 1];
+    if (g && p.x - g[g.length - 1].x <= PAN_GAP && p.x - g[0].x <= MAX_PAN_GROUP_SPAN) g.push(p);
+    else groups.push([p]);
+  }
+  const hb = a.lobeHalfBins;
+  const noisyHb = Math.max(2, Math.round((LOBE_HALF_HZ * 2) / a.hzPerBin));
+
   for (const g of groups) {
     let left = [...g].sort((p, q) => q.e - p.e);
     const total = left.reduce((s, p) => s + p.e, 0);
-    const make = (ps: typeof peaks, f0: number | null, clarity: number, noisy: boolean): Comp => {
-      const l = ps.reduce((s, p) => s + p.l, 0), r = ps.reduce((s, p) => s + p.r, 0), e = l + r;
-      const x = ps.reduce((s, p) => s + p.e * p.x, 0) / Math.max(e, 1e-30);
+    const make = (ps: Peak[], f0: number | null, clarity: number, noisy: boolean): Comp => {
+      const l = ps.reduce((s, p) => s + p.l, 0);
+      const r = ps.reduce((s, p) => s + p.r, 0);
+      const e = Math.max(l + r, 1e-30);
+      const pe = Math.max(ps.reduce((s, p) => s + p.e, 0), 1e-30);
+      const x = ps.reduce((s, p) => s + p.e * p.x, 0) / pe;
       const near = ps.filter((p) => Math.abs(p.x - x) <= 0.15).reduce((s, p) => s + p.e, 0);
-      const bins = [...new Set(ps.flatMap((p) => (noisy ? [p.bin - 2, p.bin - 1, p.bin, p.bin + 1, p.bin + 2] : [p.bin - 1, p.bin, p.bin + 1])).filter((b) => b > 0 && b < a.bins))];
+      const span = noisy ? noisyHb : hb;
+      const binSet = new Set<number>();
+      for (const p of ps) {
+        for (let b = Math.max(a.minBin, p.bin - span); b <= Math.min(a.maxBin, p.bin + span); b++) binSet.add(b);
+      }
       const hz = ps.map((p) => p.hz);
-      return { bins, peaks: ps.map((p) => ({ hz: p.hz, e: p.e })), f0, clarity, l: l / e, r: r / e, x, conf: near / e, e, noisy, lo: Math.min(...hz), hi: Math.max(...hz) };
+      const det = ps.every((p) => p.detector === 'swell') ? 'swell' : 'new-energy';
+      return {
+        bins: [...binSet],
+        lobesHz: ps.map((p) => p.hz),
+        peaks: ps.map((p) => ({ hz: p.hz, e: p.e })),
+        f0,
+        clarity,
+        l: l / e,
+        r: r / e,
+        x,
+        conf: near / pe,
+        e,
+        noisy,
+        lo: Math.min(...hz),
+        hi: Math.max(...hz),
+        detector: det,
+      };
     };
-    // harmonic groups, strongest first
-    while (left.length) {
+
+    const maxSieve = left.length + 1;
+    for (let iter = 0; iter < maxSieve && left.length > 0; iter++) {
       const top = left[0];
-      let best: { f0: number; members: typeof peaks; e: number } | null = null;
+      if (top.hz > MAX_HARMONIC_F0_HZ) {
+        // Above musical fundamental range (>4.5 kHz): group remaining high-frequency peaks at this pan together
+        const highs = left.filter((p) => p.hz > MAX_HARMONIC_F0_HZ);
+        if (highs.length) {
+          out.push(make(highs, highs[0].hz, highs[0].e / Math.max(total, 1e-30), false));
+          const highSet = new Set(highs);
+          left = left.filter((p) => !highSet.has(p));
+          continue;
+        }
+      }
+      let best: { f0: number; members: Peak[]; e: number } | null = null;
       for (let h = 1; h <= 6; h++) {
         const f0 = top.hz / h;
-        if (f0 < 35) break;
-        const members = left.filter((p) => { const n = Math.round(p.hz / f0); return n >= 1 && n <= 24 && Math.abs(p.hz / (n * f0) - 1) <= HARM_TOL; });
-        // a lower fundamental needs a peak at its first or second harmonic (else it only collects noise)
-        if (h > 1 && !members.some((p) => Math.round(p.hz / f0) <= 2)) continue;
+        if (f0 < 35 || f0 > MAX_HARMONIC_F0_HZ) continue;
+        const members = left.filter((p) => {
+          const n = Math.round(p.hz / f0);
+          return n >= 1 && n <= 24 && Math.abs(p.hz / (n * f0) - 1) <= HARM_TOL;
+        });
+        // Subharmonic hypothesis (h > 1) requires the fundamental (order 1) itself to be present
+        if (h > 1 && !members.some((p) => Math.round(p.hz / f0) === 1)) continue;
         const e = members.reduce((s, p) => s + p.e, 0);
-        // a lower fundamental must explain clearly more (a subharmonic explains everything trivially)
         if (!best || e > best.e * 1.25) best = { f0, members, e };
       }
       if (!best) break;
-      const members = best.members, f0 = best.f0;
-      // a group needs two different harmonics, or one clearly dominant peak (peaks crowding one
-      // harmonic are its spectrum spreading at the attack, not more partials)
+      const { members, f0 } = best;
       const orders = new Set(members.map((p) => Math.round(p.hz / f0)));
       if (orders.size >= 2 || top.e >= 0.3 * total) {
-        out.push(make(members, best.f0, best.e / total, false));
-        left = left.filter((p) => !members.includes(p));
-      } else break;
+        out.push(make(members, f0, best.e / Math.max(total, 1e-30), false));
+        const memberSet = new Set(members);
+        const nextLeft = left.filter((p) => !memberSet.has(p));
+        if (nextLeft.length >= left.length) break;
+        left = nextLeft;
+      } else {
+        break;
+      }
     }
+
     const rest = left.reduce((s, p) => s + p.e, 0);
-    // what no harmonic group explains: the attack noise of the strongest pitched sound at this place
-    // when weaker than it (one sound, not two), else an unpitched sound of its own (a hit, a breath)
-    const pitched = out.filter((c) => g.some((p) => c.peaks.some((q) => q.hz === p.hz))).sort((p, q) => q.e - p.e)[0];
+    const pitched = out
+      .filter((c) => !c.noisy && g.some((p) => c.peaks.some((q) => q.hz === p.hz)))
+      .sort((p, q) => q.e - p.e)[0];
     if (left.length && pitched && rest < pitched.e) {
-      // recorded with the sound, not followed: its bins are the partials'
       pitched.peaks.push(...left.map((p) => ({ hz: p.hz, e: p.e })));
       pitched.noise = rest;
-    } else if (left.length && rest >= 0.25 * total) out.push(make(left, null, 0, true));
+    } else if (left.length && rest >= 0.25 * total) {
+      out.push(make(left, null, 0, true));
+    }
   }
-  // a component 13 dB or more under a stronger one at nearly the same place in the same frame is
-  // that sound's attack spreading over the spectrum (recorded with it), not a sound of its own
-  const kept = out.filter((c) => !out.some((d) => d !== c && d.e * FAINT >= c.e && Math.abs(d.x - c.x) < SHARE_PLACE));
-  for (const c of out) if (!kept.includes(c)) {
-    const host = kept.filter((d) => Math.abs(d.x - c.x) < SHARE_PLACE).sort((p, q) => q.e - p.e)[0];
-    if (host) { host.peaks.push(...c.peaks); host.noise = (host.noise ?? 0) + c.e; }
+
+  // Suppress faint splatter: either >=13 dB under a stronger component at nearby pan,
+  // or >=24 dB under the loudest simultaneous component in the same frame (transient click leakage)
+  const frameMaxE = out.reduce((m, c) => Math.max(m, c.e), 0);
+  const splatterFloor = frameMaxE * 10 ** (-FRAME_SPLATTER_DB / 10);
+  const kept = out.filter(
+    (c) =>
+      c.e >= splatterFloor &&
+      !out.some((d) => d !== c && d.e * FAINT >= c.e && Math.abs(d.x - c.x) < SHARE_PLACE),
+  );
+  for (const c of out) {
+    if (!kept.includes(c)) {
+      const host = kept
+        .filter((d) => Math.abs(d.x - c.x) < SHARE_PLACE)
+        .sort((p, q) => q.e - p.e)[0];
+      if (host) {
+        host.peaks.push(...c.peaks);
+        host.noise = (host.noise ?? 0) + c.e;
+      }
+    }
   }
   return kept;
 }
 
-export function runEngine(src: EngineSource, o: EngineOptions = {}): { events: SoundEvent[]; candidates: Candidate[] } {
+/** Classify natural decay vs. abrupt release vs. reverb tail from the tracked dB envelope history. */
+function classifyAcousticEnd(hist: [number, number][], peakDb: number, dropDb: number): EndReason {
+  if (hist.length < 4) return 'decay';
+  const last = hist[hist.length - 1];
+  const first = hist[0];
+  const totalDurS = (last[0] - first[0]) / 1000;
+  if (totalDurS <= 0.04) return 'decay';
+
+  const tailStartT = last[0] - 55;
+  let tailIdx = hist.length - 2;
+  while (tailIdx > 0 && hist[tailIdx][0] > tailStartT) tailIdx--;
+  const tailDt = Math.max(0.015, (last[0] - hist[tailIdx][0]) / 1000);
+  const tailSlope = (last[1] - hist[tailIdx][1]) / tailDt;
+
+  if (tailIdx >= 2) {
+    const midDt = Math.max(0.02, (hist[tailIdx][0] - first[0]) / 1000);
+    const midSlope = (hist[tailIdx][1] - first[1]) / midDt;
+    if (tailSlope <= -55 && midSlope > -18) return 'release';
+    if (midSlope <= -30 && tailSlope > midSlope * 0.45 && hist[tailIdx][1] < peakDb - dropDb * 0.45) {
+      return 'reverb-tail';
+    }
+  }
+  return 'decay';
+}
+
+export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutput {
   const drop = o.endDropDb ?? 10;
-  const rate = src.info.sampleRate, L = src.left, R = src.right ?? src.left;
-  const a = analyzer(rate), hop = Math.max(1, Math.round((HOP_MS * rate) / 1000));
-  const lag = Math.max(1, Math.round(WIN_MS / HOP_MS)), nFrames = Math.ceil(L.length / hop);
+  const rate = src.info.sampleRate;
+  const L = src.left;
+  const mono = isMonoSignal(L, src.right);
+  const R = mono ? L : src.right!;
+
+  const a = analyzer(rate, WIN_MS);
+  const hop = Math.max(1, Math.round((HOP_MS * rate) / 1000));
+  const lag = Math.max(1, Math.round(WIN_MS / HOP_MS));
+  const lag2 = lag * 2;
+  const ringLen = lag2 + 1;
+  const nFrames = Math.ceil(L.length / hop);
   const tOf = (f: number) => (f * hop * 1000) / rate;
-  // loudest frame (time domain, Parseval: the half spectrum of a Hann frame holds about n/2 · Σ(xw)²)
+
+  // Exact Parseval-consistent peak frame energy (mean-square L+R across loudest WIN_MS frame)
   let maxE = 0;
-  for (let s = 0; s < L.length; s += hop) { let e = 0; for (let i = s; i < Math.min(L.length, s + a.win); i += 2) e += L[i] * L[i] + R[i] * R[i]; maxE = Math.max(maxE, e * 2); }
-  const scale = (a.n / 2) * 0.375; // Hann window: mean of w² is 3/8
-  const eps = maxE * scale * 1e-10, gate = maxE * scale * 10 ** (GATE_DB / 10);
-  // each bin's quiet level: follows its power down quickly and up slowly (time constant ~10 s), a
-  // low percentile of what the bin holds; new energy must stand 10 dB over it (noise flickers less)
-  const floor = new Float32Array(a.bins).fill(Infinity), spread = Math.max(1, Math.round(SPREAD_HZ / a.hzPerBin));
-  const ringL: Float32Array[] = [], ringR: Float32Array[] = [];
-  for (let i = 0; i <= lag; i++) { ringL.push(new Float32Array(a.bins)); ringR.push(new Float32Array(a.bins)); }
-  const short = analyzer(rate, SHORT_WIN_MS), shortHop = (SHORT_HOP_MS * rate) / 1000;
-  const live: Live[] = [], done: SoundEvent[] = [], candidates: Candidate[] = [];
-  const u = stopPoint(10 ** (-drop / 10));
+  for (let s = 0; s < L.length; s += hop) {
+    let e = 0;
+    const end = Math.min(L.length, s + a.win);
+    let cnt = 0;
+    for (let i = s; i < end; i += 2) {
+      e += L[i] * L[i] + R[i] * R[i];
+      cnt++;
+    }
+    if (cnt > 0) maxE = Math.max(maxE, e / cnt);
+  }
+  const eps = maxE * 1e-10;
+  const gate = maxE * 10 ** (GATE_DB / 10);
+
+  const hb = a.lobeHalfBins;
+  const binSpread = Math.max(1, Math.round(SPREAD_HZ / a.hzPerBin));
+  const nearSpread = Math.max(3, Math.round(160 / a.hzPerBin));
+  const gainLin = 10 ** (GAIN_DB / 10);
+  const swellGainLin = 10 ** (SWELL_GAIN_DB / 10);
+  const floorLin = 10 ** (FLOOR_DB / 10);
+  const localMaskLin = 10 ** (LOCAL_MASK_DB / 10);
+  const dropLin = 10 ** (-drop / 10);
+
+  const floorLobe = new Float32Array(a.bins).fill(Infinity);
+  const floorLobeL = new Float32Array(a.bins).fill(Infinity);
+  const floorLobeR = new Float32Array(a.bins).fill(Infinity);
+  const ringL: Float32Array[] = [];
+  const ringR: Float32Array[] = [];
+  for (let i = 0; i < ringLen; i++) {
+    ringL.push(new Float32Array(a.bins));
+    ringR.push(new Float32Array(a.bins));
+  }
+
+  // Running local frame energy (~400 ms exponential average) for perceptual masking without flattening dynamics
+  let localFrameE = 0;
+  const localAlpha = 1 - Math.exp(-HOP_MS / 250);
+
+  // Reusable scratch buffers for O(bins) per-frame detection
+  const prefPost = new Float64Array(a.bins + 1);
+  const prefPostL = new Float64Array(a.bins + 1);
+  const prefPostR = new Float64Array(a.bins + 1);
+  const prefPre = new Float64Array(a.bins + 1);
+  const prefPreL = new Float64Array(a.bins + 1);
+  const prefPreR = new Float64Array(a.bins + 1);
+  const prefPre2 = new Float64Array(a.bins + 1);
+
+  const lobePost = new Float32Array(a.bins);
+  const lobePostL = new Float32Array(a.bins);
+  const lobePostR = new Float32Array(a.bins);
+  const lobePre = new Float32Array(a.bins);
+  const lobePreL = new Float32Array(a.bins);
+  const lobePreR = new Float32Array(a.bins);
+  const lobePre2 = new Float32Array(a.bins);
+  const preBinTot = new Float32Array(a.bins);
+  const preMovedTot = new Float32Array(a.bins);
+  const preMovedL = new Float32Array(a.bins);
+  const preMovedR = new Float32Array(a.bins);
+  const maxPreBin = new Float32Array(a.bins);
+  const maxPreBinL = new Float32Array(a.bins);
+  const maxPreBinR = new Float32Array(a.bins);
+  const deque = new Int32Array(a.bins);
+
+  // Short-window onset refiner state
+  const shortAn = analyzer(rate, SHORT_WIN_MS);
+  const shortWin = Math.max(16, Math.round((SHORT_WIN_MS * rate) / 1000));
+  const shortHann = Float64Array.from(
+    { length: shortWin },
+    (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * (i + 0.5)) / shortWin),
+  );
+  let shortSumW = 0;
+  for (let i = 0; i < shortWin; i++) shortSumW += shortHann[i];
+  const shortBufL = new Float32Array(shortAn.bins);
+  const shortBufR = new Float32Array(shortAn.bins);
+
+  const live: Live[] = [];
+  const done: SoundEvent[] = [];
+  const candidates: Candidate[] = [];
+  const candById = new Map<string, Candidate>();
+  const addCand = (c: Candidate) => {
+    if (candidates.length < MAX_CANDIDATES) {
+      candidates.push(c);
+      candById.set(c.id, c);
+    }
+  };
+  const u = stopPoint(dropLin);
+  const guard = new LoopGuard({ maxIterations: nFrames + 1, maxMs: o.maxMs ?? 60_000 });
   let serial = 0;
 
-  const startOf = (f: number, c: Comp): number => {
-    // the steepest rise of the energy (linear: a log curve peaks its slope as the first edge enters
-    // the window) in the sound's own frequencies, on 8 ms windows every 0.5 ms
-    const t0 = tOf(f) - 5, t1 = tOf(f) + WIN_MS + 5, sbins = new Set<number>();
-    for (const p of c.peaks) { const b = short.binOf(p.hz); sbins.add(b); if (c.noisy) { sbins.add(b - 1); sbins.add(b + 1); } }
-    const curve: number[] = [], times: number[] = [], buf = new Float32Array(short.bins), bufR = new Float32Array(short.bins);
-    for (let t = t0; t <= t1; t += SHORT_HOP_MS) {
-      const s0 = Math.round((t * rate) / 1000 - short.win / 2);
-      short.power(L, s0, buf); short.power(R, s0, bufR);
-      let e = 0; for (const b of sbins) if (b > 0 && b < short.bins) e += c.l * buf[b] + c.r * bufR[b];
-      curve.push(e); times.push(t);
+  const makeLobes = (hzs: number[], noisy: boolean, pan: number): TrackedLobe[] => {
+    const span = noisy ? Math.max(2, Math.round((LOBE_HALF_HZ * 2) / a.hzPerBin)) : hb;
+    // Bins already owned by active sounds at nearly the same stereo position
+    const occupied = new Set<number>();
+    for (const old of live) {
+      if (mono || Math.abs(old.ev.stereo.pan - pan) < SHARE_PLACE) {
+        for (const b of old.bins) occupied.add(b);
+      }
     }
-    let best = 0, bestSlope = -Infinity;
-    for (let i = 2; i < curve.length - 2; i++) { const slope = (curve[i + 2] + curve[i + 1]) - (curve[i - 1] + curve[i - 2]); if (slope > bestSlope) { bestSlope = slope; best = i; } }
-    void shortHop;
-    return times[best] ?? tOf(f);
+    const raw = hzs
+      .map((hz) => {
+        const b = a.binOf(hz);
+        let lo = Math.max(a.minBin, b - span);
+        let hi = Math.min(a.maxBin, b + span);
+        // Trim edge bins already occupied by another same-pan sound (keeps center bin b clean)
+        while (lo < b && occupied.has(lo)) lo++;
+        while (hi > b && occupied.has(hi)) hi--;
+        return { hz, lo, hi, peakE: 0 };
+      })
+      .sort((p, q) => p.lo - q.lo);
+    const merged: TrackedLobe[] = [];
+    for (const lb of raw) {
+      const prev = merged[merged.length - 1];
+      if (prev && lb.lo <= prev.hi) prev.hi = Math.max(prev.hi, lb.hi);
+      else merged.push(lb);
+    }
+    return merged;
+  };
+
+  /**
+   * Measure tracked energy of `lv` in frame (PL, PR).
+   * Uses exact 2x2 non-negative stereo power demixing whenever another live sound
+   * overlaps a frequency lobe at a distinct stereo position (|lv.wl - other.wl| >= 0.22).
+   */
+  const measureLiveEnergy = (lv: Live, PL: Float32Array, PR: Float32Array): number => {
+    let total = 0;
+    for (const lb of lv.lobes) {
+      let sL = 0;
+      let sR = 0;
+      for (let b = lb.lo; b <= lb.hi; b++) {
+        sL += PL[b];
+        sR += PR[b];
+      }
+      if (!mono) {
+        let partner: Live | null = null;
+        let bestSep = 0.22;
+        for (const other of live) {
+          if (other === lv) continue;
+          const sep = Math.abs(lv.wl - other.wl);
+          if (sep < bestSep) continue;
+          if (other.lobes.some((ol) => ol.lo <= lb.hi && ol.hi >= lb.lo)) {
+            bestSep = sep;
+            partner = other;
+          }
+        }
+        if (partner) {
+          const det = lv.wl - partner.wl;
+          const demixed = (partner.wr * sL - partner.wl * sR) / det;
+          total += Math.max(0, Math.min(sL + sR, demixed));
+          continue;
+        }
+      }
+      const projNorm = Math.max(0.25, lv.wl * lv.wl + lv.wr * lv.wr);
+      total += (lv.wl * sL + lv.wr * sR) / projNorm;
+    }
+    return total;
   };
 
   const finish = (lv: Live, endMs: number, reason: EndReason, by?: string) => {
-    lv.ev.endMs = Math.max(lv.ev.startMs, endMs);
+    const finalEnd = Math.max(lv.ev.startMs, endMs);
+    lv.ev.endMs = +finalEnd.toFixed(2);
     lv.ev.endReason = reason;
     if (by) lv.ev.endedBy = by;
     done.push(lv.ev);
-    live.splice(live.indexOf(lv), 1);
+    const idx = live.indexOf(lv);
+    if (idx >= 0) live.splice(idx, 1);
   };
-  const energy = (lv: Live, PL: Float32Array, PR: Float32Array) => { let e = 0; for (const b of lv.bins) e += lv.wl * PL[b] + lv.wr * PR[b]; return e; };
+
+  const startLiveEvent = (
+    f: number,
+    c: Comp,
+    cid: string,
+    QL: Float32Array,
+    QR: Float32Array,
+    PL: Float32Array,
+    PR: Float32Array,
+    customStart?: { startMs: number; peakMs: number },
+    inheritedLobes?: TrackedLobe[],
+  ): Live => {
+    const t = tOf(f);
+    const wl = mono ? 0.5 : c.l;
+    const wr = mono ? 0.5 : c.r;
+    // Prefer partials not within ±100 Hz of an already-ringing same-pan sound (avoids 8 ms beating)
+    const activeHz: number[] = [];
+    for (const old of live) {
+      if (mono || Math.abs(old.ev.stereo.pan - c.x) < SHARE_PLACE) {
+        for (const lb of old.lobes) activeHz.push(lb.hz);
+      }
+    }
+    const cleanPeaks = c.peaks.filter((p) => !activeHz.some((hz) => Math.abs(p.hz - hz) < 100));
+    const timingPeaks = cleanPeaks.length > 0 ? cleanPeaks : c.peaks;
+    const timing =
+      customStart ??
+      refineStartMs(
+        L,
+        R,
+        rate,
+        t,
+        timingPeaks,
+        wl,
+        wr,
+        c.noisy,
+        shortAn,
+        shortHann,
+        shortSumW,
+        shortBufL,
+        shortBufR,
+      );
+    const startMs = Math.max(0, timing.startMs - src.info.decodeDelayMs + src.info.offsetMs);
+    const attackMs = Math.max(0, timing.peakMs - timing.startMs);
+    const id = `${src.info.name}#${Math.round(startMs * 10)}-${c.f0 ? Math.round(c.f0) : 'n'}-${serial++}`;
+
+    const lobes = inheritedLobes ? inheritedLobes.map((lb) => ({ ...lb, peakE: 0 })) : makeLobes(c.lobesHz, c.noisy, mono ? 0 : c.x);
+    const binSet = new Set<number>();
+    for (const lb of lobes) for (let b = lb.lo; b <= lb.hi; b++) binSet.add(b);
+
+    const pan = mono ? 0 : +c.x.toFixed(3);
+    const conf = mono ? 0 : +c.conf.toFixed(2);
+    const stereo: StereoEstimate = {
+      left: mono ? 0.5 : +c.l.toFixed(3),
+      right: mono ? 0.5 : +c.r.toFixed(3),
+      pan,
+      confidence: conf,
+      method: mono ? 'mono' : 'components',
+      centerKind: classifyCenterKind(pan, conf, mono),
+    };
+
+    const timbre: Timbre = {
+      brightnessHz: Math.round(c.peaks.reduce((s, p) => s + p.hz * p.e, 0) / Math.max(c.e, 1e-30)),
+      noisiness: c.noisy ? 1 : +Math.max(0, 1 - c.clarity).toFixed(2),
+      harmonicity: +c.clarity.toFixed(2),
+      attackMs: +attackMs.toFixed(1),
+      decayDbPerS: 0,
+      levelDb: +(db(c.e) - db(maxE)).toFixed(1),
+      relativeDynamicsDb: 0,
+    };
+
+    const ev: SoundEvent = {
+      id,
+      source: src.info.name,
+      startMs: +startMs.toFixed(2),
+      endMs: +startMs.toFixed(2),
+      endReason: 'audio-end',
+      pitchHz: c.f0 ? +c.f0.toFixed(2) : null,
+      pitchClarity: +c.clarity.toFixed(2),
+      partialsHz: c.peaks.map((p) => +p.hz.toFixed(1)).slice(0, 24),
+      timbre,
+      instrument: { label: 'unknown', role: 'unknown', confidence: 0 },
+      stereo,
+      candidates: [cid],
+      joinedBecause: [],
+      lane: 0,
+      status: 'written',
+    };
+
+    const lv: Live = {
+      ev,
+      detectFrameMs: t,
+      lobes,
+      bins: binSet,
+      wl,
+      wr,
+      first: 0,
+      peak: 0,
+      peakMs: startMs,
+      pre: 0,
+      recent: [],
+      prevE: NaN,
+      prevT: NaN,
+      f0: c.f0,
+      harmonics: c.peaks.length,
+      minAfterPeak: Infinity,
+      minAfterPeakMs: startMs,
+      hist: [],
+    };
+
+    lv.pre = inheritedLobes ? 0 : measureLiveEnergy(lv, QL, QR);
+    lv.peak = measureLiveEnergy(lv, PL, PR);
+    if (lv.peak <= 0) lv.peak = c.e;
+    lv.minAfterPeak = lv.peak;
+    for (const lb of lv.lobes) {
+      let sL = 0, sR = 0;
+      for (let b = lb.lo; b <= lb.hi; b++) { sL += PL[b]; sR += PR[b]; }
+      lb.peakE = (lv.wl * sL + lv.wr * sR) / Math.max(0.25, lv.wl * lv.wl + lv.wr * lv.wr);
+    }
+    lv.first = lv.peak;
+    lv.hist.push([t, db(lv.peak)]);
+    return lv;
+  };
 
   for (let f = 0; f < nFrames; f++) {
-    const PL = ringL[f % (lag + 1)], PR = ringR[f % (lag + 1)];
-    a.power(L, f * hop, PL); a.power(R, f * hop, PR);
-    for (let b = 0; b < a.bins; b++) { const v = PL[b] + PR[b]; floor[b] = !Number.isFinite(floor[b]) ? v : v < floor[b] ? floor[b] + 0.1 * (v - floor[b]) : floor[b] + 0.0005 * (v - floor[b]); }
+    if (!guard.step()) break;
+
+    const PL = ringL[f % ringLen];
+    const PR = ringR[f % ringLen];
+    a.power(L, f * hop, PL);
+    if (mono) PR.set(PL);
+    else a.power(R, f * hop, PR);
+
     const t = tOf(f);
-    // ---- follow the sounds already sounding
+
+    // Prefix sums of current frame power (total, L, R)
+    prefPost[0] = 0;
+    prefPostL[0] = 0;
+    prefPostR[0] = 0;
+    for (let b = 0; b < a.bins; b++) {
+      prefPostL[b + 1] = prefPostL[b] + PL[b];
+      prefPostR[b + 1] = prefPostR[b] + PR[b];
+      prefPost[b + 1] = prefPostL[b + 1] + prefPostR[b + 1];
+    }
+    const frameTotE = prefPost[a.maxBin + 1] - prefPost[a.minBin];
+    localFrameE = f === 0 ? frameTotE : localFrameE + localAlpha * (frameTotE - localFrameE);
+
+    for (let b = a.minBin; b <= a.maxBin; b++) {
+      const lo = Math.max(0, b - hb);
+      const hi = Math.min(a.bins - 1, b + hb);
+      const vL = prefPostL[hi + 1] - prefPostL[lo];
+      const vR = prefPostR[hi + 1] - prefPostR[lo];
+      const v = vL + vR;
+      lobePostL[b] = vL;
+      lobePostR[b] = vR;
+      lobePost[b] = v;
+      floorLobe[b] = !Number.isFinite(floorLobe[b])
+        ? v
+        : v < floorLobe[b]
+          ? floorLobe[b] + 0.1 * (v - floorLobe[b])
+          : floorLobe[b] + 0.0005 * (v - floorLobe[b]);
+      floorLobeL[b] = !Number.isFinite(floorLobeL[b])
+        ? vL
+        : vL < floorLobeL[b]
+          ? floorLobeL[b] + 0.1 * (vL - floorLobeL[b])
+          : floorLobeL[b] + 0.0005 * (vL - floorLobeL[b]);
+      floorLobeR[b] = !Number.isFinite(floorLobeR[b])
+        ? vR
+        : vR < floorLobeR[b]
+          ? floorLobeR[b] + 0.1 * (vR - floorLobeR[b])
+          : floorLobeR[b] + 0.0005 * (vR - floorLobeR[b]);
+    }
+
+    // ---- 1. Follow sounds already sounding (and detect same-pitch re-articulations)
     for (const lv of [...live]) {
-      const e = energy(lv, PL, PR);
-      if (t <= lv.ev.startMs + PEAK_MS) { lv.peak = Math.max(lv.peak, e); for (const b of lv.bins) lv.binPeak.set(b, Math.max(lv.binPeak.get(b) ?? 0, lv.wl * PL[b] + lv.wr * PR[b])); }
-      if (lv.f0) {
-        // move with the pitch: the strongest peak within a semitone of each of the first harmonics
-        let num = 0, den = 0;
+      const e = measureLiveEnergy(lv, PL, PR);
+      if (t <= lv.ev.startMs + PEAK_MS) {
+        if (e > lv.peak) {
+          lv.peak = e;
+          lv.peakMs = t;
+          lv.minAfterPeak = e;
+          lv.minAfterPeakMs = t;
+        }
+        for (const lb of lv.lobes) {
+          let sL = 0, sR = 0;
+          for (let b = lb.lo; b <= lb.hi; b++) { sL += PL[b]; sR += PR[b]; }
+          lb.peakE = Math.max(lb.peakE, lv.wl * sL + lv.wr * sR);
+        }
+      }
+
+      if (!lv.hist.length || t - lv.hist[lv.hist.length - 1][0] >= 10) {
+        lv.hist.push([t, db(e)]);
+        if (lv.hist.length > 120) lv.hist.shift();
+      }
+
+      // Smooth pitch tracking (±1 semitone per frame), never jumping onto another live sound's bins
+      if (lv.f0 && e >= lv.peak * 0.25) {
+        let num = 0;
+        let den = 0;
         for (let h = 1; h <= Math.min(3, lv.harmonics); h++) {
-          const lo = a.binOf(lv.f0 * h * 2 ** (-1 / 12)), hi = a.binOf(lv.f0 * h * 2 ** (1 / 12));
-          let bb = -1, bv = 0; for (let b = lo; b <= hi; b++) { const v = PL[b] + PR[b]; if (v > bv) { bv = v; bb = b; } }
+          const lo = Math.max(a.minBin, a.binOf(lv.f0 * h * 2 ** (-1 / 12)));
+          const hi = Math.min(a.maxBin, a.binOf(lv.f0 * h * 2 ** (1 / 12)));
+          let bb = -1, bv = 0;
+          for (let b = lo; b <= hi; b++) {
+            const taken = live.some(
+              (other) => other !== lv && (mono || Math.abs(other.ev.stereo.pan - lv.ev.stereo.pan) < SHARE_PLACE) && other.bins.has(b),
+            );
+            if (taken) continue;
+            const v = PL[b] + PR[b];
+            if (v > bv) { bv = v; bb = b; }
+          }
           if (bb > 0) { num += (a.hzOf(bb) / h) * bv; den += bv; }
         }
         const nf = den > 0 ? num / den : lv.f0;
-        if (den > 0 && cents(nf, lv.f0) > 30 && cents(nf, lv.f0) < 100) {
+        if (den > 0 && cents(nf, lv.f0) > 35 && cents(nf, lv.f0) < 100) {
           const shift = nf / lv.f0;
-          lv.bins = new Set([...lv.bins].map((b) => a.binOf(a.hzOf(b) * shift)).filter((b) => b > 0));
+          lv.lobes = lv.lobes.map((lb) => {
+            const nhz = lb.hz * shift;
+            const nb = a.binOf(nhz);
+            return { hz: nhz, lo: Math.max(a.minBin, nb - hb), hi: Math.min(a.maxBin, nb + hb), peakE: lb.peakE };
+          });
+          lv.bins = new Set();
+          for (const lb of lv.lobes) for (let b = lb.lo; b <= lb.hi; b++) lv.bins.add(b);
           lv.f0 = nf;
           (lv.ev.pitchTrack ??= []).push([+t.toFixed(1), +nf.toFixed(2)]);
         }
       }
+
+      // Active re-articulation (same pitch at same stereo place struck again after decaying)
+      if (t > lv.ev.startMs + Math.max(PEAK_MS, 75) && e > Math.max(gate * 0.5, localFrameE * localMaskLin)) {
+        if (e < lv.minAfterPeak) {
+          lv.minAfterPeak = e;
+          lv.minAfterPeakMs = t;
+        } else if (
+          lv.minAfterPeak <= lv.peak * 10 ** (-1.5 / 10) &&
+          e >= lv.minAfterPeak * 10 ** (1.7 / 10) &&
+          t - lv.minAfterPeakMs <= 70 &&
+          lv.lobes.length > 0
+        ) {
+          let riseL = 0, riseR = 0;
+          const QLprev = ringL[(f - Math.min(f, lag)) % ringLen];
+          const QRprev = ringR[(f - Math.min(f, lag)) % ringLen];
+          for (const lb of lv.lobes) {
+            for (let b = lb.lo; b <= lb.hi; b++) {
+              riseL += Math.max(0, PL[b] - QLprev[b]);
+              riseR += Math.max(0, PR[b] - QRprev[b]);
+            }
+          }
+          const risePan = mono ? 0 : xOf(riseL, riseR);
+          if (mono || (riseL + riseR > 0 && Math.abs(risePan - lv.ev.stereo.pan) < JOIN_PLACE)) {
+            const peaksForStart = lv.lobes.map((lb) => ({ hz: lb.hz, e: Math.max(lb.peakE, 1e-12) }));
+            const timing = refineStartMs(
+              L,
+              R,
+              rate,
+              t,
+              peaksForStart,
+              lv.wl,
+              lv.wr,
+              lv.f0 === null,
+              shortAn,
+              shortHann,
+              shortSumW,
+              shortBufL,
+              shortBufR,
+              t - WIN_MS * 0.5,
+              t + WIN_MS,
+            );
+            const restrikeStart = Math.max(lv.ev.startMs + 35, timing.startMs);
+            const cid = `c${f}-${candidates.length}`;
+            const comp: Comp = {
+              bins: [...lv.bins],
+              lobesHz: lv.lobes.map((lb) => lb.hz),
+              peaks: peaksForStart,
+              f0: lv.f0,
+              clarity: lv.ev.pitchClarity,
+              l: lv.wl,
+              r: lv.wr,
+              x: lv.ev.stereo.pan,
+              conf: lv.ev.stereo.confidence,
+              e,
+              noisy: lv.f0 === null,
+              lo: lv.lobes[0].hz,
+              hi: lv.lobes[lv.lobes.length - 1].hz,
+              detector: 'new-energy',
+            };
+            const nextLv = startLiveEvent(
+              f,
+              comp,
+              cid,
+              QLprev,
+              QRprev,
+              PL,
+              PR,
+              { startMs: restrikeStart, peakMs: Math.max(restrikeStart, timing.peakMs) },
+              lv.lobes,
+            );
+            addCand({
+              id: cid,
+              detector: 'restrike',
+              timeMs: +restrikeStart.toFixed(2),
+              hzLo: +comp.lo.toFixed(1),
+              hzHi: +comp.hi.toFixed(1),
+              strengthDb: +(db(e) - db(gate)).toFixed(1),
+              pan: lv.ev.stereo.pan,
+              disposition: 'accepted',
+              mergedInto: nextLv.ev.id,
+            });
+            finish(lv, Math.max(lv.ev.startMs, restrikeStart - 1), 'restruck', nextLv.ev.id);
+            live.push(nextLv);
+            continue;
+          }
+        }
+      }
+
       if (t < lv.ev.startMs + END_FROM_MS) continue;
-      lv.recent.push(e); if (lv.recent.length > 3) lv.recent.shift();
-      const med = [...lv.recent].sort((p, q) => p - q)[lv.recent.length >> 1];
-      const floor = Math.max(lv.peak * 10 ** (-drop / 10), 2 * lv.pre);
-      if (med < floor) {
-        const fr = Number.isFinite(lv.prevE) && db(lv.prevE) > db(floor) ? (db(lv.prevE) - db(floor)) / (db(lv.prevE) - db(med)) : 1;
+      lv.recent.push(e);
+      if (lv.recent.length > 3) lv.recent.shift();
+      const med =
+        lv.recent.length === 3
+          ? Math.max(Math.min(lv.recent[0], lv.recent[1]), Math.min(Math.max(lv.recent[0], lv.recent[1]), lv.recent[2]))
+          : lv.recent[lv.recent.length - 1];
+      const stopFloor = Math.max(lv.peak * dropLin, 2 * lv.pre);
+      if (med < stopFloor) {
+        const fr =
+          Number.isFinite(lv.prevE) && db(lv.prevE) > db(stopFloor)
+            ? (db(lv.prevE) - db(stopFloor)) / Math.max(1e-6, db(lv.prevE) - db(med))
+            : 1;
         const cross = Number.isFinite(lv.prevT) ? lv.prevT + fr * (t - lv.prevT) : t;
-        finish(lv, cross + u * WIN_MS - HOP_MS, 'decay');
+        // Frame starting at `cross` drops to `dropLin` when the sound ended at `cross + u * WIN_MS`
+        // (calibrated against both crisp stops and 20 ms linear releases).
+        const endMs = cross + u * WIN_MS + HOP_MS * 0.5;
+        const reason = classifyAcousticEnd(lv.hist, db(lv.peak), drop);
+        finish(lv, endMs, reason);
         continue;
       }
-      lv.prevE = med; lv.prevT = t;
+      lv.prevE = med;
+      lv.prevT = t;
     }
+
     if (f < lag) continue;
-    // ---- what is new in this frame
-    const QL = ringL[(f - lag) % (lag + 1)], QR = ringR[(f - lag) % (lag + 1)];
-    const peaks: { bin: number; hz: number; e: number; l: number; r: number; x: number }[] = [];
-    const gained = (b: number) => {
-      // against the loudest bin within ±SPREAD_HZ before: a vibrato, a leaking neighbour, or a
-      // sound's spectrum widening as it stops is not new
-      const post = PL[b] + PR[b];
-      let pre = 0; for (let k = Math.max(0, b - spread); k <= Math.min(a.bins - 1, b + spread); k++) pre = Math.max(pre, QL[k] + QR[k]);
-      const g = post - (QL[b] + QR[b]);
-      if (post < 10 ** (GAIN_DB / 10) * (pre + eps) || g < 10 * floor[b]) return 0;
-      // where the energy around it (±5 spreads) is falling, a sound is stopping and its spectrum
-      // widening: not new
-      let near = 0, nearPre = 0;
-      for (let k = Math.max(0, b - 5 * spread); k <= Math.min(a.bins - 1, b + 5 * spread); k++) { near += PL[k] + PR[k]; nearPre += QL[k] + QR[k]; }
-      return near >= nearPre ? g : 0;
-    };
-    let newE = 0;
-    for (let b = 2; b < a.bins - 2; b++) {
-      const g = gained(b);
-      if (!g) continue;
-      newE += g;
-      const v = PL[b] + PR[b];
-      if (v < PL[b - 1] + PR[b - 1] || v < PL[b + 1] + PR[b + 1]) continue;
-      // the peak's frequency (parabolic on log power) and its stereo balance
-      const y0 = db(PL[b - 1] + PR[b - 1]), y1 = db(v), y2 = db(PL[b + 1] + PR[b + 1]), den = y0 - 2 * y1 + y2;
-      const hz = a.hzOf(b + (den < 0 ? (0.5 * (y0 - y2)) / den : 0));
-      let l = 0, r = 0, e = 0;
-      for (let k = b - 1; k <= b + 1; k++) {
-        const gk = gained(k) || (k === b ? g : 0);
-        if (!gk) continue;
-        const held = QL[k] + QR[k] >= 0.25 * (PL[k] + PR[k]);
-        const gl = Math.max(0, PL[k] - QL[k]), gr = Math.max(0, PR[k] - QR[k]);
-        const [bl, br] = held && gl + gr > 0 ? [gl, gr] : [PL[k], PR[k]];
-        l += (gk * bl) / (bl + br || 1); r += (gk * br) / (bl + br || 1); e += gk;
-      }
-      peaks.push({ bin: b, hz, e, l, r, x: xOf(l, r) });
+
+    // ---- 2. Detect new spectral energy in this frame (per-channel stereo + total)
+    const QL = ringL[(f - lag) % ringLen];
+    const QR = ringR[(f - lag) % ringLen];
+    prefPre[0] = 0;
+    prefPreL[0] = 0;
+    prefPreR[0] = 0;
+    for (let b = 0; b < a.bins; b++) {
+      prefPreL[b + 1] = prefPreL[b] + QL[b];
+      prefPreR[b + 1] = prefPreR[b] + QR[b];
+      prefPre[b + 1] = prefPreL[b + 1] + prefPreR[b + 1];
     }
-    if (!peaks.length || newE < gate) continue;
-    for (const c of components(peaks, a)) {
-      if (c.e < gate * 0.5) continue;
+
+    const hasLag2 = f >= lag2;
+    const Q2L = hasLag2 ? ringL[(f - lag2) % ringLen] : QL;
+    const Q2R = hasLag2 ? ringR[(f - lag2) % ringLen] : QR;
+    if (hasLag2) {
+      prefPre2[0] = 0;
+      for (let b = 0; b < a.bins; b++) prefPre2[b + 1] = prefPre2[b] + Q2L[b] + Q2R[b];
+    }
+
+    for (let b = a.minBin; b <= a.maxBin; b++) {
+      const lo = Math.max(0, b - hb);
+      const hi = Math.min(a.bins - 1, b + hb);
+      lobePreL[b] = prefPreL[hi + 1] - prefPreL[lo];
+      lobePreR[b] = prefPreR[hi + 1] - prefPreR[lo];
+      lobePre[b] = lobePreL[b] + lobePreR[b];
+      const preB = QL[b] + QR[b];
+      const postB = PL[b] + PR[b];
+      preBinTot[b] = preB;
+      // Only bins whose energy is leaving (vibrato/chorus/stopping) mask neighbouring bins;
+      // a stationary ringing harmonic does NOT mask a new sound at a neighbouring frequency.
+      preMovedTot[b] = postB < 0.85 * preB ? preB : 0;
+      if (!mono) {
+        preMovedL[b] = PL[b] < 0.85 * QL[b] ? QL[b] : 0;
+        preMovedR[b] = PR[b] < 0.85 * QR[b] ? QR[b] : 0;
+      }
+      if (hasLag2) lobePre2[b] = prefPre2[hi + 1] - prefPre2[lo];
+    }
+
+    slidingMax(preMovedTot, maxPreBin, deque, a.minBin, a.maxBin, binSpread);
+    if (!mono) {
+      slidingMax(preMovedL, maxPreBinL, deque, a.minBin, a.maxBin, binSpread);
+      slidingMax(preMovedR, maxPreBinR, deque, a.minBin, a.maxBin, binSpread);
+    }
+
+    const dynFloor = Math.max(gate * 0.5, localFrameE * localMaskLin);
+    const rawPeaks: Peak[] = [];
+    for (let b = a.minBin; b <= a.maxBin; b++) {
+      const postL = lobePost[b];
+      const postBin = PL[b] + PR[b];
+      const gTot = postL - lobePre[b];
+      const totGain =
+        postBin >= gainLin * (Math.max(preBinTot[b], maxPreBin[b]) + eps) &&
+        postL >= 10 ** (2.2 / 10) * (lobePre[b] + eps) &&
+        gTot >= floorLin * floorLobe[b];
+      const leftGain =
+        !mono &&
+        PL[b] >= gainLin * (Math.max(QL[b], maxPreBinL[b]) + eps) &&
+        lobePostL[b] >= 10 ** (2.2 / 10) * (lobePreL[b] + eps) &&
+        lobePostL[b] - lobePreL[b] >= floorLin * floorLobeL[b] &&
+        lobePostL[b] >= dynFloor * 0.5;
+      const rightGain =
+        !mono &&
+        PR[b] >= gainLin * (Math.max(QR[b], maxPreBinR[b]) + eps) &&
+        lobePostR[b] >= 10 ** (2.2 / 10) * (lobePreR[b] + eps) &&
+        lobePostR[b] - lobePreR[b] >= floorLin * floorLobeR[b] &&
+        lobePostR[b] >= dynFloor * 0.5;
+
+      let det: 'new-energy' | 'swell' | null = null;
+      if (totGain || leftGain || rightGain) {
+        det = 'new-energy';
+      } else if (
+        hasLag2 &&
+        postL >= swellGainLin * (lobePre2[b] + eps) &&
+        postL > lobePre[b] * 1.15 &&
+        postL - lobePre2[b] >= floorLin * floorLobe[b] &&
+        postL >= dynFloor &&
+        !live.some((lv) => lv.bins.has(b))
+      ) {
+        det = 'swell';
+      }
+      if (!det) continue;
+
+      // Reject stopping-sound spectral widening when broader neighbourhood energy is falling
+      const nLo = Math.max(0, b - nearSpread);
+      const nHi = Math.min(a.bins - 1, b + nearSpread);
+      const nearPost = prefPost[nHi + 1] - prefPost[nLo];
+      const nearPre = det === 'swell' ? prefPre2[nHi + 1] - prefPre2[nLo] : prefPre[nHi + 1] - prefPre[nLo];
+      if (nearPost < nearPre && !leftGain && !rightGain) continue;
+
+      // Local spectral peak within ±hb bins (on total spectrum, or on gaining channel when per-channel triggered)
+      const chSpec = !totGain && leftGain && !rightGain ? PL : !totGain && rightGain && !leftGain ? PR : null;
+      const valAt = (k: number) => (chSpec ? chSpec[k] : PL[k] + PR[k]);
+      const v = valAt(b);
+      if (v < valAt(b - 1) || v < valAt(b + 1)) continue;
+      let isLobeMax = true;
+      for (let k = Math.max(a.minBin, b - hb); k <= Math.min(a.maxBin, b + hb); k++) {
+        if (k !== b && valAt(k) > v) { isLobeMax = false; break; }
+      }
+      if (!isLobeMax) continue;
+
+      // Parabolic frequency interpolation on log power
+      const y0 = db(valAt(b - 1));
+      const y1 = db(v);
+      const y2 = db(valAt(b + 1));
+      const den = y0 - 2 * y1 + y2;
+      const hz = a.hzOf(b + (den < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (y0 - y2)) / den)) : 0));
+
+      // Per-lobe stereo balance (use gained L/R whenever bin was already held by another sound)
+      const refL = det === 'swell' ? Q2L : QL;
+      const refR = det === 'swell' ? Q2R : QR;
+      let pL = 0, pR = 0, qL = 0, qR = 0;
+      for (let k = Math.max(a.minBin, b - hb); k <= Math.min(a.maxBin, b + hb); k++) {
+        pL += PL[k];
+        pR += PR[k];
+        qL += refL[k];
+        qR += refR[k];
+      }
+      const held = qL + qR >= 0.2 * (pL + pR);
+      // Amplitude-difference gain (sqrt(p) - sqrt(q))^2 avoids the 2*|A|*|B|*cos(phi) cross-term
+      // blowup when a new sound enters at the exact same frequency as an existing opposite-pan sound.
+      const gL = Math.max(0, Math.sqrt(Math.max(0, pL)) - Math.sqrt(Math.max(0, qL))) ** 2;
+      const gR = Math.max(0, Math.sqrt(Math.max(0, pR)) - Math.sqrt(Math.max(0, qR))) ** 2;
+      const [bl, br] = held && gL + gR > 0 ? [gL, gR] : [pL, pR];
+      const norm = bl + br || 1;
+      const eVal = held ? gL + gR : Math.max(0, pL + pR - (qL + qR));
+      if (eVal <= 0) continue;
+      const l = (eVal * bl) / norm;
+      const r = (eVal * br) / norm;
+      rawPeaks.push({ bin: b, hz, e: eVal, l, r, x: mono ? 0 : xOf(l, r), detector: det });
+    }
+
+    if (!rawPeaks.length) continue;
+
+    // Suppress Hann sidelobe leakage peaks within ±SIDELOBE_HZ of a peak >= SIDELOBE_DB louder
+    const sidelobeLin = 10 ** (SIDELOBE_DB / 10);
+    const peaks = rawPeaks.filter(
+      (p) => !rawPeaks.some((q) => q !== p && Math.abs(q.hz - p.hz) <= SIDELOBE_HZ && q.e >= p.e * sidelobeLin),
+    );
+    const peakSum = peaks.reduce((s, p) => s + p.e, 0);
+    if (!peaks.length || peakSum < gate) continue;
+
+    // ---- 3. Group peaks into components and join with recently started sounds
+    for (const c of groupComponents(peaks, a)) {
       const cid = `c${f}-${candidates.length}`;
-      candidates.push({ id: cid, detector: c.noisy ? 'new-energy:unpitched' : 'new-energy:harmonic', timeMs: +t.toFixed(1), hzLo: +c.lo.toFixed(1), hzHi: +c.hi.toFixed(1), strengthDb: +(db(c.e) - db(gate)).toFixed(1) });
-      // the same start seen again while the window slides over it
-      const same = live.find((lv) => t - lv.ev.startMs <= WIN_MS + 10 && Math.abs(lv.ev.stereo.pan - c.x) < JOIN_PLACE && c.bins.filter((b) => lv.bins.has(b)).length >= 0.5 * c.bins.length);
-      // a faint component near a sound that just started is that sound's attack seen in another frame
-      const host = same ?? live.find((lv) => t - lv.ev.startMs <= WIN_MS + 10 && Math.abs(lv.ev.stereo.pan - c.x) < SHARE_PLACE && c.e < FAINT * lv.first);
-      if (host && !same) {
-        host.ev.candidates.push(cid);
-        if (host.ev.joinedBecause.length < 4) host.ev.joinedBecause.push(`${cid}: 13 dB or more under it, nearby, within one window of its start (its attack)`);
+      const detName = c.detector === 'swell' ? 'swell' : c.noisy ? 'new-energy:unpitched' : 'new-energy:harmonic';
+      if (c.e < dynFloor) {
+        addCand({
+          id: cid,
+          detector: detName,
+          timeMs: +t.toFixed(1),
+          hzLo: +c.lo.toFixed(1),
+          hzHi: +c.hi.toFixed(1),
+          strengthDb: +(db(c.e) - db(gate)).toFixed(1),
+          pan: mono ? 0 : +c.x.toFixed(3),
+          disposition: 'dropped',
+          reason: c.e < gate * 0.5 ? 'below energy gate' : 'masked by louder local energy',
+        });
         continue;
       }
+
+      const candRec: Candidate = {
+        id: cid,
+        detector: detName,
+        timeMs: +t.toFixed(1),
+        hzLo: +c.lo.toFixed(1),
+        hzHi: +c.hi.toFixed(1),
+        strengthDb: +(db(c.e) - db(gate)).toFixed(1),
+        pan: mono ? 0 : +c.x.toFixed(3),
+        disposition: 'accepted',
+      };
+      addCand(candRec);
+
+      // Sliding window check: still seeing the same sound as the 46.4 ms window slides over its attack
+      // (extended to 95 ms when the live sound is still rising on a slow/soft attack)
+      const inSlideWindow = (lv: Live) =>
+        t - lv.detectFrameMs <= WIN_MS + 15 ||
+        (t - lv.ev.startMs <= 95 && lv.peakMs >= t - 25);
+
+      const same = live.find((lv) => {
+        if (!inSlideWindow(lv)) return false;
+        const dx = mono ? 0 : Math.abs(lv.ev.stereo.pan - c.x);
+        const sharedBins = c.bins.filter((b) => lv.bins.has(b)).length;
+        const sameF0 = lv.f0 !== null && c.f0 !== null && cents(lv.f0, c.f0) < 75;
+        // Same pitch within stereo-widening tolerance (0.55) OR same pan & >=35% bin overlap
+        return (sameF0 && dx < SAME_PITCH_PAN_MERGE) || (dx < JOIN_PLACE && sharedBins >= 0.35 * c.bins.length);
+      });
+
       if (same) {
+        candRec.disposition = 'merged';
+        candRec.mergedInto = same.ev.id;
+        const pct = Math.round((100 * c.bins.filter((b) => same.bins.has(b)).length) / Math.max(1, c.bins.length));
+        candRec.reason = `same source within sliding window (${pct}% shared bins)`;
         same.ev.candidates.push(cid);
-        if (same.ev.joinedBecause.length < 4) same.ev.joinedBecause.push(`${cid}: same place, ${Math.round((100 * c.bins.filter((b) => same.bins.has(b)).length) / c.bins.length)}% of its bins within one window of the start`);
+        if (same.ev.joinedBecause.length < 4) {
+          same.ev.joinedBecause.push(`${cid}: same place & pitch/bins (${pct}% shared) within sliding window`);
+        }
+        // If this frame sees much stronger full-window energy than the first grazing frame, upgrade level & stereo
+        if (c.e > same.first * 1.35) {
+          same.first = c.e;
+          same.peak = Math.max(same.peak, c.e);
+          same.peakMs = Math.max(same.peakMs, t);
+          same.ev.timbre.levelDb = +(db(c.e) - db(maxE)).toFixed(1);
+          if (!mono && c.conf >= same.ev.stereo.confidence - 0.15) {
+            same.wl = c.l;
+            same.wr = c.r;
+            same.ev.stereo = {
+              left: +c.l.toFixed(3),
+              right: +c.r.toFixed(3),
+              pan: +c.x.toFixed(3),
+              confidence: +c.conf.toFixed(2),
+              method: 'components',
+              centerKind: classifyCenterKind(+c.x.toFixed(3), +c.conf.toFixed(2), false),
+            };
+          }
+          if (c.f0 && (!same.f0 || c.clarity > same.ev.pitchClarity)) {
+            same.f0 = c.f0;
+            same.ev.pitchHz = +c.f0.toFixed(2);
+            same.ev.pitchClarity = +c.clarity.toFixed(2);
+          }
+        }
         for (const b of c.bins) same.bins.add(b);
         continue;
       }
-      const startMs = startOf(f, c), id = `${src.info.name}#${Math.round(startMs * 10)}-${c.f0 ? Math.round(c.f0) : 'n'}-${serial++}`;
-      const pre = c.bins.reduce((s, b) => s + c.l * QL[b] + c.r * QR[b], 0);
-      const timbre: Timbre = {
-        brightnessHz: Math.round(c.peaks.reduce((s, p) => s + p.hz * p.e, 0) / c.e), noisiness: c.noisy ? 1 : +(1 - c.clarity).toFixed(2),
-        harmonicity: +c.clarity.toFixed(2), attackMs: 0, decayDbPerS: 0, levelDb: +(db(c.e) - db(maxE * scale)).toFixed(1),
-      };
-      const ev: SoundEvent = {
-        id, source: src.info.name, startMs: +startMs.toFixed(2), endMs: startMs, endReason: 'audio-end',
-        pitchHz: c.f0 ? +c.f0.toFixed(2) : null, pitchClarity: +c.clarity.toFixed(2), partialsHz: c.peaks.map((p) => +p.hz.toFixed(1)).slice(0, 24),
-        timbre, instrument: { label: 'unknown', confidence: 0 },
-        stereo: src.right ? { left: +c.l.toFixed(3), right: +c.r.toFixed(3), pan: +c.x.toFixed(3), confidence: +c.conf.toFixed(2), method: 'components' } : { left: 0.5, right: 0.5, pan: 0, confidence: 0, method: 'mono' },
-        candidates: [cid], joinedBecause: [], lane: 0, status: 'written',
-      };
-      const lv: Live = { ev, bins: new Set(c.bins), binPeak: new Map(), wl: src.right ? c.l : 0.5, wr: src.right ? c.r : 0.5, first: 0, peak: 0, pre, recent: [], prevE: NaN, prevT: NaN, f0: c.f0, harmonics: c.peaks.length };
-      lv.peak = energy(lv, PL, PR);
-      for (const b of lv.bins) lv.binPeak.set(b, lv.wl * PL[b] + lv.wr * PR[b]);
-      lv.first = lv.peak;
-      // what the new sound does to the sounds already sounding
+
+      // Faint attack splatter within the same sliding window near a stronger fresh start
+      const faintHost = live.find(
+        (lv) =>
+          t - lv.detectFrameMs <= WIN_MS + 5 &&
+          (mono || Math.abs(lv.ev.stereo.pan - c.x) < SHARE_PLACE) &&
+          c.e < FAINT * lv.first,
+      );
+      if (faintHost) {
+        candRec.disposition = 'merged';
+        candRec.mergedInto = faintHost.ev.id;
+        candRec.reason = 'faint attack splatter (>=13 dB under nearby fresh start)';
+        faintHost.ev.candidates.push(cid);
+        if (faintHost.ev.joinedBecause.length < 4) {
+          faintHost.ev.joinedBecause.push(`${cid}: >=13 dB under fresh start at nearby pan (attack splatter)`);
+        }
+        continue;
+      }
+
+      // Create new SoundEvent & Live tracker
+      const refL = c.detector === 'swell' ? Q2L : QL;
+      const refR = c.detector === 'swell' ? Q2R : QR;
+      const lv = startLiveEvent(f, c, cid, refL, refR, PL, PR);
+
+      // Secondary check on refined startMs: merge if refined start lands within 18 ms of an existing live sound
+      // at the same pitch (within stereo-widening tolerance) or same pan & overlapping bins
+      const refinedDup = live.find((old) => {
+        if (Math.abs(old.ev.startMs - lv.ev.startMs) > 18) return false;
+        const dx = mono ? 0 : Math.abs(old.ev.stereo.pan - lv.ev.stereo.pan);
+        const sameF0 = old.f0 !== null && lv.f0 !== null && cents(old.f0, lv.f0) < 75;
+        return (
+          (sameF0 && dx < SAME_PITCH_PAN_MERGE) ||
+          (dx < JOIN_PLACE && c.bins.filter((b) => old.bins.has(b)).length >= 0.25 * c.bins.length)
+        );
+      });
+      if (refinedDup) {
+        candRec.disposition = 'merged';
+        candRec.mergedInto = refinedDup.ev.id;
+        candRec.reason = `refined onset within ${Math.abs(refinedDup.ev.startMs - lv.ev.startMs).toFixed(1)} ms of existing sound`;
+        refinedDup.ev.candidates.push(cid);
+        if (refinedDup.ev.joinedBecause.length < 4) {
+          refinedDup.ev.joinedBecause.push(`${cid}: refined start within 18 ms at same pan/pitch`);
+        }
+        if (lv.first > refinedDup.first * 1.5) {
+          refinedDup.first = lv.first;
+          refinedDup.peak = Math.max(refinedDup.peak, lv.peak);
+          refinedDup.ev.timbre.levelDb = lv.ev.timbre.levelDb;
+          refinedDup.ev.stereo = lv.ev.stereo;
+          refinedDup.wl = lv.wl;
+          refinedDup.wr = lv.wr;
+        }
+        for (const b of lv.bins) refinedDup.bins.add(b);
+        continue;
+      }
+
+      candRec.mergedInto = lv.ev.id;
+
+      // Update currently sounding live events impacted by this new sound
       for (const old of [...live]) {
-        const dx = Math.abs(old.ev.stereo.pan - c.x);
-        // struck again: same place, same pitch (or both unpitched), and its new energy is in the old sound's own bins
+        const dx = mono ? 0 : Math.abs(old.ev.stereo.pan - lv.ev.stereo.pan);
         const inOld = c.bins.filter((b) => old.bins.has(b)).length >= 0.5 * c.bins.length;
         const samePitch = old.f0 && c.f0 ? cents(old.f0, c.f0) < RESTRIKE_CENTS : !old.f0 && !c.f0;
-        if (dx < JOIN_PLACE && samePitch && inOld) { finish(old, startMs, 'restruck', id); continue; }
-        if (dx >= SHARE_PLACE) continue;
-        const shared = c.bins.filter((b) => old.bins.has(b));
-        if (!shared.length) continue;
-        for (const b of shared) old.bins.delete(b);
-        let leftPeak = 0; for (const b of old.bins) leftPeak += old.binPeak.get(b) ?? 0;
-        let allPeak = 0; for (const v of old.binPeak.values()) allPeak += v;
-        if (!old.bins.size || leftPeak < TAKEN_SHARE * allPeak) finish(old, startMs, 'taken-over', id);
-        else { old.peak *= leftPeak / allPeak; old.recent = []; }
+        // Require genuinely later re-strike (past the initial sliding window of `old`)
+        if (dx < JOIN_PLACE && samePitch && inOld && lv.ev.startMs > old.ev.startMs + WIN_MS) {
+          finish(old, Math.max(old.ev.startMs, lv.ev.startMs - 1), 'restruck', lv.ev.id);
+          continue;
+        }
+        // Distinct stereo places are separated by 2x2 stereo power demixing — do NOT strip bins!
+        if (!mono && dx >= SHARE_PLACE) continue;
+
+        const sharedBins = c.bins.filter((b) => old.bins.has(b));
+        if (!sharedBins.length) continue;
+        const sharedSet = new Set(sharedBins);
+        let allPeak = 0;
+        let leftPeak = 0;
+        const remainingLobes: TrackedLobe[] = [];
+        for (const lb of old.lobes) {
+          allPeak += lb.peakE;
+          let overlapCnt = 0;
+          const totalCnt = lb.hi - lb.lo + 1;
+          for (let b = lb.lo; b <= lb.hi; b++) if (sharedSet.has(b)) overlapCnt++;
+          if (overlapCnt < totalCnt * 0.5) {
+            remainingLobes.push(lb);
+            leftPeak += lb.peakE;
+          }
+        }
+        if (!remainingLobes.length || (allPeak > 0 && leftPeak < TAKEN_SHARE * allPeak)) {
+          finish(old, Math.max(old.ev.startMs, lv.ev.startMs - 1), 'taken-over', lv.ev.id);
+        } else {
+          old.lobes = remainingLobes;
+          old.bins = new Set();
+          for (const lb of remainingLobes) for (let b = lb.lo; b <= lb.hi; b++) old.bins.add(b);
+          if (allPeak > 0) old.peak *= leftPeak / allPeak;
+          old.recent = [];
+        }
+      }
+
+      if (live.length >= MAX_LIVE) {
+        live.sort((p, q) => p.peak - q.peak);
+        finish(live[0], t, 'taken-over', lv.ev.id);
       }
       live.push(lv);
     }
   }
-  for (const lv of [...live]) finish(lv, (L.length / rate) * 1000, 'audio-end');
-  // timbre over the sound's life: time to its peak is not followed frame by frame here; decay from start to end
+
+  const audioEndMs = (L.length / rate) * 1000 - src.info.decodeDelayMs + src.info.offsetMs;
+  for (const lv of [...live]) finish(lv, audioEndMs, 'audio-end');
+
   for (const ev of done) {
-    const dur = ev.endMs - ev.startMs;
-    ev.timbre.decayDbPerS = ev.endReason === 'decay' && dur > 0 ? +(-drop / (dur / 1000)).toFixed(1) : 0;
+    const durS = (ev.endMs - ev.startMs) / 1000;
+    ev.timbre.decayDbPerS =
+      (ev.endReason === 'decay' || ev.endReason === 'release' || ev.endReason === 'reverb-tail') && durS > 0.005
+        ? +(-drop / durS).toFixed(1)
+        : 0;
   }
+
   done.sort((p, q) => p.startMs - q.startMs || (p.pitchHz ?? 0) - (q.pitchHz ?? 0));
-  // a sound 13 dB or more under a louder one that starts within one window of it, at nearly the
-  // same place, is that sound's attack seen apart (whichever was found first): recorded with it
-  const kept = done.filter((e) => {
-    const host = done.find((h) => h !== e && Math.abs(h.startMs - e.startMs) <= WIN_MS && Math.abs(h.stereo.pan - e.stereo.pan) < SHARE_PLACE && h.timbre.levelDb - e.timbre.levelDb >= FAINT_DB);
-    if (!host) return true;
-    host.candidates.push(...e.candidates);
-    host.joinedBecause.push(`${e.candidates[0]}: ${(host.timbre.levelDb - e.timbre.levelDb).toFixed(0)} dB under it, ${Math.abs(host.startMs - e.startMs).toFixed(0)} ms from its start, nearby (its attack)`);
-    return false;
-  });
-  return { events: kept, candidates };
+
+  // Final pass: absorb faint attack splatter (>=13 dB softer within 18 ms and nearby pan) — O(N) window scan
+  const kept: SoundEvent[] = [];
+  for (let i = 0; i < done.length; i++) {
+    const e = done[i];
+    let host: SoundEvent | undefined;
+    for (let j = i - 1; j >= 0 && e.startMs - done[j].startMs <= 18; j--) {
+      const h = done[j];
+      if ((mono || Math.abs(h.stereo.pan - e.stereo.pan) < SHARE_PLACE) && h.timbre.levelDb - e.timbre.levelDb >= FAINT_DB) {
+        host = h;
+        break;
+      }
+    }
+    if (!host) {
+      for (let j = i + 1; j < done.length && done[j].startMs - e.startMs <= 18; j++) {
+        const h = done[j];
+        if ((mono || Math.abs(h.stereo.pan - e.stereo.pan) < SHARE_PLACE) && h.timbre.levelDb - e.timbre.levelDb >= FAINT_DB) {
+          host = h;
+          break;
+        }
+      }
+    }
+    if (!host) {
+      kept.push(e);
+    } else {
+      host.candidates.push(...e.candidates);
+      if (host.joinedBecause.length < 4) {
+        host.joinedBecause.push(
+          `${e.candidates[0]}: ${(host.timbre.levelDb - e.timbre.levelDb).toFixed(0)} dB under it, ${Math.abs(host.startMs - e.startMs).toFixed(0)} ms from start (attack splatter)`,
+        );
+      }
+      for (const cid of e.candidates) {
+        const cr = candById.get(cid);
+        if (cr) {
+          cr.disposition = 'merged';
+          cr.mergedInto = host.id;
+          cr.reason = 'faint attack splatter';
+        }
+      }
+    }
+  }
+
+  // Local relative dynamics (dB vs 4 s median) while preserving global levelDb contrast
+  for (let i = 0; i < kept.length; i++) {
+    const near: number[] = [];
+    for (let j = Math.max(0, i - 25); j < Math.min(kept.length, i + 26); j++) {
+      if (Math.abs(kept[j].startMs - kept[i].startMs) <= 2000) near.push(kept[j].timbre.levelDb);
+    }
+    near.sort((a, b) => a - b);
+    const med = near.length ? near[near.length >> 1] : kept[i].timbre.levelDb;
+    kept[i].timbre.relativeDynamicsDb = +(kept[i].timbre.levelDb - med).toFixed(1);
+  }
+
+  return { events: kept, candidates, guardStoppedBy: guard.state().stoppedBy };
 }

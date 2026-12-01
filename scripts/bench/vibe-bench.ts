@@ -24,6 +24,8 @@ import { detectAttacks } from '../../src/automap/attacks';
 import { analyze, detectOnsets } from '../../src/automap/analysis';
 import { generateVibe, laneForPan, VIBE_ATTACKS, type VibeSource } from '../../src/automap/vibemapping';
 import { vibeSounds } from '../../src/automap/vibemapping';
+import { runVibe2 } from '../../src/vibe';
+import { evaluateMatchedVibe2, synthExtendedAtRate, synthStandardAtRate } from './vibe-suite';
 import { vibeTestSong, overlapTestSong, SR } from './vibe-song';
 
 const args = process.argv.slice(2);
@@ -37,7 +39,30 @@ const source = (name: string, L: Float32Array, R: Float32Array): VibeSource => {
   return { name, attacks: detectAttacks(mono, SR, { left: L, right: R, ...VIBE_ATTACKS }), pcm: mono, rate: SR, left: L, right: R };
 };
 
-if (args[0] === 'overlap') {
+if (args[0] === 'v2-suite') {
+  const reports = [];
+  for (const rate of [22050, 44100, 48000]) {
+    const std = synthStandardAtRate(rate);
+    reports.push(evaluateMatchedVibe2(`standard-${rate}Hz`, std.L, std.R, rate, std.truth, 7, 100).eval);
+  }
+  const monoStd = synthStandardAtRate(22050);
+  const monoMix = monoStd.L.map((x, i) => (x + monoStd.R[i]) / 2);
+  reports.push(evaluateMatchedVibe2('mono-22050Hz', monoMix, null, 22050, monoStd.truth, 7, 100).eval);
+  for (const rate of [22050, 44100, 48000]) {
+    const ext = synthExtendedAtRate(rate);
+    reports.push(evaluateMatchedVibe2(`extended-${rate}Hz`, ext.L, ext.R, rate, ext.truth, 7, 100).eval);
+  }
+  for (const r of reports) {
+    console.log(
+      `${r.regime.padEnd(18)} F1=${r.f1.toFixed(3)} (P=${r.precision.toFixed(3)} R=${r.recall.toFixed(3)}) ` +
+      `onset|med=${r.onsetAbsMs.median.toFixed(2)} p90=${r.onsetAbsMs.p90.toFixed(2)} max=${r.onsetAbsMs.max.toFixed(2)}ms ` +
+      `end|med=${r.endSignedMs.median.toFixed(1)} max=${r.endSignedMs.maxAbs.toFixed(1)}ms(cut=${r.endSignedMs.earlyCut},ext=${r.endSignedMs.overExtend}) ` +
+      `panMax=${r.panAbsErr.max.toFixed(3)} laneErr=${r.laneMismatchCount} coll=${r.collisionCount} rtOk=${r.exportError.ok}`,
+    );
+    if (r.failures.length) console.log(`  failures (${r.failures.length}): ${r.failures.slice(0, 5).join(' | ')}`);
+  }
+  if (jsonOut) writeFileSync(jsonOut, JSON.stringify(reports, null, 2));
+} else if (args[0] === 'overlap') {
   const { L, R, cases } = overlapTestSong(), src = source('overlap', L, R);
   for (const followEnds of [false, true]) {
     const s = vibeSounds([src], { keys: 7, followEnds });

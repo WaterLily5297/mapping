@@ -390,7 +390,11 @@ export function estimateTempoHeuristic(a: Analysis, minBpm = 70, maxBpm = 250): 
     if (!backbeat && !tooDense) break;
     pick = { bpm: refine(low, pick.bpm * 2).bpm, score: pick.score };
   }
-  while (pick.bpm < minBpm) pick = { bpm: refine(low, pick.bpm * 2).bpm, score: pick.score };
+  for (let guard = 0; guard < 8 && pick.bpm > 0 && pick.bpm < minBpm; guard++) {
+    const nextBpm = refine(low, pick.bpm * 2).bpm;
+    if (!(nextBpm > pick.bpm)) break;
+    pick = { bpm: nextBpm, score: pick.score };
+  }
 
   // prefer "round" BPMs if they are almost as good (most songs are integer BPM)
   const rounded = Math.round(pick.bpm);
