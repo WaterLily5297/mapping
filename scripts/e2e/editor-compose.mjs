@@ -76,7 +76,7 @@ const dir = mkdtempSync(join(tmpdir(), 'maniamap-e2e-compose-'));
 const audioName = 'compose demo.wav';
 writeFileSync(join(dir, audioName), wavOf(out));
 writeFileSync(join(dir, 'bg.png'), PNG);
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 for (const keys of KEYS) {
   console.log(`\n== ${keys}K`);
   writeFileSync(join(dir, `c-${keys}k.osu`), chart(keys, audioName));
@@ -116,6 +116,7 @@ for (const keys of KEYS) {
   check(/Intro/.test(secMsg) && /(Chorus|Drop)/.test(secMsg), 'the song bar finds an intro and a chorus');
 
   // stems, waveform in the lanes
+  await page.click('#wb-stems > summary');
   await page.click('#cw-on');
   check((await page.$$('#stems-list .stem')).length >= 1, 'Stems lists the song');
 

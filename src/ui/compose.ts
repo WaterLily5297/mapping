@@ -25,7 +25,7 @@ import { parseOsu, getKeys, type Note, type Beatmap } from '../core/beatmap';
 import { redLines } from '../core/timing';
 import { mergeRange } from '../tools/timingedit';
 import type { SongTrack } from './sourcespanel';
-import { windowAt, type MusicMap, type PartInput } from '../automap/musicmap';
+import { tensionAt, windowAt, type MusicMap, type PartInput } from '../automap/musicmap';
 import { musicRole } from '../automap/musicchart';
 
 export interface ComposeDeps {
@@ -64,6 +64,7 @@ export function initCompose(d: ComposeDeps) {
   let attacksFor = '';
   let music: MusicMap | null = null;
   let musicPending: Promise<MusicMap> | null = null;
+  const excludedStems = new Set<SongTrack>();
   let size: PatternSize = 'bar';
 
   // ------------------------------------------------------------------ persistence (per chart, and in the .osz)
@@ -87,13 +88,19 @@ export function initCompose(d: ComposeDeps) {
   };
 
   // ------------------------------------------------------------------ workspaces
+  const workbenchToggle = $('workbench-toggle');
+  workbenchToggle.addEventListener('click', () => {
+    const open = document.body.dataset.workbench !== 'open';
+    document.body.dataset.workbench = open ? 'open' : '';
+    workbenchToggle.setAttribute('aria-expanded', String(open));
+  });
   const setMode = (m: EditorMode) => {
     mode = m;
     document.querySelectorAll<HTMLElement>('#modebar [data-editor-mode]').forEach((b) => b.classList.toggle('on', b.dataset.editorMode === m));
     document.querySelectorAll<HTMLElement>('#tabs [data-tab]').forEach((b) => { b.hidden = !MODE_TABS[m].includes(b.dataset.tab!); });
     const active = document.querySelector<HTMLElement>('#tabs [data-tab].active');
     if (!active || active.hidden) d.showTab(MODE_TABS[m][0]);
-    $('rightpanel').hidden = m !== 'compose';
+    $('rightpanel').hidden = workbenchToggle.hidden = m !== 'compose';
     $('mode-hint').textContent = m === 'compose' ? 'Charting, the song\'s structure and sound' : m === 'timing' ? 'Red lines, meter, snap and scroll speed' : 'Song setup, background, playtest and replays';
     document.body.dataset.workspace = m;
     try { localStorage.setItem('maniamap.editorMode', m); } catch { /* none */ }
@@ -139,7 +146,9 @@ export function initCompose(d: ComposeDeps) {
     const pcm = d.audio.samples;
     if (!pcm) { d.status('Open the song\'s audio first.'); return false; }
     if (music) return true;
-    const parts = d.sources.tracks().flatMap((t) => t.analysis ? [t.analysis] : []);
+    const tracks = d.sources.tracks().filter((track) => track.analysis);
+    const parts = tracks.flatMap((t) => excludedStems.has(t) ? [] : [t.analysis!]);
+    if (tracks.length && !parts.length) { $('gen-music').textContent = 'Include a stem in the mixer to analyse it.'; return false; }
     // A loaded stem takes precedence where the separator supplied the same instrument.
     const inputs = parts.filter((p) => p.source === 'stem' || !parts.some((q) => q.source === 'stem' && q.instrument === p.instrument));
     const fallback: PartInput = { instrument: 'other', pcm, rate: 22050, left: d.audio.stereo?.[0], right: d.audio.stereo?.[1], source: 'mix-guess' };
@@ -487,22 +496,39 @@ export function initCompose(d: ComposeDeps) {
   };
   const renderStems = () => {
     const tracks = d.sources.tracks();
-    strips = [{ name: 'song (mix)', track: null, mute: false, solo: false, vol: 1 }, ...tracks.map((t) => ({ mute: true, solo: false, vol: 1, ...strips.find((s) => s.track === t), name: t.name, track: t }))];
+    strips = [strips.find((s) => s.track === null) ?? { name: 'song (mix)', track: null, mute: false, solo: false, vol: 1 }, ...tracks.map((t) => ({ mute: true, solo: false, vol: 1, ...strips.find((s) => s.track === t), name: t.name, track: t }))];
     const list = $('stems-list');
     list.innerHTML = '';
     for (const s of strips) {
       const row = document.createElement('div');
       row.className = 'item stem';
       const name = document.createElement('span'); name.className = 'grow'; name.textContent = s.name;
-      const mk = (label: string, title: string, on: () => boolean, fn: () => void) => { const b = document.createElement('button'); b.textContent = label; b.title = title; b.classList.toggle('on', on()); b.addEventListener('click', () => { fn(); renderStems(); remix(); }); return b; };
+      const mk = (label: string, title: string, on: boolean, toggle: () => void) => {
+        const b = document.createElement('button'); b.textContent = label; b.title = `${title} ${s.name}`;
+        b.setAttribute('aria-label', b.title); b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on);
+        b.addEventListener('click', () => { toggle(); renderStems(); remix(); }); return b;
+      };
       const vol = document.createElement('input'); vol.type = 'range'; vol.min = '0'; vol.max = '1.5'; vol.step = '0.05'; vol.value = String(s.vol); vol.title = 'volume';
       vol.addEventListener('change', () => { s.vol = Number(vol.value); remix(); });
       const lane = document.createElement('input'); lane.type = 'radio'; lane.name = 'lane-wave'; lane.checked = laneSource === s.name; lane.title = 'show this waveform in the lanes';
+      lane.setAttribute('aria-label', `Show ${s.name} waveform`);
+      vol.setAttribute('aria-label', `${s.name} volume`);
       lane.addEventListener('change', () => { laneSource = s.name; void laneWave(); });
-      row.append(lane, name, mk('M', 'mute', () => s.mute, () => { s.mute = !s.mute; }), mk('S', 'solo', () => s.solo, () => { s.solo = !s.solo; }), vol);
+      row.append(lane, name, mk('M', 'Mute', s.mute, () => { s.mute = !s.mute; }), mk('S', 'Solo', s.solo, () => { s.solo = !s.solo; }), vol);
+      const track = s.track;
+      if (track?.analysis) {
+        const include = document.createElement('input'); include.type = 'checkbox'; include.checked = !excludedStems.has(track);
+        include.title = `Use ${s.name} for chart analysis`; include.setAttribute('aria-label', include.title);
+        include.addEventListener('change', () => {
+          if (include.checked) excludedStems.delete(track); else excludedStems.add(track);
+          clearMusic();
+          $('gen-music').textContent = 'Stem selection changed. Preview or regenerate to analyse these stems.';
+        });
+        row.append(include);
+      }
       list.append(row);
     }
-    $('stems-note').textContent = tracks.length ? 'Mute and solo change what plays (the chart, analysis and export keep the song). The radio picks the waveform shown in the lanes.' : 'Only the song so far. Separate voice and background, or load stems, on the Sources tab: they appear here.';
+    $('stems-note').textContent = tracks.length ? 'Mute and solo control playback. The round control shows that waveform. Checkboxes select the stems used for charting.' : 'Separated and loaded stems appear here.';
   };
   let remixTimer = 0;
   const remix = () => {
@@ -511,7 +537,7 @@ export function initCompose(d: ComposeDeps) {
       const soloed = strips.some((s) => s.solo);
       const on = strips.filter((s) => (soloed ? s.solo : !s.mute) && s.vol > 0);
       if (on.length === 1 && on[0].name === 'song (mix)' && on[0].vol === 1) { await d.audio.listen(null); return; }
-      if (!on.length) { d.status('Everything is muted.'); return; }
+      if (!on.length) { d.audio.pause(); d.status('Everything is muted.'); return; }
       try {
         const bufs = (await Promise.all(on.map(bufferOf))).filter((b): b is AudioBuffer => !!b);
         const len = Math.max(...bufs.map((b) => b.length)), rate = bufs[0].sampleRate;
@@ -543,12 +569,23 @@ export function initCompose(d: ComposeDeps) {
     if ($<HTMLInputElement>('cw-atk').checked) { if (await findSounds()) ed.attackTicks = attacks.map((a) => a.time + SYNC_LEAD_MS); }
     else ed.attackTicks = [];
   });
-  const clearMusic = () => { music = null; musicPending = null; preview = null; ed.ghostNotes = []; $('gen-music').textContent = ''; };
+  const clearMusic = () => {
+    if (preview) $('gen-note').textContent = 'Preview cleared after the audio or stems changed.';
+    music = null; musicPending = null; preview = null; ed.ghostNotes = []; $('gen-music').textContent = '';
+  };
   instruments.addEventListener('change', () => {
     preview = null; ed.ghostNotes = [];
     if (instruments.checked && d.audio.samples) void findMusic().catch((e: Error) => d.status(e.message));
   });
-  d.sources.onTracks(() => { buffers.clear(); envelopes.clear(); renderStems(); clearMusic(); });
+  const refreshMusic = () => {
+    clearMusic();
+    if (instruments.checked && d.audio.samples) void findMusic().catch((e: Error) => d.status(e.message));
+  };
+  d.sources.onTracks(() => {
+    const current = d.sources.tracks();
+    for (const track of excludedStems) if (!current.includes(track)) excludedStems.delete(track);
+    buffers.clear(); envelopes.clear(); renderStems(); refreshMusic();
+  });
   const showMusic = () => {
     if (!music) return;
     const time = d.audio.now(), w = windowAt(music, time);
@@ -558,7 +595,7 @@ export function initCompose(d: ComposeDeps) {
     const line = w?.main ? `Lead ${w.main} · ${w.relation}${w.second ? ` with ${w.second}` : ''}` : 'No lead detected';
     const t = nearest?.sound.timbre;
     const sound = nearest && t ? ` · ${nearest.part.instrument} (${musicRole(w, nearest.part.instrument)}) · ${t.hardness >= 0.5 ? 'hard' : 'soft'} attack ${t.attackMs} ms · brightness ${t.centroid} Hz · decay ${t.decayDbPerS} dB/s · distortion ${Math.round(t.distortion * 100)}%` : '';
-    const text = `${heading} · ${line}${sound}`;
+    const text = `${heading} · ${line} · Tension ${Math.round(tensionAt(music, time) * 100)}%${sound}`;
     if ($('gen-music').textContent !== text) $('gen-music').textContent = text;
   };
 
@@ -573,7 +610,7 @@ export function initCompose(d: ComposeDeps) {
     setMode,
     exportState: (): ComposeState | null => (state.sections || state.marks.length ? state : null),
     importState: (j: unknown) => { loadIfNew(); state = sanitize(j); save(); marksChanged(); drawBar(); },
-    songChanged: () => { clearMusic(); renderStems(); attacks = []; attacksFor = ''; ed.attackTicks = []; buffers.clear(); envelopes.clear(); state.sections = state.sections ?? null; drawBar(); },
+    songChanged: () => { clearMusic(); excludedStems.clear(); strips = []; renderStems(); attacks = []; attacksFor = ''; ed.attackTicks = []; buffers.clear(); envelopes.clear(); state.sections = state.sections ?? null; drawBar(); },
   };
 }
 

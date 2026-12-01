@@ -37,6 +37,7 @@ export interface MelodyNote {
 }
 
 const N = 512, HOP_MS = 10;
+export const PITCH_FRAME_CENTER_MS = 23;
 
 export function pitchTrack(pcm: Float32Array, rate: number): PitchTrack {
   const x = toMixRate(pcm, rate), sr = MIX_RATE;
@@ -84,7 +85,7 @@ const median = (a: number[]) => { const s = [...a].sort((x, y) => x - y); return
 export function melodyNotes(track: PitchTrack, attacks: number[] = []): MelodyNote[] {
   const { midi, clarity, levelDb, hopMs } = track;
   const n = midi.length;
-  const CENTRE = 23; // a frame describes the 46 ms from its start: its time is the centre
+  const CENTRE = PITCH_FRAME_CENTER_MS;
   const tOf = (f: number) => f * hopMs + CENTRE;
   const lv = Float32Array.from(levelDb).sort();
   const loud = lv[Math.floor(lv.length * 0.95)] ?? 0;

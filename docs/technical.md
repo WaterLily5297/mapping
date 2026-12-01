@@ -249,15 +249,18 @@ Review and correction:
 
 In Sources, **Separate all instruments (6 parts)** runs Demucs locally and makes drums, bass, guitar,
 piano, vocals and other available for playback, region review and analysis. Background is available
-for listening. The six-part weights download on first use and run from cache afterward. Compose →
-Generate → **Build from instruments** uses these stems or named stems the mapper loaded. With just
+for listening. The six-part weights download on first use and run from cache afterward. In the Compose Workbench,
+separate or load stems, audition them in the mixer, exclude individual parts, and preview or apply
+the chart. **Build from instruments** uses the selected stems. With just
 the mix, timbre rules give labelled instrument guesses and the pitch tracker follows the dominant
 line. Synthesizers are part of Demucs' other stem. A named synth stem supplies an independent track.
 The standalone Generate screen uses the separated stems when Demucs is installed. The CLI offers
 `automap --engine sound --instruments` and `separate --parts instruments`.
 
 `musicmap.ts` keeps attacks, timbre, pitched notes and estimated polyphony for each part. Overlapping
-four-second windows track the lead and its relationship to other parts. The song bar shows active
+four-second windows track the lead and its relationship to other parts. A relative level gate
+filters separated events more than 30 dB below the loudest local stem. A separated vocal gets
+priority as lead when it is within 15 dB of the loudest competing pitched part besides bass. The song bar shows active
 parts and the tension curve. The Generate panel shows the lead near the cursor and the instrument,
 role, attack, brightness, decay and distortion estimate for a nearby sound. Distortion is a feature
 of the spectrum, so overtones and several simultaneous pitches can also raise it.
@@ -278,7 +281,7 @@ were summed for the four reference classes. Results apply to these two excerpts.
 | Measurement | Result |
 | --- | ---: |
 | Mix attacks attributed to the dominant stem in the following 40 ms | 513/547 (93.8%) |
-| Separated-vocal note precision | 251/391 (64.2%) |
+| Separated-vocal note precision | 251/380 (66.1%) |
 | Separated-vocal note recall | 251/399 (62.9%) |
 | Vocal chosen as lead in windows with at least 25% reference singing | 30/31 (96.8%) |
 

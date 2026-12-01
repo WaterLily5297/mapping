@@ -23,16 +23,24 @@ try {
   await page.goto(`${base}/#editor`);
   await page.setInputFiles('#open-audio', song);
   await page.waitForFunction(() => /loaded/i.test(document.querySelector('#status')!.textContent!));
-  await page.click('[data-tab="sources"]');
+  assert(await page.locator('#gen-preview').isVisible(), 'the workbench opens with Compose');
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#wb-load-stems')]);
+  assert(chooser.isMultiple(), 'the workbench opens the shared stem loader');
   const [job] = await Promise.all([
     page.waitForResponse((r) => r.url().endsWith('/api/separation/jobs') && r.request().method() === 'POST'),
-    page.click('#src-sep-instruments', { timeout: 15000 }),
+    page.click('#wb-separate', { timeout: 15000 }),
   ]);
   assert(job.ok(), await job.text());
   const { id } = await job.json();
   await page.waitForFunction(() => /^Separated in|^Separation failed/.test(document.querySelector('#status')!.textContent!), null, { timeout: 180000 });
   assert.match((await page.textContent('#status'))!, /^Separated in/);
-  assert.equal(await page.locator('#stems-list .stem').count(), 8);
+  assert(await page.locator('#gen-instruments').isChecked(), 'separation enables instrument charting');
+  await page.click('#wb-stems > summary');
+  assert.equal(await page.locator('#stems-list .stem:visible').count(), 8);
+  assert.equal(await page.getByRole('checkbox', { name: /Use .* for chart analysis/ }).count(), 6);
+  await page.locator('#stems-list .stem', { hasText: 'bass' }).getByRole('button', { name: 'Solo bass (separated)', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('#status')!.textContent!.includes('Playing bass (separated)'));
+  await page.click('#wb-stems > summary');
   assert(await page.locator('#src-events .src-group').count() >= 3, 'instrument regions in Sources');
 
   // Decode the actual stems the server returned, using the same browser audio path as the editor.
@@ -109,6 +117,13 @@ try {
   assert(bass > 0 && leftBass === bass, `7K bass left: ${leftBass}/${bass}`);
   assert(lead > 0 && bandLead > lead / 2, `7K lead in the widest band: ${bandLead}/${lead}`);
   assert.match((await page.textContent('#gen-music'))!, /Instrument stems · Lead/);
+  await page.click('#wb-stems > summary');
+  await page.getByRole('checkbox', { name: 'Use bass (separated) for chart analysis' }).uncheck();
+  assert.match((await page.textContent('#gen-music'))!, /Stem selection changed/);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  assert(await page.locator('#rightpanel').isHidden());
+  await page.click('#workbench-toggle');
+  assert(await page.locator('#gen-preview').isVisible(), 'the workbench is reachable on a narrow layout');
   assert.deepEqual(errors, []);
   console.log(`${holds} exact hold ends; bass left ${leftBass}/${bass}; lead in widest band ${bandLead}/${lead}`);
 } finally { await browser.close(); }

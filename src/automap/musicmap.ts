@@ -11,8 +11,8 @@
  * piano, a guitar or the rest, how many notes sound together at each attack.
  *
  * Across parts, every 4 s (2 s apart):
- * - the main line: the voice when it sings a quarter of the window, else the pitched part that
- *   stands out most (sounding most of the time, loud, high); the bass leads only when alone;
+ * - the main line: a clearly audible voice when it sings a quarter of the window, else the pitched
+ *   part that stands out most (sounding most of the time, loud, high); the bass leads only when alone;
  * - its relation to the next most active pitched part: a counter-melody (both sound, their contours
  *   independent), doubling (they move together), call and response (they take turns), or
  *   accompaniment;
@@ -21,7 +21,7 @@
  */
 import { detectAttacks, type Attack } from './attacks';
 import { timbreAt, guessInstrument, type Timbre, type InstrumentGuess } from './timbre';
-import { pitchTrack, melodyNotes, polyphonyAt, type MelodyNote } from './melody';
+import { pitchTrack, melodyNotes, polyphonyAt, PITCH_FRAME_CENTER_MS, type MelodyNote } from './melody';
 
 export type Instrument = InstrumentGuess;
 export type DrumHit = 'kick' | 'snare' | 'hat' | 'tom';
@@ -35,6 +35,7 @@ export interface MusicMap { parts: Part[]; windows: RoleWindow[]; tension: { ste
 
 const PITCHED: Instrument[] = ['vocal', 'piano', 'guitar', 'synth', 'pad', 'other', 'bass'];
 const LEVEL_MS = 50;
+const STEM_BLEED_DB = 30;
 
 function levelCurve(pcm: Float32Array, rate: number): Float32Array {
   const hop = Math.round((rate * LEVEL_MS) / 1000), n = Math.floor(pcm.length / hop), out = new Float32Array(n);
@@ -54,8 +55,11 @@ export function drumHit(a: Attack, t: Timbre): DrumHit {
   return 'snare';
 }
 
-function analyzePart(p: PartInput): Part {
-  const level = levelCurve(p.pcm, p.rate);
+function analyzePart(p: PartInput, level = levelCurve(p.pcm, p.rate), loudest?: Float32Array): Part {
+  const audible = (t: number) => {
+    const i = Math.max(0, Math.floor(t / LEVEL_MS));
+    return !loudest || (level[i] ?? -120) >= (loudest[i] ?? -120) - STEM_BLEED_DB;
+  };
   const sorted = Float32Array.from(level).sort(), loud = sorted[Math.floor(sorted.length * 0.95)] ?? 0;
   const rms = (from: number, to: number) => {
     const lo = Math.max(0, Math.round(from * p.rate / 1000));
@@ -68,7 +72,7 @@ function analyzePart(p: PartInput): Part {
     // a separated part carries faint bleed from the others: only its own audible sounds count
     .filter((a) => {
       const f = Math.floor(a.time / LEVEL_MS);
-      if (Math.max(level[f] ?? -120, level[f + 1] ?? -120) <= loud - 30) return false;
+      if (Math.max(level[f] ?? -120, level[f + 1] ?? -120) <= loud - STEM_BLEED_DB || (!audible(a.time) && !audible(a.time + LEVEL_MS))) return false;
       // Flux also responds to sustained vibrato and decays. A weak candidate in an isolated
       // pitched part needs a new rise on the broadband envelope to mark a fresh articulation.
       return p.instrument === 'drums' || p.source === 'mix-guess' || a.rise > 3
@@ -80,7 +84,9 @@ function analyzePart(p: PartInput): Part {
   });
   let notes: MelodyNote[] = [];
   if (p.instrument !== 'drums') {
-    notes = melodyNotes(pitchTrack(p.pcm, p.rate), sounds.map((s) => s.time));
+    const track = pitchTrack(p.pcm, p.rate);
+    if (loudest) for (let i = 0; i < track.midi.length; i++) if (!audible(i * track.hopMs + PITCH_FRAME_CENTER_MS)) track.midi[i] = NaN;
+    notes = melodyNotes(track, sounds.map((s) => s.time));
     if (['piano', 'guitar', 'other', 'synth', 'pad'].includes(p.instrument)) for (const s of sounds) s.polyphony = Math.max(1, polyphonyAt(p.pcm, p.rate, s.time).length);
   }
   return { instrument: p.instrument, source: p.source, sounds, notes, level };
@@ -107,6 +113,10 @@ export function partsFromMix(pcm: Float32Array, rate: number, left?: Float32Arra
 
 const active = (p: Part, t0: number, t1: number) => p.notes.reduce((s, n) => s + Math.max(0, Math.min(t1, n.t1) - Math.max(t0, n.t0)), 0) / (t1 - t0);
 const meanLevel = (p: Part, t0: number, t1: number) => { let s = 0, c = 0; for (let f = Math.floor(t0 / LEVEL_MS); f < Math.min(p.level.length, t1 / LEVEL_MS); f++) { s += p.level[f]; c++; } return c ? s / c : -120; };
+const rmsLevel = (p: Part, t0: number, t1: number) => {
+  const frames = p.level.subarray(Math.max(0, Math.floor(t0 / LEVEL_MS)), Math.ceil(t1 / LEVEL_MS));
+  return 10 * Math.log10(frames.reduce((sum, db) => sum + 10 ** (db / 10), 0) / Math.max(1, frames.length) + 1e-12);
+};
 const meanMidi = (p: Part, t0: number, t1: number) => { const ns = p.notes.filter((n) => n.t1 > t0 && n.t0 < t1); return ns.length ? ns.reduce((s, n) => s + n.midi, 0) / ns.length : 0; };
 
 /** how two lines move: the share of moments both change pitch in the same direction (when both move) */
@@ -127,17 +137,23 @@ function turns(a: MelodyNote[], b: MelodyNote[], t0: number, t1: number): number
 
 export function buildMusicMap(inputs: PartInput[]): MusicMap {
   const guessed = inputs.length === 1 && inputs[0].source === 'mix-guess';
-  const parts = guessed ? partsFromMix(inputs[0].pcm, inputs[0].rate, inputs[0].left, inputs[0].right) : inputs.map((p) => analyzePart(p));
-  const dur = Math.max(...inputs.map((p) => (p.pcm.length / p.rate) * 1000));
+  const levels = guessed ? [] : inputs.map((p) => levelCurve(p.pcm, p.rate));
+  const loudest = new Float32Array(Math.max(0, ...levels.map((level) => level.length))).fill(-120);
+  for (const level of levels) for (let i = 0; i < level.length; i++) loudest[i] = Math.max(loudest[i], level[i]);
+  const parts = guessed ? partsFromMix(inputs[0].pcm, inputs[0].rate, inputs[0].left, inputs[0].right)
+    : inputs.map((p, i) => analyzePart(p, levels[i], p.source === 'separated' ? loudest : undefined));
+  const dur = Math.max(0, ...inputs.map((p) => (p.pcm.length / p.rate) * 1000));
   const windows: RoleWindow[] = [];
   for (let t = 0; t < dur; t += 2000) {
     const t0 = t, t1 = Math.min(dur, t + 4000);
     const pitched = parts.filter((p) => PITCHED.includes(p.instrument) && active(p, t0, t1) > 0.1);
     const act = parts.filter((p) => (p.instrument === 'drums' ? p.sounds.some((s) => s.time >= t0 && s.time < t1) : active(p, t0, t1) > 0.1)).map((p) => p.instrument);
     const voice = pitched.find((p) => p.instrument === 'vocal' && active(p, t0, t1) >= 0.25);
+    const voiceLevel = voice?.source === 'separated' ? rmsLevel(voice, t0, t1) : Infinity;
+    const louderLine = pitched.some((p) => p !== voice && p.instrument !== 'bass' && rmsLevel(p, t0, t1) > voiceLevel + 15);
     const score = (p: Part) => active(p, t0, t1) * (meanLevel(p, t0, t1) + 80) * (1 + meanMidi(p, t0, t1) / 120) * (p.instrument === 'bass' ? 0.3 : 1);
     const ranked = [...pitched].sort((a, b) => score(b) - score(a));
-    const main = voice ?? ranked[0] ?? null;
+    const main = (!louderLine ? voice : undefined) ?? ranked[0] ?? null;
     const second = ranked.find((p) => p !== main && p.instrument !== 'bass' && active(p, t0, t1) >= 0.2) ?? null;
     let relation: RoleWindow['relation'] = main ? (second ? 'accompanied' : 'solo') : 'none';
     if (main && second) {

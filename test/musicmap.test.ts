@@ -79,6 +79,20 @@ describe('instruments, timbre and melody from separated parts', () => {
     const vs = part('vocal').notes.filter((n) => n.sustained);
     expect(vs.every((n) => n.vibratoCents > 10)).toBe(true);
   });
+  it('filters separated bleed during a loud part and retains a quiet exposed note', () => {
+    const lead = new Float32Array(3 * SR), quiet = new Float32Array(3 * SR);
+    tone(lead, 0.25, 1.8, 64);
+    tone(quiet, 0.5, 0.5, 71, { amp: 0.001 });
+    tone(quiet, 2.4, 0.4, 69, { amp: 0.001 });
+    const result = buildMusicMap([
+      { instrument: 'guitar', pcm: lead, rate: SR, source: 'separated' },
+      { instrument: 'piano', pcm: quiet, rate: SR, source: 'separated' },
+    ]);
+    const tracked = result.parts.find((p) => p.instrument === 'piano')!;
+    expect(tracked.sounds.every((s) => s.time > 2000)).toBe(true);
+    expect(tracked.notes).toHaveLength(1);
+    expect(Math.round(tracked.notes[0].midi)).toBe(69);
+  });
   it('roles: the voice leads, the synth answers (8-16 s), then plays a counter-melody (16-24 s); tension rises in the chorus', () => {
     const at = (t: number) => m.windows.find((w) => w.t0 === t)!;
     expect(at(2000).main).toBe('vocal');

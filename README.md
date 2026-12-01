@@ -7,7 +7,7 @@
 ## What you get
 
 - **AI mapping.** The default engine is Mapperatorinator, an osu!mania model trained on ranked maps, tuned per key count (7K uses the setup that came closest to ranked 6–10★ maps). An instant *Quick rules* engine makes drafts, the optional MuG Diffusion engine does 4K, and the *Sound-driven* engine builds charts from the song's own sounds (to the millisecond, lanes following the sound's direction) for unusual and experimental music.
-- **Instrument-based mapping.** Separate six parts locally in Sources, then build from their timbre, melody, and roles in Compose, or use `automap --engine sound --instruments`.
+- **Instrument-based mapping.** Separate, listen to, and chart instrument stems in the Compose Workbench, or use `automap --engine sound --instruments`.
 - **Difficulty first.** Set the stars before generating; the result lands on target (Star Rating Rebirth, up to about 11★ osu!). A full spread (Easy → your target) exports as one mapset.
 - **On beat.** Tempo, offset and tempo changes are detected from the audio and checked against ranked maps; notes sit where mappers put them.
 - **See what you got.** A falling-notes preview synced to the music, a difficulty graph, the pattern mix (streams, jumpstream, chordjack, LN…) and a clean check (no accidental fast jacks or overlaps).
