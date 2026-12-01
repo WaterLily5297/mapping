@@ -86,3 +86,21 @@ describe('fetching charts with irregular timing', async () => {
     expect(matches({ ...(b as object), mode: 0 } as never, { setIds: [2629180] })).toBe(false);
   });
 });
+
+describe('the AI runs offline once its model is downloaded', async () => {
+  const { hfModelCached, OFFLINE_MISS } = await import('../src/ai/mapperatorinator');
+  const { mkdtempSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  it('finds a cached model in HF_HUB_CACHE / HF_HOME, and not one that is missing', () => {
+    const root = mkdtempSync(join(tmpdir(), 'hf-'));
+    mkdirSync(join(root, 'hub', 'models--OliBomby--Mapperatorinator-v32', 'snapshots', 'abc'), { recursive: true });
+    expect(hfModelCached('OliBomby/Mapperatorinator-v32', { HF_HOME: root })).toBe(true);
+    expect(hfModelCached('OliBomby/Mapperatorinator-v32', { HF_HUB_CACHE: join(root, 'hub') })).toBe(true);
+    expect(hfModelCached('OliBomby/Mapperatorinator-v32-mini', { HF_HUB_CACHE: join(root, 'hub') }, root)).toBe(false);
+  });
+  it('recognises an offline run that misses a file (so it runs again online)', () => {
+    expect(OFFLINE_MISS.test("huggingface_hub.errors.LocalEntryNotFoundError: Cannot find the requested files in the disk cache and outgoing traffic has been disabled. To enable hf.co look-ups and downloads online, set 'local_files_only' to False.")).toBe(true);
+    expect(OFFLINE_MISS.test('RuntimeError: CUDA out of memory')).toBe(false);
+  });
+});

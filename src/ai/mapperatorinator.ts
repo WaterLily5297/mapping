@@ -232,42 +232,63 @@ export function runMapperatorinator(o: AiOptions, onLog: (line: string) => void 
   }
   const args = buildArgs(o, outDir, refPath);
   const log: string[] = [];
-  const child = spawn(install.python, args, {
-    cwd: install.dir,
-    env: { ...process.env, ...cpuThreadEnv(), PYTHONUNBUFFERED: '1', HF_HUB_DISABLE_TELEMETRY: '1', WANDB_MODE: 'disabled', TOKENIZERS_PARALLELISM: 'false' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  // the model is downloaded once: when it is in the cache, run without asking the Hub for updates
+  // (a slow or missing connection otherwise stalls every run on retries); if something needed is
+  // not cached after all, run once more online
+  const repo = AI_MODELS[o.model ?? 'v32'].repo;
+  const offlineFirst = hfModelCached(repo);
   let saved = '';
-  const take = (buf: Buffer) => {
-    for (const raw of buf.toString().split(/[\r\n]+/)) {
-      const line = raw.trimEnd();
-      if (!line) continue;
-      log.push(line);
-      if (log.length > 400) log.shift();
-      const m = /Generated beatmap saved to (.+\.osu)/.exec(line);
-      if (m) saved = m[1].trim();
-      onLog(line);
-    }
-  };
-  child.stdout!.on('data', take);
-  child.stderr!.on('data', take);
   let cancelled = false;
-  const done = new Promise<AiResult>((resolve, reject) => {
-    child.on('error', (e) => reject(e));
-    child.on('close', (code) => {
-      try {
-        if (cancelled) throw new Error('cancelled');
-        if (code !== 0) throw new Error(`the AI stopped: ${explainAiFailure(log)}\n\n${log.slice(-15).join('\n')}`);
-        const file = saved && existsSync(saved) ? saved
-          : existsSync(outDir) ? readdirSync(outDir).filter((f) => f.endsWith('.osu')).map((f) => join(outDir, f))[0] : undefined;
-        if (!file) throw new Error(`Mapperatorinator finished but no .osu was written:\n${log.slice(-10).join('\n')}`);
-        resolve({ osuText: readFileSync(file, 'utf8'), log });
-      } catch (e) {
-        reject(e);
-      } finally {
-        rmSync(work, { recursive: true, force: true });
-      }
+  const job = { child: null as unknown as ChildProcess, done: null as unknown as Promise<AiResult>, cancel: () => { cancelled = true; killTree(job.child); } };
+  const run = (offline: boolean): Promise<AiResult> => {
+    const child = spawn(install.python, args, {
+      cwd: install.dir,
+      env: { ...process.env, ...cpuThreadEnv(), PYTHONUNBUFFERED: '1', HF_HUB_DISABLE_TELEMETRY: '1', WANDB_MODE: 'disabled', TOKENIZERS_PARALLELISM: 'false', ...(offline ? { HF_HUB_OFFLINE: '1' } : {}) },
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-  });
-  return { child, done, cancel: () => { cancelled = true; killTree(child); } };
+    job.child = child;
+    const take = (buf: Buffer) => {
+      for (const raw of buf.toString().split(/[\r\n]+/)) {
+        const line = raw.trimEnd();
+        if (!line) continue;
+        log.push(line);
+        if (log.length > 400) log.shift();
+        const m = /Generated beatmap saved to (.+\.osu)/.exec(line);
+        if (m) saved = m[1].trim();
+        onLog(line);
+      }
+    };
+    child.stdout!.on('data', take);
+    child.stderr!.on('data', take);
+    return new Promise<AiResult>((resolve, reject) => {
+      child.on('error', (e) => reject(e));
+      child.on('close', (code) => {
+        try {
+          if (cancelled) throw new Error('cancelled');
+          if (code !== 0) {
+            if (offline && OFFLINE_MISS.test(log.slice(-40).join('\n'))) { onLog('A file the AI needs is not cached yet: running again online.'); resolve(run(false)); return; }
+            throw new Error(`the AI stopped: ${explainAiFailure(log)}\n\n${log.slice(-15).join('\n')}`);
+          }
+          const file = saved && existsSync(saved) ? saved
+            : existsSync(outDir) ? readdirSync(outDir).filter((f) => f.endsWith('.osu')).map((f) => join(outDir, f))[0] : undefined;
+          if (!file) throw new Error(`Mapperatorinator finished but no .osu was written:\n${log.slice(-10).join('\n')}`);
+          resolve({ osuText: readFileSync(file, 'utf8'), log });
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
+  };
+  job.done = run(offlineFirst).finally(() => rmSync(work, { recursive: true, force: true }));
+  return job;
+}
+
+/** what an offline run says when a file is missing from the cache */
+export const OFFLINE_MISS = /HF_HUB_OFFLINE|offline mode|LocalEntryNotFound|outgoing traffic has been disabled|Cannot find the requested files in the (local|disk) cache|couldn't connect to 'https:\/\/huggingface\.co'/i;
+
+/** a Hugging Face model repo is in the local cache (HF_HUB_CACHE, HF_HOME/hub, or ~/.cache/huggingface/hub) */
+export function hfModelCached(repo: string, env: NodeJS.ProcessEnv = process.env, home = homedir()): boolean {
+  const roots = [env.HF_HUB_CACHE, env.HF_HOME ? join(env.HF_HOME, 'hub') : undefined, join(home, '.cache', 'huggingface', 'hub')].filter((x): x is string => !!x);
+  const dir = `models--${repo.replace('/', '--')}`;
+  return roots.some((r) => { try { return readdirSync(join(r, dir, 'snapshots')).length > 0; } catch { return false; } });
 }
