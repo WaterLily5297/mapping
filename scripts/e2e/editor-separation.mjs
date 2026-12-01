@@ -133,14 +133,17 @@ for (const keys of KEYS) {
   check(v.rows.every((r) => /±\d+ ms/.test(r) && +r.match(/(\d+)% sure/)[1] <= 90), 'each region shows its edge uncertainty and a confidence capped below a real stem\'s');
 
   // listen to the voice only, at the same position, and back
-  await page.click('#src-events .src-ev >> nth=0 >> .grow');
-  const srcBefore = await page.evaluate(() => document.querySelector('audio')?.src ?? '');
-  await page.selectOption('#src-listen', 'vocals');
-  await page.waitForFunction(() => /voice only/.test(document.getElementById('status').textContent));
-  const srcVoice = await page.evaluate(() => document.querySelector('audio')?.src ?? '');
-  check(srcVoice && srcVoice !== srcBefore, 'Listen to: the voice only switches what plays');
-  await page.selectOption('#src-listen', 'song');
-  await page.waitForFunction(() => /Playing the song/.test(document.getElementById('status').textContent));
+  const target = v.rows[1] ?? v.rows[0];
+  await page.locator('#src-events .src-ev .grow', { hasText: target }).first().click(); // seek to a voice region
+  const listened = async (v) => {
+    await page.selectOption('#src-listen', v);
+    await page.waitForFunction((x) => document.getElementById('src-listen').dataset.playing === x, v);
+    return page.evaluate(() => ({ ...document.getElementById('src-listen').dataset }));
+  };
+  const voice = await listened('vocals'), back2 = await listened('background'), song = await listened('song');
+  const at = parseSpan(target)[0];
+  check(voice.src && voice.src !== back2.src && back2.src !== song.src && [voice, back2, song].every((x) => Math.abs(+x.at - at) <= 25),
+    `Listen to: the voice only, the background only and the song each play from the same position (${voice.at} ms)`);
   const got = [];
   const onDl = (dl) => got.push(dl.suggestedFilename());
   page.on('download', onDl);

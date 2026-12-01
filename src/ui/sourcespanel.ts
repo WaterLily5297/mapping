@@ -25,7 +25,7 @@ export interface SourcesDeps {
   /** the loaded song's file (for separation on this computer) */
   song(): { bytes: Uint8Array; name: string } | null;
   /** play the separated voice or background instead of the song (null: the song) */
-  listen(bytes: Uint8Array | null): Promise<void>;
+  listen(bytes: Uint8Array | null): Promise<{ src: string; at: number }>;
   download(name: string, data: Uint8Array, type: string): void;
   status(msg: string): void;
   fmtTime(ms: number): string;
@@ -279,7 +279,9 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
   });
   $('src-listen').addEventListener('change', async () => {
     const v = ($('src-listen') as HTMLSelectElement).value;
-    await d.listen(stems && v !== 'song' ? (v === 'vocals' ? stems.vocals : stems.background) : null);
+    const now = await d.listen(stems && v !== 'song' ? (v === 'vocals' ? stems.vocals : stems.background) : null);
+    // what plays now, from where (read by the browser test)
+    Object.assign(($('src-listen') as HTMLSelectElement).dataset, { playing: v, src: now.src, at: String(Math.round(now.at)) });
     d.status(v === 'song' ? 'Playing the song.' : `Playing the ${v === 'vocals' ? 'voice' : 'background'} only (the chart and analysis still use the song).`);
   });
   $('src-sep-save').addEventListener('click', () => {

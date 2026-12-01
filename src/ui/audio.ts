@@ -87,8 +87,8 @@ export class AudioPlayer {
    * Play another version of the same song (a separated voice or background) in place of the song,
    * from the same position; null goes back to the song. Analysis, waveform and export keep the song.
    */
-  async listen(bytes: Uint8Array | null, type = 'audio/flac'): Promise<void> {
-    if (!this.bytes) return;
+  async listen(bytes: Uint8Array | null, type = 'audio/flac'): Promise<{ src: string; at: number }> {
+    if (!this.bytes) return { src: this.el.src, at: 0 };
     const t = this.now(), playing = this.playing;
     if (playing) this.el.pause();
     if (this.el.src) URL.revokeObjectURL(this.el.src);
@@ -97,6 +97,7 @@ export class AudioPlayer {
     this.el.currentTime = t / 1000;
     this.pausedTime = t;
     if (playing) await this.el.play().catch(() => {});
+    return { src: this.el.src, at: t };
   }
 
   private songType(): string {
