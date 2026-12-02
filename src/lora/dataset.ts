@@ -17,6 +17,7 @@ import { MANIA_DESCRIPTORS } from '../ai/descriptors';
 import { convertKeysSmart } from '../tools/keyconvert';
 import { lnConvert, type LnPreset } from '../tools/lnconvert';
 import { isLN } from '../core/beatmap';
+import { chartKey, chartMetrics, checkGate, gateActive, metricsCsvRow, METRICS_CSV_HEADER, type ChartMetrics, type QualityGate } from '../analysis/qualitygate';
 
 export interface DatasetOptions {
   inputs: string[];
@@ -33,8 +34,21 @@ export interface DatasetOptions {
   convertKeys?: number[];
   /** also add LN-converted copies of rice maps with these presets, e.g. ['hybrid'] */
   lnPresets?: LnPreset[];
+  /**
+   * keep only charts that pass this gate (multi-metric scores, analysis/qualitygate.ts). It judges
+   * the original charts; converted and LN copies are made only from charts that passed.
+   */
+  gate?: QualityGate;
+  /** precomputed scores (`feel --batch-csv` rows, by chartKey); charts not in it are scored here */
+  scores?: Map<string, ChartMetrics>;
+  /** the set's audio as mono PCM, for the sync score; called only when the gate asks for sync */
+  decodeAudio?: (bytes: Uint8Array, name: string) => { pcm: Float32Array; rate: number } | null;
+  /** every gate decision is pushed here (also written to <out>/quality-report.csv) */
+  decisions?: QualityDecision[];
   log?: (s: string) => void;
 }
+
+export interface QualityDecision { key: string; pass: boolean; reasons: string[]; scoredFrom: 'csv' | 'computed'; metrics: ChartMetrics }
 
 export interface ManifestEntry {
   /** 'original' or how the map was made (e.g. 'convert 4K->7K', 'ln hybrid') */
@@ -107,6 +121,7 @@ export function buildDataset(o: DatasetOptions): ManifestEntry[] {
   mkdirSync(join(o.out, 'data'), { recursive: true });
 
   const entries: ManifestEntry[] = [];
+  const decisions = o.decisions ?? [];
   let setN = 0;
   let mapN = 0;
   for (const src of collect(o.inputs)) {
@@ -123,6 +138,25 @@ export function buildDataset(o: DatasetOptions): ManifestEntry[] {
     const audioName = maps[0].map.general.get('AudioFilename') ?? '';
     const audioKey = [...src.files.keys()].find((k) => k.toLowerCase() === audioName.toLowerCase());
     if (!audioKey) { log(`skip ${src.name}: audio "${audioName}" missing`); continue; }
+    if (o.gate && gateActive(o.gate)) {
+      // the quality gate: whole original charts in or out, each with its reasons
+      let audio: { pcm: Float32Array; rate: number } | null | undefined;
+      const kept = maps.filter(({ file, map }) => {
+        const key = chartKey(`${src.name}/${file}`);
+        let metrics = o.scores?.get(key);
+        const scoredFrom = metrics ? 'csv' : 'computed';
+        if (!metrics) {
+          if (o.gate!.minSync !== undefined && audio === undefined) audio = o.decodeAudio?.(src.files.get(audioKey)!(), audioKey) ?? null;
+          metrics = chartMetrics(map, audio);
+        }
+        const d = checkGate(metrics, o.gate!);
+        decisions.push({ key, pass: d.pass, reasons: d.reasons, scoredFrom, metrics });
+        if (!d.pass) log(`  left out ${key}: ${d.reasons.join('; ')}`);
+        return d.pass;
+      });
+      maps.splice(0, maps.length, ...kept);
+      if (!maps.length) continue;
+    }
 
     // metadata from `maniamap data-fetch` (mapper id, date, status), when present
     const sourceInfo = new Map<string, { creator_id?: number; approved?: number; approved_date?: string | null }>();
@@ -187,6 +221,13 @@ export function buildDataset(o: DatasetOptions): ManifestEntry[] {
       log(`  ${getKeys(map)}K  ${folder}/${osuName}  ${how === 'original' ? '' : `(${how}) `}${[...tags].join(', ')}`);
     }
   }
-  writeFileSync(join(o.out, 'manifest.json'), JSON.stringify({ created: new Date().toISOString(), inputs: o.inputs, beatmaps: entries }, null, 2));
+  const quality = o.gate && gateActive(o.gate)
+    ? { gate: o.gate, judged: decisions.length, kept: decisions.filter((d) => d.pass).length, report: 'quality-report.csv' }
+    : undefined;
+  if (quality) {
+    const rows = decisions.map((d) => `${metricsCsvRow(d.key, d.metrics)},${d.pass ? 'kept' : 'left out'},${d.scoredFrom},${JSON.stringify(d.reasons.join('; '))}`);
+    writeFileSync(join(o.out, 'quality-report.csv'), [`${METRICS_CSV_HEADER},decision,scored_from,reasons`, ...rows].join('\n') + '\n');
+  }
+  writeFileSync(join(o.out, 'manifest.json'), JSON.stringify({ created: new Date().toISOString(), inputs: o.inputs, ...(quality ? { quality } : {}), beatmaps: entries }, null, 2));
   return entries;
 }

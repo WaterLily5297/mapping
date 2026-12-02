@@ -703,6 +703,25 @@ maniamap ai song.mp3 --keys 7 --stars 4 --lora my-style --tags style/chordstream
 In the editor, pick the LoRA under **Auto-map → AI → Style (LoRA)**. `maniamap lora-list` shows what you have.
 
 - **`lora-dataset`:** collects the osu!mania difficulties from `.osz` files, folders and `.osu` files (each needs its audio). It gives every map a unique ID and computes star ratings at seven speeds with rosu-pp. It also tags every map with maniamap's pattern classifier (`style/jumpstream`, `style/LN release`…, the vocabulary Mapperatorinator understands); add your own tags with `--tags`. It writes the Mapperatorinator `mmrs` format (`metadata.parquet` + `data/`), so you don't need Mapperator or an osu! API key.
+- **Quality gate (`lora-dataset --min-…`):** keeps only charts whose multi-metric scores meet your bars, so the LoRA learns from your best charts only. The scores are the ones `maniamap feel --batch-csv` writes (same columns and computation, `src/analysis/qualitygate.ts`):
+
+  | option | score (0–100 unless noted) |
+  | --- | --- |
+  | `--min-feel` | Feel-Scoring (read-only playability model) |
+  | `--min-align` | tournament / Ranked alignment |
+  | `--min-kinematics`, `--min-flow` | hand kinematics and flow |
+  | `--min-mod` | mod self-check (structure and sync) |
+  | `--min-sync` | beat sync against the song's audio (needs ffmpeg) |
+  | `--min-ranked-sim` | statistical similarity to Ranked charts of the key count |
+  | `--min-msd`, `--max-msd` | MSD overall (difficulty range) |
+
+  Pass `--scores scores.csv` to reuse a `feel <dir> --batch-csv scores.csv` run: charts are matched by set folder and `.osu` name (`Set/Hard.osu`, `Set.osz:Hard.osu`), and charts the CSV lacks are scored on the spot. The gate judges whole original charts and never changes a note; converted (`--convert-keys`) and LN (`--ln-aug`) copies are made only from charts that passed. A bar whose score was not measured (sync without audio, an empty CSV column) fails closed. Every decision, with the scores and reasons, goes to `DATASET_DIR/quality-report.csv`, and the gate and counts to `manifest.json`. `--dry-run` collects, gates and writes the report without the AI install.
+
+  ```bash
+  maniamap feel ~/osu-data --batch-csv ~/scores.csv
+  maniamap lora-dataset ~/osu-data -o ~/lora/7k-clean --keys 7 --scores ~/scores.csv --min-feel 60 --min-align 70 --max-msd 30
+  ```
+
 - **`lora-train`:** runs Mapperatorinator's own LoRA trainer with osu!mania settings. It also registers your maps' tags with the model, so it learns *your* version of each tag; asking for the same tags at generation time pulls the style harder. The result goes to `~/.local/share/maniamap/loras/<name>`.
 - **No GPU? Two ways:**
   - **Train on your CPU overnight:**
