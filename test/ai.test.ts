@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { buildArgs, hq, findAiInstall } from '../src/ai/mapperatorinator';
+import { buildArgs, hq, findAiInstall, AI_DECODING } from '../src/ai/mapperatorinator';
 import { toModelDescriptors, MANIA_DESCRIPTORS } from '../src/ai/descriptors';
 import { postprocessAiMap } from '../src/ai/postprocess';
+import { aiBestOf } from '../src/ai/bestof';
 import { MAPPERS, referenceMappers, mapperFit } from '../src/ai/mappers';
-import { createBeatmap, makeNote, writeOsu, getKeys } from '../src/core/beatmap';
+import { createBeatmap, makeNote, sortNotes, writeOsu, getKeys } from '../src/core/beatmap';
+import { analyze } from '../src/automap/analysis';
 
 describe('Mapperatorinator bridge', () => {
   it('quotes Hydra values safely (spaces, quotes, backslashes)', () => {
@@ -41,6 +43,11 @@ describe('Mapperatorinator bridge', () => {
     // model choice: V32-mini is a Hydra config name, right after the script
     expect(buildArgs({ audioPath: '/tmp/a.mp3', keys: 4, model: 'v32-mini' }, '/tmp/out').slice(0, 2)).toEqual(['inference.py', '--config-name=v32-mini']);
     expect(buildArgs({ audioPath: '/tmp/a.mp3', keys: 4 }, '/tmp/out')[1]).not.toContain('config-name');
+    // calibrated V32 decoding defaults + explicit overrides
+    expect(a).toContain(`temperature=${AI_DECODING.temperature}`);
+    expect(a).toContain(`top_p=${AI_DECODING.topP}`);
+    const custom = buildArgs({ audioPath: '/tmp/a.mp3', keys: 7, temperature: 0.65, topP: 0.9, timeshiftBias: -0.2 }, '/tmp/out');
+    expect(custom).toEqual(expect.arrayContaining(['temperature=0.65', 'top_p=0.9', 'timeshift_bias=-0.2']));
   });
 
   it('picks reference mappers the model knows, fitting keys and stars', () => {
@@ -103,6 +110,67 @@ describe('AI output clean-up', () => {
     expect(r.errors).toBe(0);
     expect(validate(r.map).filter((i) => i.severity === 'error')).toHaveLength(0);
     expect(r.map.notes.find((n) => n.time === 3000)?.endTime).toBeUndefined();
+  });
+
+  it('cleans 7K..18K stream fast jacks (unless chordjack requested), aligns LN tail staggers, and preserves timestamps under motif unification', () => {
+    // 12K map with unintended single-lane fast jacks, awkward 25 ms same-hand LN tail stagger, and repeating bars
+    const m = createBeatmap({ keys: 12, bpm: 150, offset: 0 });
+    const barMs = 1600;
+    const notes = [];
+    for (let b = 0; b < 4; b++) {
+      for (let s = 0; s < 8; s++) {
+        const t = b * barMs + s * 200;
+        // Inject a 70 ms same-lane fast jack at s=2 -> s=2+70ms and a 25 ms LN stagger on beat 0
+        if (s === 0) notes.push(makeNote(t, (b * 2) % 6, t + 175));
+        else notes.push(makeNote(t, ((b * 3 + s) % 12)));
+        if (s === 3) notes.push(makeNote(t + 70, ((b * 3 + s) % 12)));
+      }
+    }
+    m.notes = sortNotes(notes);
+    const origTimes = m.notes.map((n) => n.time);
+
+    const cleaned = postprocessAiMap(writeOsu(m), { keys: 12, stars: 4.5 });
+    expect(cleaned.errors).toBe(0);
+    expect(cleaned.fastJacksMoved).toBeGreaterThan(0);
+    expect(cleaned.lnReleasesAligned).toBeGreaterThan(0);
+    expect(cleaned.map.notes.map((n) => n.time)).toEqual(origTimes);
+
+    // When user explicitly asks for style/chordjack, breakFastJacks must NOT strip requested jacks
+    const jackMode = postprocessAiMap(writeOsu(m), { keys: 12, stars: 4.5, requestedTags: ['style/chordjack'], alignMotifs: false });
+    expect(jackMode.fastJacksMoved).toBe(0);
+  });
+
+  it('aiBestOf ranks candidates by combined audio quality, Ranked/Tourney alignment, and kinematics', async () => {
+    const sr = 22050, pcm = new Float32Array(sr * 8);
+    const beat = 60 / 150;
+    for (let i = 0; i < pcm.length; i++) {
+      const t = i / sr, ph = (t % (beat / 2)) / (beat / 2);
+      pcm[i] = Math.exp(-ph * 18) * Math.sin(2 * Math.PI * 220 * t) * 0.7;
+    }
+    const an = analyze(pcm, sr);
+    const makeCand = (mirrored: boolean) => {
+      const m = createBeatmap({ keys: 4, bpm: 150, offset: 0 });
+      const ns = [];
+      for (let b = 0; b < 4; b++) {
+        for (let s = 0; s < 8; s++) {
+          const t = b * 1600 + s * 200;
+          const col = mirrored ? (b % 2 === 0 ? s % 4 : 3 - (s % 4)) : ((b * 3 + s * 2) % 4);
+          ns.push(makeNote(t, col));
+        }
+      }
+      m.notes = sortNotes(ns);
+      return writeOsu(m);
+    };
+    const badOsu = makeCand(false);
+    const goodOsu = makeCand(true);
+    let idx = 0;
+    const picked = await aiBestOf(2, { audioPath: 'x', keys: 4, seed: 1 }, 3.5, {
+      start: () => ({ done: Promise.resolve({ osuText: idx++ === 0 ? badOsu : goodOsu, log: [] }) }),
+      post: (txt) => postprocessAiMap(txt, { keys: 4, stars: 3.5, alignMotifs: false }),
+      analyze: () => an,
+    });
+    expect(picked.picked).toBe(1);
+    expect(picked.scores[1]).toBeGreaterThan(picked.scores[0]);
   });
 });
 

@@ -46,6 +46,8 @@ import { IS_WINDOWS, scriptCommand, openUrl, killTree, installerCommand, RELEASE
 import { runChecks, formatChecks } from './doctor';
 import { saveConfig } from './config';
 import { defaultAiDir } from './ai/mapperatorinator';
+
+process.stdout.on('error', (err: NodeJS.ErrnoException) => { if (err.code === 'EPIPE') process.exit(0); });
 import { defaultMugDir } from './ai/mug';
 import { detectAttacks } from './automap/attacks';
 import { generateSoundDriven } from './automap/sounddriven';
@@ -147,6 +149,8 @@ AI mapper (Mapperatorinator; set it up with: maniamap setup ai, or in the app):
                                     best fit for the keys and stars among ranked mania mappers)
            [--lookback 0.2 --lookahead 0.7]  inference window (Mapperatorinator's own default,
                                     0.5 / 0.4, leaves seconds without notes on dense charts)
+           [--temp 0.78 --top-p 0.85 --timeshift-bias 0]  V32 decoding sampling controls
+           [--no-align-motifs]      disable kinematics-guarded long-range phrase motif unification
   ai-mappers [--keys N --stars X]   reference mappers the AI knows (for --mapper)
 
 MuG Diffusion (osu!mania 4K; set it up with: maniamap setup mug;
@@ -594,6 +598,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
           : typeof body.lora === 'string' && body.lora ? resolveLora(body.lora) : undefined,
         mapperId: Number.isFinite(Number(body.mapperId)) && Number(body.mapperId) > 0 ? Number(body.mapperId) : undefined,
         model: body.model === 'v32-mini' ? 'v32-mini' : 'v32',
+        temperature: body.temperature !== undefined ? Number(body.temperature) : undefined,
+        topP: body.topP !== undefined ? Number(body.topP) : undefined,
+        timeshiftBias: body.timeshiftBias !== undefined ? Number(body.timeshiftBias) : undefined,
       };
       opts.stars = modelStars(keys, opts.stars!, !!opts.mapperId);
       const sj: ServerJob = { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now() };
@@ -905,6 +912,7 @@ async function runAi(input: string, a: Args) {
     mapperId: resolveMapperArg(a.mapper === 'none' ? undefined : a.mapper ?? (aiDefaultsFor(keys).mapper === 'auto' ? 'auto' : undefined), keys, num(a, 'model-stars') ?? rebirthToOfficial(num(a, 'stars', 3.5)!, num(a, 'ln', 0.1))),
     title: (a.title as string) ?? basename(input, extname(input)), artist: a.artist as string,
     lookback: num(a, 'lookback'), lookahead: num(a, 'lookahead'),
+    temperature: num(a, 'temp'), topP: num(a, 'top-p'), timeshiftBias: num(a, 'timeshift-bias'),
   };
   if (typeof a.timing === 'string') {
     // only the red lines of that map, in a complete file (the AI rejects files with missing fields)
@@ -943,12 +951,21 @@ async function runAi(input: string, a: Args) {
   if (candidates > 1) console.log(`best of ${candidates}: the model runs ${candidates} times and the chart with the best quality score is kept`);
   const { best: post, scores, picked } = await aiBestOf(candidates, opts, target, {
     start: (o) => { job = runMapperatorinator(o, onLine, install); return job; },
-    post: (text) => postprocessAiMap(text, { keys, stars: +target.toFixed(1), audioFilename: basename(input), title: opts.title, artist: opts.artist, requestedTags: opts.descriptors }),
-    log: (l) => { if (/quality/.test(l)) console.log(`\n${l}`); }, analyze: () => audioAnalysis(input),
+    post: (text) => postprocessAiMap(text, {
+      keys, stars: +target.toFixed(1), audioFilename: basename(input), title: opts.title, artist: opts.artist,
+      requestedTags: opts.descriptors, alignMotifs: !a['no-align-motifs'],
+    }),
+    log: (l) => { if (/quality|score/.test(l)) console.log(`\n${l}`); }, analyze: () => audioAnalysis(input),
   }).catch((e: Error) => die(e.message));
   console.log('');
-  if (scores.length) console.log(`kept candidate ${picked + 1} of ${scores.length} (quality ${scores.map((q) => q.toFixed(2)).join(', ')})`);
+  if (scores.length) console.log(`kept candidate ${picked + 1} of ${scores.length} (score ${scores.map((q) => q.toFixed(2)).join(', ')})`);
   if (post.removedOverlaps) console.log(`removed ${post.removedOverlaps} overlapping notes`);
+  const postNotes = [
+    post.fastJacksMoved ? `${post.fastJacksMoved} stream jacks re-homed` : '',
+    post.lnReleasesAligned ? `${post.lnReleasesAligned} LN tail staggers aligned` : '',
+    post.motifBarsReused ? `${post.motifBarsReused} repeating bars motif-unified` : '',
+  ].filter(Boolean);
+  if (postNotes.length) console.log(`post-process: ${postNotes.join(' · ')}`);
   const got = starRating(post.map).stars;
   console.log(`AI result: ${got.toFixed(2)} stars (target ${target.toFixed(2)})`);
   if (a.fit && Math.abs(got - target) > 0.1) {

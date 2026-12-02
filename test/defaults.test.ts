@@ -39,4 +39,11 @@ describe('AI defaults per key count', () => {
     expect(modelStars(7, 4.75, false)).toBeCloseTo(4.75 + 0.2);
     expect(modelStars(7, 7, false)).toBeCloseTo(7);
   });
+
+  it('calibrates 1K and 2K downward where V32 overshoots star rating', () => {
+    expect(aiDefaultsFor(1).mapper).toBe('none');
+    expect(aiDefaultsFor(2).mapper).toBe('none');
+    expect(modelStars(1, 3.5, false)).toBeCloseTo(2.5);
+    expect(modelStars(2, 3.5, false)).toBeCloseTo(2.5);
+  });
 });

@@ -3,6 +3,7 @@ import { LoopGuard } from '../core/guard';
 import type { Analysis } from '../automap/analysis';
 import { detectOnsets } from '../automap/analysis';
 import { chartQuality } from '../automap/quality';
+import { analyzeKinematics } from '../analysis/kinematics';
 import type { AiOptions, AiJob } from './mapperatorinator';
 
 /** seeds of the candidates are this far apart */
@@ -44,9 +45,14 @@ export async function aiBestOf<P extends { map: Beatmap }>(n: number, opts: AiOp
     log(`candidate ${k + 1}/${cap}`);
     const res = await o.start({ ...opts, seed: base + k * SEED_STEP }).done;
     const p = o.post(res.osuText);
-    const q = chartQuality(p.map, an, targetStars, { onsets }).total;
+    const cq = chartQuality(p.map, an, targetStars, { onsets }).total;
+    const kin = analyzeKinematics(p.map);
+    // Combine audio-sync/star-fit quality with purely objective hand kinematics & 2K cyclic flow
+    // (never imports standalone Feel-Scoring; keeps onset sync & star accuracy primary while favoring
+    // cleaner, higher-flow, lower-squeeze candidates across 1K..18K).
+    const q = cq + 0.01 * kin.kinematicsScore + 0.004 * kin.flowScore;
     scores.push(q);
-    log(`candidate ${k + 1}/${cap}: quality ${q.toFixed(2)}`);
+    log(`candidate ${k + 1}/${cap}: score ${q.toFixed(2)} (quality ${cq.toFixed(2)}, kin ${kin.kinematicsScore.toFixed(1)}, flow ${kin.flowScore.toFixed(1)})`);
     if (!best || q > scores[picked]) { best = p; picked = k; }
   }
   return { best: best!, scores, picked };
