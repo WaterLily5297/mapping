@@ -660,6 +660,15 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .feel-spots button { min-width: 0; }
 .feel-spots button span { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .feel-badge { font-variant-numeric: tabular-nums; font-weight: 600; }
+.analysis-card { margin-top: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.analysis-card > summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 6px; }
+.analysis-card > summary::-webkit-details-marker { display: none; }
+.analysis-card > summary::before { content: "▸"; font-size: 11px; color: var(--muted); transition: transform .12s ease; }
+.analysis-card[open] > summary::before { transform: rotate(90deg); }
+.analysis-card > :not(summary) { margin-top: 6px; }
+.kin-legend { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 11px; color: var(--muted); }
+.kin-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.kin-legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
 /* Workbench: synced spectrogram + stereo-pan overlay, collision audition, playable draft fork */
 .vibe-spectro { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
 .spec-canvas { display: block; width: 100%; height: 180px; border-radius: 4px; background: #000; cursor: crosshair; }

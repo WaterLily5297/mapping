@@ -5,6 +5,7 @@ import { gridTicks, tickColor, snapTime, stepTime, redLineAt, svAt } from '../co
 import type { AudioPlayer } from './audio';
 import { type PatternResult, PATTERN_INFO } from '../analysis/patterns';
 import { type FeelSummary, feelColor, HOTSPOT_LABEL } from '../analysis/feelsummary';
+import type { KinematicsReport } from '../analysis/kinematics';
 
 export type Mode = 'select' | 'note' | 'hold';
 
@@ -53,6 +54,9 @@ export class Editor {
    *  hotspot marks beside the lanes; display only, never used to edit notes */
   feel: FeelSummary | null = null;
   showFeel = true;
+  /** read-only Hand Kinematics & 2K Cyclic Flow overlay (display only, never edits notes) */
+  kinematics: KinematicsReport | null = null;
+  showKinematics = false;
   /** recurring-phrase occurrences marked on the overview strip (left edge), coloured per family */
   phraseMarks: { t0: number; t1: number; color: string; dim?: boolean }[] = [];
   /** Compose: a waveform inside the lanes (envelope, ENVELOPE_MS per value), behind the notes */
@@ -654,8 +658,80 @@ export class Editor {
       }
     }
 
-    // notes
+    // read-only Hand Kinematics & Cyclic Geometric Flow overlay (drawn behind notes so readability stays crisp)
     const nh = this.noteH;
+    if (this.showKinematics && this.kinematics) {
+      const kin = this.kinematics;
+      ctx.save();
+      // 1. Hidden quasi-linear anchors: subtle amber rail along the anchor column
+      for (const a of kin.hiddenAnchors) {
+        if (a.t1 < tBottom - 50 || a.t0 > tTop + 50 || a.column >= K) continue;
+        const x0 = fx + a.column * cw;
+        const y0 = this.timeToY(a.t0, now) - nh / 2;
+        const y1 = this.timeToY(a.t1, now) - nh / 2;
+        ctx.fillStyle = a.hidden ? 'rgba(245, 158, 11, 0.11)' : 'rgba(245, 158, 11, 0.06)';
+        ctx.fillRect(x0 + 1, Math.min(y0, y1), cw - 2, Math.max(4, Math.abs(y0 - y1)));
+        ctx.strokeStyle = a.hidden ? 'rgba(245, 158, 11, 0.72)' : 'rgba(245, 158, 11, 0.45)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x0 + cw / 2, y0);
+        ctx.lineTo(x0 + cw / 2, y1);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // 2. Cyclic 2K geometric flow polylines (linear / parabolic / logarithmic / parallel)
+      const FLOW_COLORS: Record<'linear' | 'parabolic' | 'logarithmic' | 'parallel', string> = {
+        linear: 'rgba(56, 189, 248, 0.68)',
+        parabolic: 'rgba(192, 132, 252, 0.68)',
+        logarithmic: 'rgba(52, 211, 153, 0.68)',
+        parallel: 'rgba(251, 191, 36, 0.56)',
+      };
+      for (const seg of kin.geometricFlows.segments) {
+        if (seg.t1 < tBottom - 50 || seg.t0 > tTop + 50 || seg.points.length < 2) continue;
+        ctx.strokeStyle = FLOW_COLORS[seg.kind];
+        ctx.lineWidth = seg.cyclicWrap || seg.splitEdge ? 2.4 : 2;
+        ctx.setLineDash(seg.cyclicWrap || seg.splitEdge ? [5, 3] : []);
+        ctx.beginPath();
+        for (let pi = 0; pi < seg.points.length; pi++) {
+          const p = seg.points[pi];
+          const px = fx + (p.column + 0.5) * cw;
+          const py = this.timeToY(p.time, now) - nh / 2;
+          if (pi === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = FLOW_COLORS[seg.kind];
+        for (const p of [seg.points[0], seg.points[seg.points.length - 1]]) {
+          ctx.beginPath();
+          ctx.arc(fx + (p.column + 0.5) * cw, this.timeToY(p.time, now) - nh / 2, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // 3. Asymmetric squeeze & tight same-finger jack brackets
+      for (const s of kin.strainSpots) {
+        if (s.kind === 'hidden-anchor') continue;
+        if (s.endMs < tBottom - 50 || s.timeMs > tTop + 50 || !s.columns.length) continue;
+        const cMin = Math.max(0, Math.min(...s.columns));
+        const cMax = Math.min(K - 1, Math.max(...s.columns));
+        const x1 = fx + cMin * cw + 2;
+        const x2 = fx + (cMax + 1) * cw - 2;
+        const yBot = this.timeToY(s.timeMs, now);
+        const yTop = this.timeToY(s.endMs, now) - nh;
+        ctx.fillStyle = 'rgba(255, 95, 126, 0.14)';
+        ctx.strokeStyle = 'rgba(255, 95, 126, 0.78)';
+        ctx.lineWidth = 1.5;
+        roundRect(ctx, x1, Math.min(yTop, yBot), Math.max(6, x2 - x1), Math.max(nh + 2, Math.abs(yBot - yTop)), 4);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // notes
     const pad = Math.max(1, Math.floor(cw * 0.06));
     for (const n of this.map.notes) {
       const end = n.endTime ?? n.time;
@@ -809,6 +885,14 @@ export class Editor {
         ctx.fillStyle = feelColor(w.score);
         const y1 = yOf(w.t1);
         ctx.fillRect(W - 14, y1, 4, Math.max(1, yOf(w.t0) - y1));
+      }
+    }
+    // kinematics spots on overview (read-only): amber = hidden anchor, coral = asymmetric squeeze / jack
+    if (this.showKinematics && this.kinematics) {
+      for (const s of this.kinematics.strainSpots) {
+        ctx.fillStyle = s.kind === 'hidden-anchor' ? '#f59e0b' : '#ff5f7e';
+        const y1 = yOf(s.endMs);
+        ctx.fillRect(W - 19, y1, 3, Math.max(2, yOf(s.timeMs) - y1));
       }
     }
     // scroll speed: a line on the overview, centre = ×1, left slower, right faster (log scale)

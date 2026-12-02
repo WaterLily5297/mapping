@@ -1048,13 +1048,15 @@ function renderEditorFeel() {
   editor.feel = f;
   const score = $('feel-ed-score');
   if (!f) {
+    editor.kinematics = null;
     score.textContent = '';
     $('feel-ed-strip').replaceChildren();
     $('feel-ed-subs').innerHTML = '';
     $('feel-ed-spots').replaceChildren();
-    $('align-ed-row').textContent = '';
+    $('align-ed-row').textContent = 'Ranked / Tourney alignment';
     $('align-ed-dims').innerHTML = '';
-    $('kin-ed-row').textContent = '';
+    $('kin-ed-row').textContent = 'Hand kinematics & flow';
+    $('kin-ed-spots').replaceChildren();
     return;
   }
   score.textContent = `${f.score.toFixed(1)} / 100 · ${f.band}`;
@@ -1082,11 +1084,29 @@ function renderEditorFeel() {
   }));
   const al = evaluateTourneyAlignment(editor.map);
   const ad = al.dimensions;
-  $('align-ed-row').textContent = `Ranked / Tourney alignment: ${al.alignmentScore.toFixed(1)} / 100 · ${al.band} (dist sim ${al.rankedSimilarity.toFixed(0)}%)`;
+  $('align-ed-row').textContent = `Ranked / Tourney: ${al.alignmentScore.toFixed(1)} / 100 · ${al.band} (dist sim ${al.rankedSimilarity.toFixed(0)}%)`;
   $('align-ed-dims').innerHTML = ([['motif', ad.motifConsistency], ['readability', ad.visualReadability], ['contrast', ad.dynamicContrast], ['grammar', ad.patternGrammar]] as const)
     .map(([k, v]) => `<span class="chip">${k} ${v.toFixed(0)}</span>`).join('');
   const kin = al.kinematics, gf = kin.geometricFlows, rs = kin.regimeShare;
-  $('kin-ed-row').textContent = `Hand kinematics: ${kin.kinematicsScore.toFixed(1)} / 100 · chord/slur/split ${Math.round(rs.chord * 100)}/${Math.round(rs.slur * 100)}/${Math.round(rs.split * 100)}% · flows L${gf.linearCount}/P${gf.parabolicCount}/G${gf.logarithmicCount}/∥${gf.parallelCount} · hidden anchors ${kin.hiddenAnchors.length}`;
+  editor.kinematics = kin;
+  $('kin-ed-row').textContent = `Kinematics: ${kin.kinematicsScore.toFixed(1)} / 100 · ${Math.round(rs.chord * 100)}/${Math.round(rs.slur * 100)}/${Math.round(rs.split * 100)}% · L${gf.linearCount}/P${gf.parabolicCount}/G${gf.logarithmicCount}/∥${gf.parallelCount} · anchors ${kin.hiddenAnchors.length}`;
+  $('kin-ed-spots').replaceChildren(...kin.strainSpots.slice(0, 12).map((s) => {
+    const b = document.createElement('button');
+    const dot = document.createElement('i');
+    dot.style.background = s.kind === 'hidden-anchor' ? '#f59e0b' : '#ff5f7e';
+    const t = document.createElement('b'); t.textContent = fmtTime(s.timeMs);
+    const d = document.createElement('span'); d.textContent = s.detail;
+    b.append(dot, t, d);
+    b.title = 'Jump to spot and highlight on lanes';
+    b.addEventListener('click', () => {
+      if (!editor.showKinematics) {
+        editor.showKinematics = true;
+        $<HTMLInputElement>('kin-ed-show').checked = true;
+      }
+      editor.seek(s.timeMs);
+    });
+    return b;
+  }));
 }
 
 function renderPatternList() {
@@ -1121,6 +1141,7 @@ $('pat-min').addEventListener('input', renderPatternList);
 $('pat-filter').addEventListener('change', renderPatternList);
 $<HTMLInputElement>('pat-lane').addEventListener('change', (e) => { editor.showPatterns = (e.target as HTMLInputElement).checked; });
 $<HTMLInputElement>('feel-ed-show').addEventListener('change', (e) => { editor.showFeel = (e.target as HTMLInputElement).checked; });
+$<HTMLInputElement>('kin-ed-show').addEventListener('change', (e) => { editor.showKinematics = (e.target as HTMLInputElement).checked; });
 $('pat-select').addEventListener('click', () => {
   const r = editor.patterns ?? classifyPatterns(editor.map);
   const t = $<HTMLSelectElement>('pat-type').value as PatternType;

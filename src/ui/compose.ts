@@ -499,7 +499,8 @@ export function initCompose(d: ComposeDeps) {
     if (!(await (useMusic ? findMusic() : findSounds())) || d.audio.samples !== audio) return null;
     const currentMusic = music;
     const opts = options(sc);
-    const r = await call<{ results: GenResult[] }>({ type: 'generate', instruments: useMusic, opts, variants });
+    const alignRerank = !variants?.length && !!($<HTMLInputElement>('gen-align-rerank')?.checked);
+    const r = await call<{ results: GenResult[] }>({ type: 'generate', instruments: useMusic, alignRerank, opts, variants });
     if (d.audio.samples !== audio || instruments.checked !== useMusic || opts.keys !== getKeys(ed.map)
       || (useMusic && (currentMusic !== music || opts.learnedLanes !== learnedLanes.checked))) return null;
     return r.results.map((x) => ({ ...x, instruments: useMusic, keys: opts.keys, targetStars: opts.stars, music: useMusic ? currentMusic : null, lead: SYNC_LEAD_MS, notes: parseOsu(x.osu).notes.filter((n) => n.time >= Math.round(sc.lo + SYNC_LEAD_MS) && n.time <= sc.hi) }));
@@ -560,7 +561,7 @@ export function initCompose(d: ComposeDeps) {
       + `${s['jack-moved']} jacks moved, ${s['jack-dropped']} left out, ${s['release-shortened']} holds shortened, ${s['hold-to-tap']} holds to taps`
       + `${s['blocked-rehomed'] + s['blocked-skipped'] ? `, ${s['blocked-rehomed']} collided sounds placed (${s['blocked-skipped']} without a free lane)` : ''}`;
   };
-  const describe = (x: GenResult) => x.draft ? describeDraft(x.draft) : x.vibe2 ? describeVibe2(x.vibe2.trace) : x.vibe ? describeVibe(x.vibe.report, x.notes?.length ?? 0, x.stars) : `${x.notes?.length ?? 0} notes (★ ${x.stars.toFixed(2)} for these notes alone), direction kept ${x.report.directionSteps ? Math.round((x.report.directionKept / x.report.directionSteps) * 100) : 100}%`;
+  const describe = (x: GenResult) => x.draft ? describeDraft(x.draft) : x.vibe2 ? describeVibe2(x.vibe2.trace) : x.vibe ? describeVibe(x.vibe.report, x.notes?.length ?? 0, x.stars) : `${x.name && x.name !== 'chart' ? `${x.name} · ` : ''}${x.notes?.length ?? 0} notes (★ ${x.stars.toFixed(2)} for these notes alone), direction kept ${x.report.directionSteps ? Math.round((x.report.directionKept / x.report.directionSteps) * 100) : 100}%`;
   const describeVibe = (s: VibeResult['report'], notes: number, stars: number) => {
     const K = s.perLane.length;
     const centre = K % 2 ? `lane ${(K + 1) / 2}` : `lane ${K / 2}, left of the centre (no middle lane in ${K}K)`;
@@ -655,7 +656,7 @@ export function initCompose(d: ComposeDeps) {
         };
         const repA = mkSeg(ed.map.notes);
         const repB = mkSeg(r.notes);
-        ps.textContent = `A/B align: A ${repA.alignmentScore.toFixed(1)} vs B ${repB.alignmentScore.toFixed(1)}`;
+        ps.textContent = `A/B align: A ${repA.alignmentScore.toFixed(1)} (kin ${repA.kinematics.kinematicsScore.toFixed(0)}) vs B ${repB.alignmentScore.toFixed(1)} (kin ${repB.kinematics.kinematicsScore.toFixed(0)})`;
       }
     }
     if (expBtn) expBtn.hidden = !r.vibe2?.trace;
@@ -826,6 +827,24 @@ export function initCompose(d: ComposeDeps) {
     if (pairFitBtn && recordedPairs.length >= 3) pairFitBtn.hidden = false;
     d.status(`Recorded A/B preference #${recordedPairs.length} (winner: ${winner === 'A' ? 'Current' : 'Preview'}${tags.length ? `, tag: ${tags[0]}` : ''}).`);
   };
+  $('gen-pair-diff')?.addEventListener('click', () => {
+    if (!preview || preview.strict) return;
+    const { lo, hi } = preview.sc;
+    const cur = ed.map.notes.filter((n) => n.time >= lo - 2 && n.time <= hi + 2);
+    const nxt = preview.notes.filter((n) => n.time >= lo - 2 && n.time <= hi + 2);
+    const binMs = 4000;
+    const bins = new Map<number, number>();
+    const keyOf = (n: Note) => `${Math.round(n.time / 12)}:${n.column}:${n.endTime !== undefined ? 1 : 0}`;
+    const setA = new Set(cur.map(keyOf));
+    const setB = new Set(nxt.map(keyOf));
+    for (const n of cur) if (!setB.has(keyOf(n))) { const b = Math.floor((n.time - lo) / binMs); bins.set(b, (bins.get(b) ?? 0) + 1); }
+    for (const n of nxt) if (!setA.has(keyOf(n))) { const b = Math.floor((n.time - lo) / binMs); bins.set(b, (bins.get(b) ?? 0) + 1); }
+    let bestBin = 0, bestCnt = -1;
+    for (const [b, c] of bins) if (c > bestCnt) { bestCnt = c; bestBin = b; }
+    const targetMs = Math.max(0, lo + bestBin * binMs);
+    ed.seek(targetMs);
+    d.status(bestCnt > 0 ? `Jumped to largest A/B diff at ${d.fmtTime(targetMs)} (${bestCnt} changed notes in 4s).` : `Current (A) and Preview (B) match across ${d.fmtTime(lo)}–${d.fmtTime(hi)}.`);
+  });
   $('gen-pair-a')?.addEventListener('click', () => recordPairVote('A'));
   $('gen-pair-b')?.addEventListener('click', () => recordPairVote('B'));
   pairExportBtn?.addEventListener('click', () => {
@@ -838,7 +857,7 @@ export function initCompose(d: ComposeDeps) {
     downloadJson(`tourney-aligned-weights-${recordedPairs.length}pairs.json`, fit);
     d.status(`Calibrated alignment weights on ${fit.pairsUsed} pairs (train acc ${(fit.trainAccuracy * 100).toFixed(1)}%).`);
   });
-  for (const control of [$('gen-scope'), learnedLanes, $('gen-vibe-hold'), $('gen-vibe-from'), $('gen-vibe-engine'), $('gen-vibe-centre')].filter(Boolean)) {
+  for (const control of [$('gen-scope'), learnedLanes, $('gen-align-rerank'), $('gen-vibe-hold'), $('gen-vibe-from'), $('gen-vibe-engine'), $('gen-vibe-centre')].filter(Boolean)) {
     control.addEventListener('change', () => { clearPreview(); $('ps-list').innerHTML = ''; drawBar(); });
   }
   vibeBox.addEventListener('change', () => {

@@ -685,6 +685,23 @@ export function initStudio(deps: StudioDeps) {
       b.addEventListener('click', () => audio.seek(h.timeMs));
       return b;
     }));
+    const al = rep.alignment;
+    const alignCard = $('r-align-card');
+    if (alignCard) alignCard.hidden = !al;
+    if (al) {
+      $('r-align-sub').textContent = `Ranked / Tourney: ${al.alignmentScore.toFixed(1)} / 100 · ${al.band} · Kinematics ${al.kinematicsScore.toFixed(1)}`;
+      const ad = al.dimensions;
+      $('r-align').innerHTML = [
+        cell('Motif', ad.motifConsistency),
+        cell('Readability', ad.visualReadability),
+        cell('Contrast', ad.dynamicContrast),
+        cell('Grammar', ad.patternGrammar),
+        cell('Ranked sim', al.rankedSimilarity),
+        cell('Kinematics', al.kinematicsScore),
+      ].join('');
+      const rs = al.regimeShare, fl = al.flows;
+      $('r-kin-line').textContent = `Hand regimes chord/slur/split ${Math.round(rs.chord * 100)}/${Math.round(rs.slur * 100)}/${Math.round(rs.split * 100)}% · 2K cyclic flows L${fl.linearCount}/P${fl.parabolicCount}/G${fl.logarithmicCount}/∥${fl.parallelCount} · hidden anchors ${al.hiddenAnchorCount}`;
+    }
   };
 
   // ------------------------------------------------------------ generate

@@ -59,6 +59,16 @@ try {
     if (expected.hotspots.length) await page.locator('#feel-ed-spots button').first().click();
     await page.uncheck('#feel-ed-show');
     await page.check('#feel-ed-show');
+    // Verify Ranked/Tourney alignment & Hand Kinematics overlay toggle and clickable spots
+    assert.ok((await page.locator('#align-ed-row').textContent())!.includes('Ranked / Tourney:'), `${f.name}: align readout`);
+    assert.ok((await page.locator('#kin-ed-row').textContent())!.includes('Kinematics:'), `${f.name}: kinematics readout`);
+    await page.check('#kin-ed-show');
+    await page.uncheck('#kin-ed-show');
+    if (await page.locator('#kin-ed-spots button').count()) {
+      await page.locator('#kin-ed-spots button').first().click();
+      assert.equal(await page.locator('#kin-ed-show').isChecked(), true, `${f.name}: clicking kin spot enables lane overlay`);
+      await page.uncheck('#kin-ed-show');
+    }
     console.log(`${f.name.padEnd(13)} feel ${expected.score.toFixed(1)} (${expected.band}), ${expected.hotspots.length} hotspots, ${expected.windows.length} windows: ok`);
   }
   if (shot) {

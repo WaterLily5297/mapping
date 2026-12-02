@@ -7,6 +7,7 @@ import { stats } from '../tools/transforms';
 import { rebirthToOfficial } from '../tools/difficultyfit';
 import { analyzeShapes, shapeMixOf, type ShapeMix, type ShapeDimensions } from '../analysis/shapes';
 import { feelSummary, type FeelSummary } from '../analysis/feelsummary';
+import { evaluateTourneyAlignment, type TourneyAlignmentReport } from '../analysis/tourneyalign';
 
 export interface Report {
   osu: string;
@@ -33,6 +34,18 @@ export interface Report {
   layout?: string;
   /** standalone Feel-Scoring of the finished chart (read-only: computed after generation, never used to pick notes) */
   feel: FeelSummary;
+  /** standalone Ranked/Tourney alignment & Hand Kinematics summary (read-only) */
+  alignment: {
+    alignmentScore: number;
+    band: TourneyAlignmentReport['band'];
+    rankedSimilarity: number;
+    dimensions: TourneyAlignmentReport['dimensions'];
+    kinematicsScore: number;
+    flowScore: number;
+    hiddenAnchorCount: number;
+    regimeShare: TourneyAlignmentReport['kinematics']['regimeShare'];
+    flows: Pick<TourneyAlignmentReport['kinematics']['geometricFlows'], 'linearCount' | 'parabolicCount' | 'logarithmicCount' | 'parallelCount'>;
+  };
 }
 
 export interface PatternRow {
@@ -92,6 +105,8 @@ export function report(map: Beatmap, opts: { layout?: string } = {}): Report {
   const pr = classifyPatterns(map);
   const d = dirt(map);
   const ln = map.notes.length ? map.notes.filter(isLN).length / map.notes.length : 0;
+  const al = evaluateTourneyAlignment(map);
+  const gf = al.kinematics.geometricFlows;
   return {
     osu: writeOsu(map), stars: sr.stars, osuStars: rebirthToOfficial(sr.stars, ln), curve: [...sr.curve],
     notes: s.notes, lns: s.lns, nps: s.avgNps, peakNps: s.peakNps, lengthMs: s.lastTime, keys: s.keys,
@@ -102,6 +117,17 @@ export function report(map: Beatmap, opts: { layout?: string } = {}): Report {
     shapes: (() => { const sh = analyzeShapes(map); return { mix: shapeMixOf(sh.share), jacks: sh.share.jack, slow: sh.share.slow, dims: sh.dims }; })(),
     layout: opts.layout,
     feel: feelSummary(map),
+    alignment: {
+      alignmentScore: al.alignmentScore,
+      band: al.band,
+      rankedSimilarity: al.rankedSimilarity,
+      dimensions: al.dimensions,
+      kinematicsScore: al.kinematics.kinematicsScore,
+      flowScore: al.kinematics.flowScore,
+      hiddenAnchorCount: al.kinematics.hiddenAnchors.length,
+      regimeShare: al.kinematics.regimeShare,
+      flows: { linearCount: gf.linearCount, parabolicCount: gf.parabolicCount, logarithmicCount: gf.logarithmicCount, parallelCount: gf.parallelCount },
+    },
     stages: opts.layout === 'coop' ? (() => {
       const K = s.keys, half = K / 2;
       return [0, 1].map((p) => {

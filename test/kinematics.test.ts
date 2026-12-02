@@ -96,18 +96,21 @@ describe('Objective hand kinematics & cyclic geometric flow (1K..18K)', () => {
     expect(wrapFlow.linearCount).toBeGreaterThanOrEqual(1);
     expect(wrapFlow.cyclicWrapLinearCount).toBeGreaterThanOrEqual(1);
     expect(wrapFlow.flowCoverage).toBeGreaterThan(0.8);
+    expect(wrapFlow.segments.some((s) => s.kind === 'linear' && s.cyclicWrap && s.points.length >= 4)).toBe(true);
 
     // 2. Parabolic turning arc (0->1->2->3->2->1->0->1->2->3->2->1->0)
     const arcPattern = [0, 1, 2, 3, 2, 1, 0, 1, 2, 3, 2, 1, 0];
     const arcNotes = sortNotes(arcPattern.map((c, i) => makeNote(500 + i * 110, c)));
     const arcFlow = analyzeCyclicGeometricFlow(arcNotes, 4);
     expect(arcFlow.parabolicCount).toBeGreaterThanOrEqual(1);
+    expect(arcFlow.segments.some((s) => s.kind === 'parabolic' && s.points.length >= 5)).toBe(true);
 
     // 3. Logarithmic accelerando (geometric interval shrinkage: 280 -> 210 -> 158 -> 118 -> 88 ms)
     const logTimes = [500, 780, 990, 1148, 1266, 1354];
     const logNotes = sortNotes(logTimes.map((t, i) => makeNote(t, i % 4)));
     const logFlow = analyzeCyclicGeometricFlow(logNotes, 4);
     expect(logFlow.logarithmicCount).toBeGreaterThanOrEqual(1);
+    expect(logFlow.segments.some((s) => s.kind === 'logarithmic' && s.points.length >= 4)).toBe(true);
 
     // 4. Hollow-middle split-edge parallel layout (notes placed on outer lanes 0 & 3 in 4K)
     const splitEdgeNotes: Note[] = [];
@@ -117,6 +120,26 @@ describe('Objective hand kinematics & cyclic geometric flow (1K..18K)', () => {
     const splitFlow = analyzeCyclicGeometricFlow(splitEdgeNotes, 4);
     expect(splitFlow.parallelCount).toBeGreaterThanOrEqual(1);
     expect(splitFlow.splitEdgeParallelCount).toBeGreaterThanOrEqual(1);
+    expect(splitFlow.segments.some((s) => s.kind === 'parallel' && s.splitEdge)).toBe(true);
+
+    // 5. strainSpots surfaces clickable hidden-anchor and asymmetric-squeeze hotspots
+    const squeezeMap = createBeatmap({ keys: 4, bpm: 150, offset: 0 });
+    squeezeMap.notes = sortNotes([
+      makeNote(500, 0),
+      makeNote(740, 1),
+      makeNote(800, 0),
+      makeNote(1100, 2),
+      makeNote(1340, 3),
+      makeNote(1400, 2),
+    ]);
+    const squeezeRep = analyzeKinematics(squeezeMap);
+    expect(squeezeRep.strainSpots.some((s) => s.kind === 'asym-right')).toBe(true);
+
+    // Clean steady 10K alternating staircase must NOT flag hand-rest gaps as asymmetric squeezes
+    const clean10k = createBeatmap({ keys: 10, bpm: 180, offset: 0 });
+    clean10k.notes = sortNotes(Array.from({ length: 60 }, (_, i) => makeNote(400 + i * 83, i % 10)));
+    const clean10kRep = analyzeKinematics(clean10k);
+    expect(clean10kRep.strainSpots.filter((s) => s.kind === 'asym-right' || s.kind === 'asym-left')).toHaveLength(0);
   });
 
   it('scales cleanly and fast across 1K..18K (4,800 notes < 250 ms) and stays isolated from src/vibe/*', () => {

@@ -240,7 +240,12 @@
                 <div class="feel-strip" id="r-feel-strip" title="Local feel over time: green smooth, red rough. Click to seek"></div>
                 <div class="checks" id="r-feel"></div>
                 <div class="feel-spots" id="r-feel-spots" aria-label="Roughest spots"></div>
-                <p class="muted small">Standalone Feel-Scoring, shown for reference only. It is computed after the chart is made and never changes or picks notes.</p>
+                <details class="analysis-card" id="r-align-card">
+                  <summary><span id="r-align-sub">Ranked / Tourney &amp; Hand Kinematics</span></summary>
+                  <div class="checks" id="r-align"></div>
+                  <p id="r-kin-line" class="muted small"></p>
+                </details>
+                <p class="muted small">Standalone Feel-Scoring, Ranked/Tourney alignment &amp; Hand Kinematics (read-only). Computed after the chart is made and never changes or picks notes.</p>
               </div>
             </div>
           </div>
@@ -612,10 +617,24 @@
         <div id="feel-ed-strip" class="feel-strip" title="Local feel over time: green smooth, red rough. Click to seek"></div>
         <div id="feel-ed-subs" class="chips"></div>
         <div id="feel-ed-spots" class="feel-spots" aria-label="Roughest spots"></div>
-        <div id="align-ed-row" class="muted small" style="margin-top:6px"></div>
-        <div id="align-ed-dims" class="chips"></div>
-        <div id="kin-ed-row" class="muted small" style="margin-top:4px"></div>
-        <p class="muted small">Standalone Feel-Scoring &amp; Ranked/Tourney alignment (read-only). Updates with pattern analysis and never changes notes.</p>
+        <details class="analysis-card" open>
+          <summary><span id="align-ed-row" class="small">Ranked / Tourney alignment</span></summary>
+          <div id="align-ed-dims" class="chips"></div>
+        </details>
+        <details class="analysis-card" open>
+          <summary><span id="kin-ed-row" class="small">Hand kinematics &amp; flow</span></summary>
+          <div class="row wrap"><label class="chk"><input id="kin-ed-show" type="checkbox" /> show anchors, squeeze &amp; geometric flows on lanes</label></div>
+          <div class="kin-legend" aria-hidden="true">
+            <span><i style="background:#38bdf8"></i>linear</span>
+            <span><i style="background:#c084fc"></i>parabolic</span>
+            <span><i style="background:#34d399"></i>log</span>
+            <span><i style="background:#fbbf24"></i>parallel</span>
+            <span><i style="background:#f59e0b"></i>anchor</span>
+            <span><i style="background:#ff5f7e"></i>squeeze</span>
+          </div>
+          <div id="kin-ed-spots" class="feel-spots" aria-label="Kinematic squeeze and anchor spots"></div>
+        </details>
+        <p class="muted small">Standalone Feel-Scoring, Ranked/Tourney alignment &amp; Hand Kinematics (read-only). Updates with pattern analysis and never changes notes.</p>
         <h3>Suggested osu! user tags</h3>
         <div id="pat-tags" class="tags"></div>
         <p class="muted small">Tag rules adapted from Columnist (validated on osu! user-tag votes) plus this classifier's section analysis. Treat them as suggestions.</p>
@@ -713,11 +732,13 @@
         <div id="gen-target" class="row wrap">
           <label>★ <input id="gen-stars" type="number" min="1" max="12" step="0.1" value="4" /></label>
           <label title="How readily a lasting sound becomes a hold">holds <input id="gen-holds" type="range" min="0" max="1" step="0.05" value="0.5" /></label>
+          <label class="chk" title="Generate 3 deterministic candidates and pick the highest Ranked/Tourney + Hand Kinematics alignment score (non-Strict mode only)"><input id="gen-align-rerank" type="checkbox" /> align rerank (best of 3)</label>
         </div>
         <div class="row wrap"><button id="gen-preview">Preview</button><button id="gen-apply" class="primary">Regenerate</button><button id="gen-cancel">Clear</button></div>
         <p id="gen-note" class="muted small">Notes at the song's own sounds (to the millisecond), lanes following the sound's direction. Notes outside the scope and holds crossing its edges stay.</p>
         <div id="gen-pair-box" class="row wrap" hidden>
           <span id="gen-pair-scores" class="muted small">A/B review:</span>
+          <button id="gen-pair-diff" type="button" title="Jump to the 4-second window where Current (A) and Preview (B) differ most">Jump to diff</button>
           <button id="gen-pair-a" title="Record preference for the current chart segment (A)">Prefer Current (A)</button>
           <button id="gen-pair-b" title="Record preference for this generated preview (B)">Prefer Preview (B)</button>
           <select id="gen-pair-tag" title="Optional reason tag for preference calibration"><option value="">tag (optional)</option><option value="hand-flow">hand-flow</option><option value="readability">readability</option><option value="motif">motif</option><option value="ln-feel">ln-feel</option><option value="pacing">pacing</option></select>

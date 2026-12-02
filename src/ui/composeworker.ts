@@ -12,13 +12,14 @@ import { buildMusicMap, type MusicMap, type PartInput } from '../automap/musicma
 import { generateFromMusic, type MusicChartOptions } from '../automap/musicchart';
 import { generateVibe, VIBE_ATTACKS, type VibeOptions, type VibeSource } from '../automap/vibemapping';
 import { findSounds, placeVibe, type FoundSounds, type VibeInput, type VibeSettings } from '../vibe';
+import { rerankForTourneyAlignment } from '../analysis/tourneyalign';
 
 export type ComposeOptions = SoundDrivenOptions & Pick<MusicChartOptions, 'learnedLanes'>;
 
 export type ComposeIn =
   | { id: number; type: 'attacks'; mono: Float32Array; rate: number; left?: Float32Array; right?: Float32Array; sensitivity: number }
   | { id: number; type: 'music'; parts: PartInput[] }
-  | { id: number; type: 'generate'; instruments?: boolean; opts: ComposeOptions; variants?: { name: string; patch: Partial<ComposeOptions> }[] }
+  | { id: number; type: 'generate'; instruments?: boolean; alignRerank?: boolean; opts: ComposeOptions; variants?: { name: string; patch: Partial<ComposeOptions> }[] }
   /** Previous PR #15 Vibe Mapping v1 (kept intact for comparison) */
   | { id: number; type: 'vibe'; key: string; audio?: Omit<VibeSource, 'attacks'>[]; sensitivity: number; opts: VibeOptions }
   /** New Independent Strict Vibe Mapping v2: `inputs` sent when `key` changes, then reused across key counts */
@@ -52,17 +53,42 @@ self.onmessage = (e: MessageEvent<ComposeIn>) => {
     } else {
       if (m.instruments && !music) throw new Error('analyse the instruments first');
       if (!m.instruments && !attacks.length) throw new Error('find the song\'s sounds first');
-      const runs = m.variants?.length ? m.variants : [{ name: 'chart', patch: {} }];
-      const out = runs.map((v) => {
-        const opts = { ...m.opts, ...v.patch };
+      const runOne = (name: string, patch: Partial<ComposeOptions>) => {
+        const opts = { ...m.opts, ...patch };
         if (m.instruments) {
           const r = generateFromMusic(music!, opts);
-          return { name: v.name, osu: writeOsu(r.map), stars: r.stars, report: { ...r.report, directionKept: r.report.melodyDirectionKept, directionSteps: r.report.melodySteps } };
+          return { name, map: r.map, osu: writeOsu(r.map), stars: r.stars, report: { ...r.report, directionKept: r.report.melodyDirectionKept, directionSteps: r.report.melodySteps } };
         }
         const r = generateSoundDriven(attacks, opts);
-        return { name: v.name, osu: writeOsu(r.map), stars: r.stars, report: r.report };
-      });
-      post({ id: m.id, ok: true, results: out });
+        return { name, map: r.map, osu: writeOsu(r.map), stars: r.stars, report: r.report };
+      };
+      if (m.alignRerank && !m.variants?.length) {
+        const bw = { attack: m.opts.weights?.attack ?? 1, timbre: m.opts.weights?.timbre ?? 1, voice: m.opts.weights?.voice ?? 1 };
+        const pool = [
+          runOne('as heard', {}),
+          runOne('attack-led', { weights: { attack: bw.attack * 1.25, timbre: bw.timbre * 0.92, voice: bw.voice } }),
+          runOne('melody-led', { weights: { attack: bw.attack * 0.92, timbre: bw.timbre * 1.08, voice: bw.voice * 1.25 } }),
+        ];
+        const ranked = rerankForTourneyAlignment(pool);
+        const win = ranked.best;
+        post({
+          id: m.id,
+          ok: true,
+          results: [{
+            name: `${win.name} (best of ${pool.length} · align ${ranked.report.alignmentScore.toFixed(1)}, kin ${ranked.report.kinematics.kinematicsScore.toFixed(1)})`,
+            osu: win.osu,
+            stars: win.stars,
+            report: win.report,
+          }],
+        });
+      } else {
+        const runs = m.variants?.length ? m.variants : [{ name: 'chart', patch: {} }];
+        const out = runs.map((v) => {
+          const r = runOne(v.name, v.patch);
+          return { name: r.name, osu: r.osu, stars: r.stars, report: r.report };
+        });
+        post({ id: m.id, ok: true, results: out });
+      }
     }
   } catch (err) {
     post({ id: m.id, ok: false, error: (err as Error).message });

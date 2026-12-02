@@ -73,6 +73,16 @@ export interface HiddenAnchor {
   severity: number;
 }
 
+export interface GeometricFlowSegment {
+  kind: 'linear' | 'parabolic' | 'logarithmic' | 'parallel';
+  t0: number;
+  t1: number;
+  /** Raw lane centroids (in [0, K-1]) for each row in this flow segment, ready for canvas overlay rendering. */
+  points: { time: number; column: number }[];
+  cyclicWrap?: boolean;
+  splitEdge?: boolean;
+}
+
 export interface GeometricFlowSummary {
   linearCount: number;
   parabolicCount: number;
@@ -86,6 +96,19 @@ export interface GeometricFlowSummary {
   bestWindowShift: number;
   /** Fraction of chart transitions participating in at least one clear objective geometric flow (0..1). */
   flowCoverage: number;
+  /** Concrete detected geometric flow segments for read-only visualization & inspection. */
+  segments: GeometricFlowSegment[];
+}
+
+export interface KinematicsSpot {
+  timeMs: number;
+  endMs: number;
+  kind: 'asym-right' | 'asym-left' | 'hidden-anchor' | 'same-finger-jack';
+  hand: number;
+  columns: number[];
+  /** Normalized severity in [0, 1]. */
+  severity: number;
+  detail: string;
 }
 
 export interface KinematicsReport {
@@ -115,6 +138,8 @@ export interface KinematicsReport {
     leftHeavierCount: number;
     meanAsymmetry: number;
   };
+  /** Clickable highest-impact kinematic spots (asymmetric squeeze, hidden anchors, tight same-finger jacks). */
+  strainSpots: KinematicsSpot[];
 }
 
 const clamp = (x: number, lo: number, hi: number) => (x < lo ? lo : x > hi ? hi : x);
@@ -409,6 +434,7 @@ export function analyzeCyclicGeometricFlow(notes: readonly Note[], keys: number)
       splitEdgeParallelCount: 0,
       bestWindowShift: 0,
       flowCoverage: 0,
+      segments: [],
     };
   }
   const sorted = sortNotes([...notes]);
@@ -422,6 +448,16 @@ export function analyzeCyclicGeometricFlow(notes: readonly Note[], keys: number)
     }
   }
   for (const r of rows) r.cols.sort((a, b) => a - b);
+  const rawCentre = rows.map((r) => r.cols.reduce((s, c) => s + c, 0) / r.cols.length);
+  const segPoints = (lo: number, hi: number) => {
+    const pts: { time: number; column: number }[] = [];
+    for (let k = lo; k <= hi; k++) pts.push({ time: rows[k].t, column: +rawCentre[k].toFixed(2) });
+    return pts;
+  };
+  const segments: GeometricFlowSegment[] = [];
+  const pushSegment = (seg: GeometricFlowSegment) => {
+    if (segments.length < 160) segments.push(seg);
+  };
 
   // Track covered rows and covered transitions (edge k = transition k -> k+1) across cyclic shifts
   const linearRows = new Set<number>();
@@ -482,6 +518,13 @@ export function analyzeCyclicGeometricFlow(notes: readonly Note[], keys: number)
           if (newEdge) {
             linearCount++;
             if (hasWrappedEdge) cyclicWrapLinearCount++;
+            pushSegment({
+              kind: 'linear',
+              t0: rows[i].t,
+              t1: rows[j].t,
+              points: segPoints(i, j),
+              cyclicWrap: hasWrappedEdge || undefined,
+            });
           }
           i = j;
           continue;
@@ -516,7 +559,15 @@ export function analyzeCyclicGeometricFlow(notes: readonly Note[], keys: number)
           if (!parabolicRows.has(k)) newlyFound = true;
           parabolicRows.add(k);
         }
-        if (newlyFound) parabolicCount++;
+        if (newlyFound) {
+          parabolicCount++;
+          pushSegment({
+            kind: 'parabolic',
+            t0: rows[i].t,
+            t1: rows[i + 4].t,
+            points: segPoints(i, i + 4),
+          });
+        }
         i += 4;
         continue;
       }
@@ -551,9 +602,27 @@ export function analyzeCyclicGeometricFlow(notes: readonly Note[], keys: number)
           const isSplitEdge = shift > 0 && keys >= 4 && rawSpan0 === keys - 1 && span0 <= 2;
           if (newlyFound) {
             parallelCount++;
+            pushSegment({
+              kind: 'parallel',
+              t0: rows[i].t,
+              t1: rows[i + 2].t,
+              points: segPoints(i, i + 2),
+              splitEdge: isSplitEdge || undefined,
+            });
           }
           if (isSplitEdge) {
             splitEdgeParallelCount++;
+            const existing = segments.find((s) => s.kind === 'parallel' && s.t0 === rows[i].t && s.t1 === rows[i + 2].t);
+            if (existing) existing.splitEdge = true;
+            else if (!newlyFound) {
+              pushSegment({
+                kind: 'parallel',
+                t0: rows[i].t,
+                t1: rows[i + 2].t,
+                points: segPoints(i, i + 2),
+                splitEdge: true,
+              });
+            }
           }
           i += 2;
           continue;
@@ -576,6 +645,13 @@ export function analyzeCyclicGeometricFlow(notes: readonly Note[], keys: number)
               parallelCount++;
               shiftScore += 3;
               for (let k = r - 3; k <= r; k++) parallelRows.add(k);
+              pushSegment({
+                kind: 'parallel',
+                t0: rows[r - 3].t,
+                t1: rows[r].t,
+                points: segPoints(r - 3, r),
+                splitEdge: true,
+              });
             } else if (run > 3) {
               parallelRows.add(r);
             }
@@ -609,6 +685,12 @@ export function analyzeCyclicGeometricFlow(notes: readonly Note[], keys: number)
       if (accel || ritard) {
         logarithmicCount++;
         for (let k = i; k <= i + 3; k++) logRows.add(k);
+        pushSegment({
+          kind: 'logarithmic',
+          t0: rows[i].t,
+          t1: rows[i + 3].t,
+          points: segPoints(i, i + 3),
+        });
         i += 3;
         continue;
       }
@@ -618,6 +700,7 @@ export function analyzeCyclicGeometricFlow(notes: readonly Note[], keys: number)
 
   const covered = new Set<number>([...linearRows, ...parabolicRows, ...logRows, ...parallelRows]);
   const flowCoverage = rows.length > 1 ? +(covered.size / rows.length).toFixed(4) : 0;
+  segments.sort((a, b) => a.t0 - b.t0);
 
   return {
     linearCount,
@@ -628,6 +711,7 @@ export function analyzeCyclicGeometricFlow(notes: readonly Note[], keys: number)
     splitEdgeParallelCount,
     bestWindowShift,
     flowCoverage,
+    segments,
   };
 }
 
@@ -663,6 +747,7 @@ export function analyzeKinematics(map: Beatmap): KinematicsReport {
   let asymStrainSum = 0, asymStrainN = 0;
   let tripletTotal = 0, rightHeavier = 0, leftHeavier = 0, asymRatioSum = 0;
   const components: HandMicroComponent[] = [];
+  const rawSpots: KinematicsSpot[] = [];
 
   for (let h = 0; h < nHands; h++) {
     const ns = handNotes[h];
@@ -687,10 +772,12 @@ export function analyzeKinematics(map: Beatmap): KinematicsReport {
       const prev = handDrops[handDrops.length - 1];
       if (!prev || n.time - prev.time > 6) handDrops.push({ time: n.time, col: n.column });
     }
+    const tripletMaxGap = Math.min(340, Math.max(200, medianIoi * 2.4));
     for (let i = 2; i < handDrops.length; i++) {
       const dtL = handDrops[i - 1].time - handDrops[i - 2].time;
       const dtR = handDrops[i].time - handDrops[i - 1].time;
-      if (dtL > 500 || dtR > 500) continue;
+      // Skip hand-rest phrase boundaries (e.g. while the other hand sweeps a long roll)
+      if (dtL > tripletMaxGap || dtR > tripletMaxGap) continue;
       const tri = classifyHandTriplet(
         h,
         handDrops[i - 2].time,
@@ -704,9 +791,25 @@ export function analyzeKinematics(map: Beatmap): KinematicsReport {
       tripletTotal++;
       if (tri.dtRight < tri.dtLeft - 4) rightHeavier++;
       else if (tri.dtLeft < tri.dtRight - 4) leftHeavier++;
-      asymRatioSum += Math.max(tri.asymmetryRatio, 1 / Math.max(1e-4, tri.asymmetryRatio));
-      asymStrainSum += Math.max(tri.leftStrain, tri.rightStrain);
+      const peakAsym = Math.max(tri.asymmetryRatio, 1 / Math.max(1e-4, tri.asymmetryRatio));
+      const peakStrain = Math.max(tri.leftStrain, tri.rightStrain);
+      asymRatioSum += peakAsym;
+      asymStrainSum += peakStrain;
       asymStrainN++;
+      if (peakAsym >= 1.5 && peakStrain >= 1.15) {
+        const rightTighter = tri.dtRight < tri.dtLeft;
+        const sev = +clamp((peakStrain - 0.9) / 3.5 + (peakAsym - 1.4) * 0.14, 0.15, 1).toFixed(3);
+        const cols = [handDrops[i - 2].col, handDrops[i - 1].col, handDrops[i].col];
+        rawSpots.push({
+          timeMs: tri.t0,
+          endMs: tri.t2,
+          kind: rightTighter ? 'asym-right' : 'asym-left',
+          hand: h,
+          columns: cols,
+          severity: sev,
+          detail: `${rightTighter ? 'right squeeze' : 'left squeeze'} ${Math.round(dtL)}→${Math.round(dtR)}ms (${peakAsym.toFixed(1)}× · ${tri.label})`,
+        });
+      }
     }
 
     // 2. One-hand temporal clustering: segment by long pauses (> max(360ms, 2.2 * medianIoi)),
@@ -757,6 +860,42 @@ export function analyzeKinematics(map: Beatmap): KinematicsReport {
   const anchorNotesTotal = hiddenAnchors.reduce((s, a) => s + a.count * a.severity, 0);
   const hiddenAnchorLoad = sorted.length > 0 ? +clamp(anchorNotesTotal / Math.max(12, sorted.length * 0.35), 0, 1).toFixed(4) : 0;
 
+  for (const a of hiddenAnchors) {
+    if (a.hidden || a.severity >= 0.45) {
+      rawSpots.push({
+        timeMs: a.t0,
+        endMs: a.t1,
+        kind: 'hidden-anchor',
+        hand: a.hand,
+        columns: [a.column],
+        severity: +clamp(a.severity, 0.2, 1).toFixed(3),
+        detail: `${a.hidden ? 'hidden' : 'quasi-linear'} anchor col ${a.column + 1} (${a.count} hits · ~${Math.round(a.meanGapMs)}ms · R²=${a.r2.toFixed(2)})`,
+      });
+    }
+  }
+  for (const comp of components) {
+    if (comp.kind === 'same-finger-jack' && comp.asymmetricStrain >= 1.5) {
+      rawSpots.push({
+        timeMs: comp.t0,
+        endMs: comp.t1,
+        kind: 'same-finger-jack',
+        hand: comp.hand,
+        columns: comp.columns,
+        severity: +clamp(comp.asymmetricStrain / 3.8, 0.2, 1).toFixed(3),
+        detail: `same-finger jack col ${comp.columns[0] + 1} (${comp.size} notes · min ${Math.round(Math.min(...comp.gapsMs))}ms)`,
+      });
+    }
+  }
+  // Deduplicate overlapping spots of the same kind within 350 ms, keeping the highest-severity instance
+  rawSpots.sort((a, b) => b.severity - a.severity || a.timeMs - b.timeMs);
+  const strainSpots: KinematicsSpot[] = [];
+  for (const s of rawSpots) {
+    if (strainSpots.length >= 16) break;
+    const dup = strainSpots.some((k) => k.kind === s.kind && k.hand === s.hand && Math.abs(k.timeMs - s.timeMs) < 350);
+    if (!dup) strainSpots.push(s);
+  }
+  strainSpots.sort((a, b) => a.timeMs - b.timeMs);
+
   // 4. Cyclic-replicated 2K-lane / K-width geometric flow analysis
   const geometricFlows = analyzeCyclicGeometricFlow(sorted, K);
 
@@ -799,5 +938,6 @@ export function analyzeKinematics(map: Beatmap): KinematicsReport {
       leftHeavierCount: leftHeavier,
       meanAsymmetry: tripletTotal > 0 ? +(asymRatioSum / tripletTotal).toFixed(3) : 1,
     },
+    strainSpots,
   };
 }
