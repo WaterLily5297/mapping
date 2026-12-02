@@ -178,6 +178,62 @@
             </div>
           </div>
           <div class="field">
+            <div class="field-head"><span>Generation scope <span class="ja" lang="ja" aria-hidden="true">生成範囲</span></span></div>
+            <div class="seg" id="st-gen-mode">
+              <button data-mode="whole" class="on" type="button">Whole song</button>
+              <button data-mode="parts" type="button" title="Split the song into custom sections, choose per-section patterns, strict NPS/chord constraints, reference charts, and regenerate any single section cleanly">Part by part (Sections)</button>
+            </div>
+          </div>
+          <div class="sections-panel" id="st-sections-panel" hidden>
+            <div class="sec-toolbar">
+              <button class="ghost small" id="st-sec-auto" type="button" title="Auto-detect sections from Audio Intelligence and musical breaks">Auto-detect</button>
+              <button class="ghost small" id="st-sec-split-now" type="button" title="Split whichever section the audio playhead is currently inside">Split at playhead</button>
+              <button class="ghost small" id="st-sec-add-range" type="button" title="Add a custom manual time range">+ Add range</button>
+              <label class="ghost small" title="Load a local .osu or .osz reference chart to borrow its pattern mix, NPS bounds, chords, and LN share">Ref chart…<input id="st-sec-ref-file" type="file" accept=".osu,.osz" hidden /></label>
+            </div>
+            <div class="sec-ref-bar" id="st-sec-ref-bar" hidden>
+              <div class="hint" id="st-sec-ref-info"></div>
+              <div class="sec-ref-acts">
+                <button class="ghost tiny" id="st-sec-ref-apply-one" type="button">Apply to selected</button>
+                <button class="ghost tiny" id="st-sec-ref-apply-all" type="button">Apply to all</button>
+              </div>
+            </div>
+            <div class="sec-list" id="st-sec-list"></div>
+            <div class="sec-editor" id="st-sec-editor" hidden>
+              <div class="sec-ed-head">
+                <input id="st-sec-name" type="text" placeholder="Section name" />
+                <button class="secondary small" id="st-sec-regen-one" type="button" disabled title="Regenerate ONLY this section and stitch seamlessly into the current chart">↻ Regen this part</button>
+              </div>
+              <div class="sec-ed-times">
+                <label>Start <input id="st-sec-start" type="text" placeholder="0:00.0" /></label>
+                <label>End <input id="st-sec-end" type="text" placeholder="0:24.0" /></label>
+                <label>Target ★ <input id="st-sec-stars" type="number" min="0.5" max="12.5" step="0.05" /></label>
+                <span class="hint" id="st-sec-msd"></span>
+              </div>
+              <div class="sec-pat-row">
+                <div class="sec-pat-col">
+                  <label>Pattern &amp; Skillset
+                    <select id="st-sec-pattern"></select>
+                  </label>
+                  <p class="hint" id="st-sec-pat-desc"></p>
+                  <label>Extra V32 tags <input id="st-sec-tags" type="text" placeholder="e.g. expression/high contrast" /></label>
+                </div>
+                <div class="sec-preview-box">
+                  <canvas id="st-sec-preview" width="152" height="110" title="Live key-pattern example for the current key count"></canvas>
+                  <span class="hint">Pattern example</span>
+                </div>
+              </div>
+              <div class="sec-constraints">
+                <label title="Guaranteed minimum NPS inside this section (leave blank for natural)">Min NPS <input id="st-sec-min-nps" type="number" min="0.5" max="45" step="0.5" placeholder="auto" /></label>
+                <label title="Strict maximum NPS ceiling inside this section (leave blank for natural)">Max NPS <input id="st-sec-max-nps" type="number" min="0.5" max="55" step="0.5" placeholder="auto" /></label>
+                <label title="Minimum chord size on strong downbeats (1..K)">Min chord <input id="st-sec-min-chord" type="number" min="1" max="18" step="1" placeholder="1" /></label>
+                <label title="Hard maximum simultaneous notes per row (1..K)">Max chord <input id="st-sec-max-chord" type="number" min="1" max="18" step="1" placeholder="auto" /></label>
+                <label title="Target long-note percentage (0–100%)">LN % <input id="st-sec-ln" type="number" min="0" max="100" step="5" placeholder="auto" /></label>
+                <label class="chk" title="Allow fast same-column jacks inside this section and across its entry seam"><input id="st-sec-jacks" type="checkbox" /> Allow fast jacks</label>
+              </div>
+            </div>
+          </div>
+          <div class="field">
             <div class="field-head"><span>Style <span class="ja" lang="ja" aria-hidden="true">配置</span></span></div>
             <div class="styles" id="st-styles"></div>
           </div>

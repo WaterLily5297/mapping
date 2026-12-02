@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Part-by-part (section-by-section) chart generation, live visual pattern examples, reference chart profiling, strict per-section constraints, and clean seam stitching (1K–18K).**
+  - Added `src/ai/sections.ts` and Studio **Part by part (Sections)** mode (`src/ui/sectionpanel.ts`, `index.html`, `src/ui/studio.ts`, `src/ui/worker.ts`, `/api/ai/jobs`, `/api/ai/cues`, CLI `--sections` / `--sections-file` / `--regen-section --base`):
+    - Auto-plans editable sections from Audio Intelligence sections and detected musical breaks (`MusicCues.breaks`), turning clear breaks into `Break / Rest` sections so V32 rests cleanly where the music breaks; users can also split at the playhead, split/merge sections, add custom ranges, or type exact `m:ss` boundaries.
+    - Provides 12 specific, plain-English pattern presets (`Auto`, `Clean Stream`, `Jumpstream`, `Handstream`, `Chordjack`, `Tech / Splits & Snaps`, `Bursts & Fills`, `LN Hybrid`, `Full LN`, `Inverse LN`, `Stamina / Speed`, `Break / Rest`) backed by existing pattern engines & validated V32 descriptors, with a live HiDPI **1K–18K visual key-pattern example preview** right inside the section editor.
+    - Supports loading any local `.osu`/`.osz` **reference chart** (`analyzeReferenceChart`, `settingsFromReference`, CLI `--ref`) to borrow its measured `XXY SR`, `MSD`, NPS bounds, chord caps, LN share, shape mix, and style tags per section or song-wide.
+    - Enforces strict per-section generation constraints (`Min NPS`, `Max NPS`, `Min Chord`, `Max Chord`, `LN %`, `Allow fast jacks`, CLI `--min-nps` / `--max-nps` / `--min-chord` / `--max-chord`) cleanly inside `[t0, t1)` across `1K–18K` without disturbing outside notes.
+    - Supports regenerating **one section** while keeping all other sections untouched, with clean seam stitching (`stitchSections`: trims crossing LN tails with a safe release gap, removes seam overlaps, eliminates unintentional cross-seam fast jacks without moving timestamps, and preserves snap alignment).
+- **Fixed AI V32 generation quality regressions.**
+  - Fixed invalid V32 descriptor names (`style/ln`, `style/stream`, `style/tech`, `style/hybrid`, `style/rice`) in `src/automap/songceiling.ts` and stopped default V32 runs from auto-injecting negative-only `avoid` descriptors that forced `cfg_scale = 1.5` without positive targets.
+  - Replaced blind column-0 chord trimming in `enforceSectionCeilings` with jack-free, hand-balanced surviving-note selection (`1K–18K`), restricted automatic V32 post-process trimming to over-stuffed `Calm` sections guarded by objective cleanliness & hand kinematics, fixed LN hold transfer overlaps in `src/ai/forcepatterns.ts`, and relaxed whole-song `fitDifficulty` mutating V32 charts already within tolerance.
+
 ## 1.11.0 — 2026-12-02
 
 - **AI Advanced Settings.** Studio's AI options, and `maniamap ai --advanced settings.json`, steer generation with separate controls:

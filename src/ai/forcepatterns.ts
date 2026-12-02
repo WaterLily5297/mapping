@@ -108,9 +108,26 @@ export function forcePatterns(map: Beatmap, o: PatternForce): { map: Beatmap; re
     ...(o.mix ? { coherent: true, shapeMix: shapeFamilyWeights(o.mix) } : {}),
   }) : [];
   const out: Note[] = [];
+  // Track next note start per column so transferred holds never overlap subsequent notes on the same column
+  const nextStartAt = (rowIdx: number, col: number): number => {
+    for (let k = rowIdx + 1; k < rowsN.length; k++) {
+      if (placed[k].includes(col)) return rowsN[k][0].time;
+    }
+    return Infinity;
+  };
   rowsN.forEach((r, i) => {
-    const holds = r.filter((n) => n.endTime !== undefined).map((n) => n.endTime!);
-    placed[i].forEach((col, j) => out.push({ ...r[Math.min(j, r.length - 1)], column: col, endTime: holds[j] }));
+    const holds = r.filter((n) => n.endTime !== undefined).map((n) => n.endTime!).sort((a, b) => b - a);
+    const beat = beatAt(r[0].time);
+    const minGap = Math.max(40, Math.round(beat / 8));
+    placed[i].forEach((col, j) => {
+      let endTime: number | undefined = holds[j];
+      if (endTime !== undefined) {
+        const limEnd = nextStartAt(i, col) - minGap;
+        if (endTime > limEnd) endTime = limEnd;
+        if (endTime - r[0].time < 60) endTime = undefined;
+      }
+      out.push({ ...r[Math.min(j, r.length - 1)], column: col, endTime });
+    });
   });
   const next = cloneBeatmap(map);
   next.notes = sortNotes(out.map((n) => (n.endTime === undefined ? (({ endTime: _e, ...x }) => x)(n) as Note : n)));

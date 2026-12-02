@@ -86,6 +86,10 @@ export interface EnforceCeilingOptions {
   targetStars?: number;
   /** Enforce song-level natural ceiling (default true). When false, still enforces quiet-section anti-stuffing. */
   respectCeiling?: boolean;
+  /** When true, only trim genuinely over-stuffed Calm/quiet sections (leaves neural AI Groove/Build/Climax patterns intact). */
+  calmOnly?: boolean;
+  /** Optional time window [lo, hi) to restrict enforcement to a single generated section. */
+  range?: { lo: number; hi: number };
   /** Strength multiplier in [0.5, 1.5] (default 1.0). */
   strength?: number;
 }
@@ -141,7 +145,7 @@ const ARCHETYPES: GenreArchetype[] = [
     ceilingBias: -0.75,
     similarArchetype: 'Calm vocal/piano ballads (~75–125 BPM): breathing phrases, sparse holds, low peak density',
     recommendedStyle: 'Clean melodic rice + sustained LNs',
-    suggestedAiTags: ['style/ln', 'style/rice'],
+    suggestedAiTags: ['style/LN mixed', 'style/mixed rice'],
     avoidAiTags: ['style/chordjack', 'style/dump', 'skillset/speedjack'],
   },
   {
@@ -157,7 +161,7 @@ const ARCHETYPES: GenreArchetype[] = [
     ceilingBias: -0.20,
     similarArchetype: 'Melodic vocal pop / anime OP (~115–155 BPM): clear verse-chorus lift, readable jumps & short bursts',
     recommendedStyle: 'Readable rice + jump accents + light LNs',
-    suggestedAiTags: ['style/hybrid', 'style/jumpstream'],
+    suggestedAiTags: ['style/generic hybrid', 'style/jumpstream'],
     avoidAiTags: ['style/dump'],
   },
   {
@@ -173,7 +177,7 @@ const ARCHETYPES: GenreArchetype[] = [
     ceilingBias: 0.05,
     similarArchetype: 'Melodic electronic / bass drops (~124–162 BPM): crisp jack/split/mini-burst drops + quiet breakdowns',
     recommendedStyle: 'Jacks / splits / mini-burst mix + breathing breakdowns',
-    suggestedAiTags: ['style/tech', 'style/hybrid'],
+    suggestedAiTags: ['skillset/tech', 'style/generic hybrid'],
     avoidAiTags: ['style/dump'],
   },
   {
@@ -189,7 +193,7 @@ const ARCHETYPES: GenreArchetype[] = [
     ceilingBias: 0.45,
     similarArchetype: 'Artcore / fast piano (~155–205 BPM): flowing streams, melodic phrasing, dramatic calm-to-climax contrast',
     recommendedStyle: 'Flowing streams + jumpstream + expressive LN breaks',
-    suggestedAiTags: ['style/stream', 'style/jumpstream'],
+    suggestedAiTags: ['skillset/streams', 'style/jumpstream'],
     avoidAiTags: ['style/chordjack'],
   },
   {
@@ -205,7 +209,7 @@ const ARCHETYPES: GenreArchetype[] = [
     ceilingBias: 0.35,
     similarArchetype: 'Drum & Bass / Breakbeat (~160–190 BPM): syncopated break bursts, agile rolls & handstream drops',
     recommendedStyle: 'Syncopated bursts + agile streams / tech',
-    suggestedAiTags: ['style/tech', 'style/stream'],
+    suggestedAiTags: ['skillset/tech', 'skillset/streams'],
     avoidAiTags: ['style/longjack'],
   },
   {
@@ -222,7 +226,7 @@ const ARCHETYPES: GenreArchetype[] = [
     similarArchetype: 'J-Rock / Metal (~145–205 BPM): driving snare/guitar energy, jumpstream choruses & clean fills',
     recommendedStyle: 'Jumpstream / handstream + punchy chord accents',
     suggestedAiTags: ['style/jumpstream', 'style/handstream'],
-    avoidAiTags: ['style/ln'],
+    avoidAiTags: ['style/LN density'],
   },
   {
     genre: 'Hardcore / Speedcore',
@@ -237,7 +241,7 @@ const ARCHETYPES: GenreArchetype[] = [
     ceilingBias: 0.75,
     similarArchetype: 'Hardcore / J-Core / Speedcore (175+ BPM): relentless kicks, high-speed streams & dense chordjack drops',
     recommendedStyle: 'High-speed streams / chordjack / heavy bursts',
-    suggestedAiTags: ['style/stream', 'style/chordjack'],
+    suggestedAiTags: ['skillset/streams', 'style/chordjack'],
     avoidAiTags: [],
   },
   {
@@ -253,7 +257,7 @@ const ARCHETYPES: GenreArchetype[] = [
     ceilingBias: 0.15,
     similarArchetype: 'Tech / syncopated electronic (~120–175 BPM): irregular accents, triplets, splits & sharp dynamic shifts',
     recommendedStyle: 'Tech splits / triplets / controlled mini-jacks',
-    suggestedAiTags: ['style/tech', 'style/hybrid'],
+    suggestedAiTags: ['skillset/tech', 'style/generic hybrid'],
     avoidAiTags: ['style/dump'],
   },
 ];
@@ -621,10 +625,61 @@ export function enforceSectionCeilings(
   let trimmedChords = 0;
   let thinnedQuietRows = 0;
 
+  // Jack-aware, hand-balanced chord note picker (works for 1K..18K, 4-hand coop on 11K..18K).
+  // Never blindly keeps notes[0] (which caused left-hand jack spam).
+  const handCount = keys > 10 ? 4 : keys === 1 ? 1 : 2;
+  const handOf = (col: number) => {
+    if (handCount === 1) return 0;
+    if (handCount === 2) return col < keys / 2 ? 0 : 1;
+    const half = Math.floor(keys / 2);
+    if (col < half) return col < Math.floor(half / 2) ? 0 : 1;
+    return (col - half) < Math.floor((keys - half) / 2) ? 2 : 3;
+  };
+  const handLoad = new Array<number>(handCount).fill(0);
+  const colLoad = new Array<number>(keys).fill(0);
+  const pickSurviving = (rNotes: Note[], cap: number, prevCols: Set<number>, nextCols: Set<number>): Note[] => {
+    const chosen: Note[] = [];
+    const pool = [...rNotes];
+    const usedHands = new Set<number>();
+    while (chosen.length < cap && pool.length) {
+      let bestIdx = 0;
+      let bestScore = -Infinity;
+      const minLoad = Math.min(...handLoad);
+      const minCol = Math.min(...colLoad);
+      for (let i = 0; i < pool.length; i++) {
+        const n = pool[i];
+        const h = handOf(n.column);
+        let sc = 0;
+        if (n.endTime !== undefined) sc += 5.0; // always keep holds
+        if (prevCols.has(n.column)) sc -= 4.0; // avoid creating a jack with previous row
+        if (nextCols.has(n.column)) sc -= 2.5; // avoid creating a jack with next row
+        if (!usedHands.has(h)) sc += 1.4; // spread surviving chord across hands
+        sc -= (handLoad[h] - minLoad) * 0.25; // keep long-run hand balance even
+        sc -= (colLoad[n.column] - minCol) * 0.35; // spread surviving columns cleanly across lanes
+        if (sc > bestScore) { bestScore = sc; bestIdx = i; }
+      }
+      const pick = pool.splice(bestIdx, 1)[0];
+      chosen.push(pick);
+      const h = handOf(pick.column);
+      usedHands.add(h);
+      handLoad[h]++;
+      colLoad[pick.column]++;
+    }
+    return chosen.sort((a, b) => a.column - b.column);
+  };
+
+  const inRange = (t: number) => !opts.range || (t >= opts.range.lo && t < opts.range.hi);
+
   // Pass 1: Chord-bloat ("Anti-Tera") & quiet-section chord cap enforcement
-  for (const r of rows) {
+  for (let ri = 0; ri < rows.length; ri++) {
+    const r = rows[ri];
+    if (!inRange(r.t)) continue;
     const sec = ceiling.sections[r.secIdx];
     if (!sec) continue;
+    if (opts.calmOnly && sec.mood !== 'Calm') {
+      for (const n of r.notes) handLoad[handOf(n.column)]++;
+      continue;
+    }
     let cap = sec.maxChordSize;
     // Right after a Climax -> Calm release transition (first 2 beats), keep it crisp & open
     if (sec.relationToPrev === 'release-drop' && r.t - sec.t0 <= beatMs * 2.2) {
@@ -639,16 +694,14 @@ export function enforceSectionCeilings(
       cap = 1;
     }
     if (r.notes.length > cap) {
-      // Preserve LNs and outer melody/bass anchor columns first; drop inner filler taps
-      const center = (keys - 1) / 2;
-      const ranked = [...r.notes].sort((a, b) => {
-        const aLn = a.endTime !== undefined ? 1 : 0;
-        const bLn = b.endTime !== undefined ? 1 : 0;
-        if (aLn !== bLn) return bLn - aLn;
-        return Math.abs(b.column - center) - Math.abs(a.column - center);
-      });
+      const prevRow = ri > 0 && r.t - rows[ri - 1].t <= 220 ? rows[ri - 1] : null;
+      const nextRow = ri + 1 < rows.length && rows[ri + 1].t - r.t <= 220 ? rows[ri + 1] : null;
+      const prevCols = new Set(prevRow ? prevRow.notes.map((n) => n.column) : []);
+      const nextCols = new Set(nextRow ? nextRow.notes.map((n) => n.column) : []);
       trimmedChords += r.notes.length - cap;
-      r.notes = ranked.slice(0, cap).sort((a, b) => a.column - b.column);
+      r.notes = pickSurviving(r.notes, cap, prevCols, nextCols);
+    } else {
+      for (const n of r.notes) handLoad[handOf(n.column)]++;
     }
   }
 
@@ -657,17 +710,24 @@ export function enforceSectionCeilings(
   for (let si = 0; si < ceiling.sections.length; si++) {
     const sec = ceiling.sections[si];
     const secRows = rows.filter((r) => r.secIdx === si);
+    if (opts.calmOnly && sec.mood !== 'Calm') {
+      for (const r of secRows) keptRows.push(r);
+      continue;
+    }
+    const activeRows = secRows.filter((r) => inRange(r.t));
+    const outsideRows = secRows.filter((r) => !inRange(r.t));
+    for (const r of outsideRows) keptRows.push(r);
     const durSec = Math.max(0.5, (sec.t1 - sec.t0) / 1000);
     // Calm sections ALWAYS enforce a strict ceiling; Groove/Build/Climax enforce their natural upper ceiling
     const secBudgetMul = sec.mood === 'Calm' ? quietScale : loudScale;
     const targetNps = Math.max(1.2, (sec.maxNps * secBudgetMul) / strength);
     const maxNotesInSec = Math.max(1, Math.round(targetNps * durSec));
-    let curNotes = secRows.reduce((s, r) => s + r.notes.length, 0);
+    let curNotes = activeRows.reduce((s, r) => s + r.notes.length, 0);
 
-    // Only thin if meaningfully above the section's justified budget (> +10%)
-    if (curNotes > maxNotesInSec * 1.10 && (sec.mood === 'Calm' || respectCeiling)) {
+    // Only thin if meaningfully above the section's justified budget (> +15%)
+    if (curNotes > maxNotesInSec * 1.15 && (sec.mood === 'Calm' || respectCeiling)) {
       // Score each row by musical importance: strong percussive/energy + on-beat + LNs stay
-      const scored = secRows.map((r, idx) => {
+      const scored = activeRows.map((r, idx) => {
         const hasLn = r.notes.some((n) => n.endTime !== undefined);
         const importance =
           (r.onBeat ? 0.42 : 0) +
@@ -677,13 +737,17 @@ export function enforceSectionCeilings(
           (r.notes.length > 1 ? 0.12 : 0);
         return { r, idx, importance };
       });
-      // First trim remaining non-LN multi-note chords to singles in over-budget quiet/groove sections
+      // First trim remaining non-LN multi-note chords to singles using jack-free, hand-balanced selection
       if (sec.mood === 'Calm' || sec.mood === 'Groove') {
         for (const item of scored) {
           if (curNotes <= maxNotesInSec) break;
           if (item.r.notes.length > 1 && !item.r.onBeat) {
+            const prevR = item.idx > 0 ? activeRows[item.idx - 1] : null;
+            const nextR = item.idx + 1 < activeRows.length ? activeRows[item.idx + 1] : null;
+            const prevCols = new Set(prevR && item.r.t - prevR.t <= 220 ? prevR.notes.map((n) => n.column) : []);
+            const nextCols = new Set(nextR && nextR.t - item.r.t <= 220 ? nextR.notes.map((n) => n.column) : []);
             const drop = item.r.notes.length - 1;
-            item.r.notes = [item.r.notes[0]];
+            item.r.notes = pickSurviving(item.r.notes, 1, prevCols, nextCols);
             curNotes -= drop;
             trimmedChords += drop;
           }
@@ -702,11 +766,11 @@ export function enforceSectionCeilings(
           thinnedQuietRows += item.r.notes.length;
         }
       }
-      for (let i = 0; i < secRows.length; i++) {
-        if (!dropSet.has(i)) keptRows.push(secRows[i]);
+      for (let i = 0; i < activeRows.length; i++) {
+        if (!dropSet.has(i)) keptRows.push(activeRows[i]);
       }
     } else {
-      for (const r of secRows) keptRows.push(r);
+      for (const r of activeRows) keptRows.push(r);
     }
   }
 

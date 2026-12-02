@@ -33,8 +33,14 @@ import { analyzeAudioProfile, type AudioProfile } from './automap/audiofeatures'
 import { estimateSongCeiling } from './automap/songceiling';
 import { aiBestOf } from './ai/bestof';
 import { advancedSession, type AdvancedAudio, type AdvancedReport } from './ai/advancedrun';
+import { extractCues } from './ai/cues';
+import {
+  analyzeReferenceChart, settingsFromReference, planSections, parseSectionsArg,
+  enforceSectionConstraints, stitchSections, getSectionPattern, fmtSectionTime,
+  type SectionSpec, type SectionConstraints, type SeamFixReport,
+} from './ai/sections';
 import { detectTiming, toTimingPoints } from './automap/tempomap';
-import { createBeatmap } from './core/beatmap';
+import { cloneBeatmap, createBeatmap } from './core/beatmap';
 import { findAiInstall, runMapperatorinator, listLoras, resolveLora, loraStoreDir, scriptsDir, type AiOptions, type AiJob } from './ai/mapperatorinator';
 import { buildDataset } from './lora/dataset';
 import { fetchManiaData, SHARDS, type Variant } from './data/fetch';
@@ -421,6 +427,10 @@ interface ServerJob {
   candidates?: { scores: number[]; picked: number };
   /** Advanced Settings: what they changed and the scores before and after */
   advanced?: AdvancedReport;
+  /** Section-by-section stitch & seam hygiene report */
+  seamFixes?: SeamFixReport;
+  /** Per-section generated stats */
+  sectionSummary?: { id: string; name: string; t0: number; t1: number; notes: number; stars: number }[];
   error?: string;
 }
 let currentJob: ServerJob | null = null;
@@ -561,6 +571,30 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         mug: { available: mug.available, problem: mug.problem },
       });
     }
+    if (path === '/api/ai/cues' && req.method === 'POST') {
+      const body = JSON.parse(await readBody(req));
+      const work = mkdtempSync(join(tmpdir(), 'maniamap-cues-'));
+      try {
+        const audioName = basename(String(body.audioName || 'audio.mp3')).replace(/[^\w.\- ]/g, '_') || 'audio.mp3';
+        const audioPath = join(work, audioName);
+        writeFileSync(audioPath, Buffer.from(String(body.audioBase64 || ''), 'base64'));
+        const audioData = advancedAudio(audioPath);
+        if (!audioData) return sendJson(res, 400, { error: 'could not decode audio (is ffmpeg installed?)' });
+        const bpm = Number(body.bpm) > 20 ? Number(body.bpm) : 140;
+        const offset = Number.isFinite(Number(body.offset)) ? Number(body.offset) : 0;
+        const cues = extractCues(audioData.mono, audioData.rate, {
+          left: audioData.left, right: audioData.right, beatMs: 60000 / bpm, beatOffsetMs: offset,
+        });
+        return sendJson(res, 200, {
+          durationMs: cues.durationMs,
+          stereo: cues.stereo,
+          cueCount: cues.cues.length,
+          breaks: cues.breaks,
+        });
+      } finally {
+        rmSync(work, { recursive: true, force: true });
+      }
+    }
     if (path === '/api/ai/jobs' && req.method === 'POST') {
       if (currentJob?.state === 'running') return sendJson(res, 409, { error: 'a generation is already running' });
       const body = JSON.parse(await readBody(req));
@@ -618,6 +652,119 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       const bodyProfile = body.audioProfile as AudioProfile | undefined;
       const bodyBpm = Number(body.bpm) > 0 ? Number(body.bpm) : undefined;
       const respectCeiling = body.respectCeiling !== false;
+      const fitTol = Math.max(0.20, Number(body.tolerance) || 0.25);
+
+      // Part-by-part (section-by-section) V32 job: generates all enabled sections sequentially (or ONE
+      // section when `onlySectionId` + `baseOsu` is provided) and stitches seams cleanly.
+      if (Array.isArray(body.sections) && body.sections.length > 0) {
+        const sections = body.sections as SectionSpec[];
+        const onlyId = typeof body.onlySectionId === 'string' ? body.onlySectionId : undefined;
+        const sj: ServerJob = { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now() };
+        currentJob = sj;
+        const pushLog = (line: string) => { sj.log.push(line); if (sj.log.length > 200) sj.log.shift(); };
+        const baseMap = typeof body.baseOsu === 'string' && body.baseOsu.trim()
+          ? parseOsu(body.baseOsu)
+          : typeof body.timingOsu === 'string' && body.timingOsu.trim()
+            ? parseOsu(body.timingOsu)
+            : createBeatmap({ keys, bpm: bodyBpm ?? 140, offset: 0, title: body.title, artist: body.artist, audioFilename: body.audioName });
+        if (getKeys(baseMap) !== keys) baseMap.difficulty.set('CircleSize', String(keys));
+        const toRun = sections.filter((s) => s.enabled !== false && (!onlyId || s.id === onlyId));
+        const slices = new Map<string, Beatmap>();
+        const sectionSummary: NonNullable<ServerJob['sectionSummary']> = [];
+        const candidates = Math.max(1, Math.min(4, Math.round(Number(body.candidates) || 1)));
+        const baseLora = body.lora === 'default'
+          ? (() => { const d = defaultLora(keys, listLoras().map((l) => l.name)); return d ? resolveLora(d) : undefined; })()
+          : typeof body.lora === 'string' && body.lora ? resolveLora(body.lora) : undefined;
+
+        const isCancelled = () => sj.state === 'cancelled';
+        (async () => {
+          for (let i = 0; i < toRun.length; i++) {
+            if (isCancelled()) return;
+            const sec = toRun[i];
+            pushLog(`Section ${i + 1}/${toRun.length}: ${sec.name} (${fmtSectionTime(sec.t0)}–${fmtSectionTime(sec.t1)}, ${sec.pattern})`);
+            if (sec.isBreak || sec.pattern === 'break') {
+              const empty = cloneBeatmap(baseMap);
+              empty.notes = [];
+              slices.set(sec.id, empty);
+              sectionSummary.push({ id: sec.id, name: sec.name, t0: sec.t0, t1: sec.t1, notes: 0, stars: 0 });
+              continue;
+            }
+            const preset = getSectionPattern(sec.pattern);
+            const secTags = [...new Set([...preset.aiTags, ...(sec.tags ?? []), ...(sec.reference?.detectedTags ?? [])])].filter(Boolean);
+            const secAvoid = [...new Set([...preset.avoidTags, ...(sec.avoid ?? [])])].filter((t) => !secTags.includes(t));
+            const secLn = sec.constraints?.lnRatio ?? preset.defaultLnRatio;
+            const secStars = Math.max(0.5, Math.min(12.5, Number(sec.stars) || Number(body.stars) || 3.5));
+            const useMapper = sec.reference?.matchedMapperId
+              ?? (secTags.length === 0 && Number.isFinite(Number(body.mapperId)) && Number(body.mapperId) > 0 ? Number(body.mapperId) : undefined);
+            const secOpts: AiOptions = {
+              audioPath, keys,
+              stars: modelStars(keys, rebirthToOfficial(secStars, secLn), !!useMapper),
+              holdNoteRatio: secLn,
+              scrollSpeedRatio: secTags.some((t) => t.startsWith('sliders/')) ? 0.5 : Number(body.sv ?? 0),
+              descriptors: secTags.length ? secTags : undefined,
+              negativeDescriptors: secAvoid.length ? secAvoid : undefined,
+              year: Number(body.year ?? 2023),
+              cfgScale: secTags.length ? 1.5 : 1,
+              seed: sec.seed ?? (body.seed !== undefined ? Number(body.seed) + i * 97 : undefined),
+              timingOsuText: typeof body.timingOsu === 'string' ? body.timingOsu : writeOsu(baseMap),
+              startTime: Math.max(0, Math.round(sec.t0)),
+              endTime: Math.round(sec.t1),
+              device: typeof body.device === 'string' ? body.device : 'auto',
+              title: typeof body.title === 'string' ? body.title : undefined,
+              artist: typeof body.artist === 'string' ? body.artist : undefined,
+              loraPath: baseLora,
+              mapperId: useMapper,
+              model: body.model === 'v32-mini' ? 'v32-mini' : 'v32',
+              temperature: body.temperature !== undefined ? Number(body.temperature) : undefined,
+              topP: body.topP !== undefined ? Number(body.topP) : undefined,
+              timeshiftBias: body.timeshiftBias !== undefined ? Number(body.timeshiftBias) : undefined,
+            };
+            const mergedAdv = sec.advanced ? { ...(body.advanced ?? {}), ...sec.advanced } : body.advanced;
+            const adv = advancedSession(mergedAdv, {
+              audio: () => advancedAudio(audioPath), sections: [{ t0: sec.t0, t1: sec.t1 }], stars: secStars, log: pushLog,
+              range: { lo: sec.t0, hi: sec.t1 },
+            });
+            adv.patch(secOpts);
+            const { best: post, all } = await aiBestOf(candidates, secOpts, secStars, {
+              start: (o) => { const j = runMapperatorinator(o, pushLog, inst); sj.job = j; return j; },
+              post: (text) => postprocessAiMap(text, {
+                keys, stars: +secStars.toFixed(1), audioFilename: body.audioName, title: secOpts.title, artist: secOpts.artist,
+                requestedTags: secOpts.descriptors, audioProfile: bodyProfile, bpm: bodyBpm,
+                respectCeiling: respectCeiling && sec.pattern !== 'chordjack',
+                range: { lo: sec.t0, hi: sec.t1 },
+              }),
+              log: pushLog, cancelled: () => sj.state === 'cancelled', analyze: () => audioAnalysis(audioPath),
+              extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
+            });
+            if (isCancelled()) return;
+            let secMap = adv.shape(post.map, all.map((p) => p.map));
+            const fin = adv.refine(secMap);
+            if (fin) secMap = fin.map;
+            const constrained = enforceSectionConstraints(secMap, sec, sec.constraints);
+            secMap = constrained.map;
+            slices.set(sec.id, secMap);
+            const inSlice = secMap.notes.filter((n) => n.time >= sec.t0 - 2 && n.time < sec.t1 - 2);
+            const sliceSr = inSlice.length >= 4 ? starRating({ ...cloneBeatmap(secMap), notes: inSlice }).stars : 0;
+            sectionSummary.push({ id: sec.id, name: sec.name, t0: sec.t0, t1: sec.t1, notes: inSlice.length, stars: +sliceSr.toFixed(2) });
+          }
+          if (isCancelled()) return;
+          const stitched = stitchSections(baseMap, slices, sections, { keepBaseOutsideSections: !!onlyId });
+          if (body.title) { stitched.map.metadata.set('Title', body.title); stitched.map.metadata.set('TitleUnicode', body.title); }
+          if (body.artist) { stitched.map.metadata.set('Artist', body.artist); stitched.map.metadata.set('ArtistUnicode', body.artist); }
+          if (body.audioName) stitched.map.general.set('AudioFilename', body.audioName);
+          sj.stars = starRating(stitched.map).stars;
+          sj.osu = writeOsu(stitched.map);
+          sj.seamFixes = stitched.seamFixes;
+          sj.sectionSummary = sectionSummary;
+          sj.state = 'done';
+        })().catch((e: Error) => {
+          sj.state = sj.state === 'cancelled' ? 'cancelled' : 'error';
+          sj.error = e.message;
+        }).finally(() => rmSync(work, { recursive: true, force: true }));
+        console.log(`AI section job ${sj.id}: ${keys}K ${toRun.length} section(s)${onlyId ? ` (regen ${onlyId})` : ''}`);
+        return sendJson(res, 200, { id: sj.id });
+      }
+
       let target = Number(body.stars ?? 3.5);
       if (bodyProfile && respectCeiling) {
         const sc = estimateSongCeiling(bodyProfile, bodyBpm ?? 140, keys);
@@ -651,16 +798,16 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       currentJob = sj;
       const pushLog = (line: string) => { sj.log.push(line); if (sj.log.length > 200) sj.log.shift(); };
       const candidates = Math.max(1, Math.min(6, Math.round(Number(body.candidates) || 1)));
+      const range = opts.startTime !== undefined || opts.endTime !== undefined ? { lo: opts.startTime ?? 0, hi: opts.endTime ?? Infinity } : undefined;
       const adv = advancedSession(body.advanced, {
-        audio: () => advancedAudio(audioPath), sections: bodyProfile?.sections, stars: target, log: pushLog,
-        range: opts.startTime !== undefined || opts.endTime !== undefined ? { lo: opts.startTime ?? 0, hi: opts.endTime ?? Infinity } : undefined,
+        audio: () => advancedAudio(audioPath), sections: bodyProfile?.sections, stars: target, log: pushLog, range,
       });
       adv.patch(opts);
       aiBestOf(candidates, opts, target, {
         start: (o) => { const j = runMapperatorinator(o, pushLog, inst); sj.job = j; return j; },
         post: (text) => postprocessAiMap(text, {
           keys, stars: +target.toFixed(1), audioFilename: body.audioName, title: opts.title, artist: opts.artist,
-          requestedTags: opts.descriptors, audioProfile: bodyProfile, bpm: bodyBpm, respectCeiling,
+          requestedTags: opts.descriptors, audioProfile: bodyProfile, bpm: bodyBpm, respectCeiling, range,
         }),
         log: pushLog, cancelled: () => sj.state === 'cancelled', analyze: () => audioAnalysis(audioPath),
         extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
@@ -669,7 +816,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         // Advanced Settings: section-wise pick and forced patterns first, so the star fit sees them
         post.map = adv.shape(post.map, all.map((p) => p.map));
         sj.stars = starRating(post.map).stars;
-        if (body.fit && Math.abs(sj.stars - target) > 0.1) {
+        if (body.fit && !range && Math.abs(sj.stars - target) > fitTol) {
           const f = fitDifficulty(post.map, target, { seed: opts.seed, loudness: loudnessFromAudio(audioPath, post.map) });
           sj.fitFrom = sj.stars;
           post.map = f.map;
@@ -678,6 +825,12 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         // Advanced Settings' edits have the last word (after the star fit, so it does not undo them)
         const fin = adv.refine(post.map);
         if (fin) { post.map = fin.map; sj.advanced = fin.report; sj.stars = starRating(post.map).stars; }
+        if (body.sectionConstraints) {
+          const rLo = range?.lo ?? 0;
+          const rHi = range?.hi ?? (bodyProfile?.durationMs ?? 1e9);
+          post.map = enforceSectionConstraints(post.map, { t0: rLo, t1: rHi, stars: target }, body.sectionConstraints as SectionConstraints).map;
+          sj.stars = starRating(post.map).stars;
+        }
         sj.osu = writeOsu(post.map);
         // checked on the final chart: forced patterns, the star fit and the edits all change it
         sj.styleCheck = checkStyle(post.map, opts.descriptors);
@@ -700,7 +853,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       }
       return sendJson(res, 200, {
         state: sj.state, seconds: Math.round((Date.now() - sj.started) / 1000), log: sj.log.slice(-12),
-        osu: sj.osu, styleCheck: sj.styleCheck, removedOverlaps: sj.removedOverlaps, stars: sj.stars, fitFrom: sj.fitFrom, candidates: sj.candidates, advanced: sj.advanced, error: sj.error,
+        osu: sj.osu, styleCheck: sj.styleCheck, removedOverlaps: sj.removedOverlaps, stars: sj.stars, fitFrom: sj.fitFrom, candidates: sj.candidates, advanced: sj.advanced, seamFixes: sj.seamFixes, sectionSummary: sj.sectionSummary, error: sj.error,
       });
     }
     return sendJson(res, 404, { error: 'unknown endpoint' });
@@ -1048,15 +1201,104 @@ async function runAi(input: string, a: Args) {
       target = sc.recommendedMaxSr;
       if (num(a, 'model-stars') === undefined) opts.stars = rebirthToOfficial(target, opts.holdNoteRatio ?? 0.1);
     }
-    if (a['fit-ceiling'] && !a['allow-overmap'] && sc.avoidAiTags.length) {
-      const reqSet = new Set(opts.descriptors ?? []);
-      const mergedAvoid = [...new Set([...(opts.negativeDescriptors ?? []), ...sc.avoidAiTags.filter((t) => !reqSet.has(t))])];
-      if (mergedAvoid.length) {
-        opts.negativeDescriptors = mergedAvoid;
-        if (!a.cfg) opts.cfgScale = Math.max(opts.cfgScale ?? 1, 1.4);
-        console.log(`  --fit-ceiling anti-dump avoid tags: ${mergedAvoid.join(', ')}`);
-      }
+  }
+  // Optional reference chart (--ref map.osu|.osz) to borrow stars, tags & strict NPS/chord constraints
+  const cliConstraints: SectionConstraints = {};
+  if (typeof a.ref === 'string' && existsSync(a.ref)) {
+    const refOsu = a.ref.endsWith('.osz')
+      ? (() => {
+          const files = unzipSync(readFileSync(a.ref as string));
+          const k = Object.keys(files).find((n) => n.endsWith('.osu'));
+          return k ? strFromU8(files[k]) : die(`no .osu inside ${a.ref}`);
+        })()
+      : readFileSync(a.ref, 'utf8');
+    const refProf = analyzeReferenceChart(refOsu);
+    const derived = settingsFromReference(refProf, keys);
+    console.log(`reference chart: ${refProf.label} · avg ${refProf.avgNps} / peak ${refProf.peakNps} NPS · LN ${Math.round(refProf.lnRatio * 100)}% · max chord ${refProf.maxChord}`);
+    if (a.stars === undefined && a.msd === undefined) {
+      target = derived.stars;
+      opts.stars = rebirthToOfficial(target, derived.constraints.lnRatio ?? opts.holdNoteRatio ?? 0.1);
     }
+    if (!opts.descriptors?.length && derived.tags.length) {
+      opts.descriptors = derived.tags;
+      if (!a.cfg) opts.cfgScale = 1.5;
+    }
+    if (a.ln === undefined && derived.constraints.lnRatio !== undefined) opts.holdNoteRatio = derived.constraints.lnRatio;
+    if (!opts.mapperId && derived.mapperId) opts.mapperId = derived.mapperId;
+    Object.assign(cliConstraints, derived.constraints);
+  }
+  if (num(a, 'min-nps') !== undefined) cliConstraints.minNps = num(a, 'min-nps');
+  if (num(a, 'max-nps') !== undefined) cliConstraints.maxNps = num(a, 'max-nps');
+  if (num(a, 'min-chord') !== undefined) cliConstraints.minChord = num(a, 'min-chord');
+  if (num(a, 'max-chord') !== undefined) cliConstraints.maxChord = num(a, 'max-chord');
+
+  // Part-by-part CLI generation: --sections auto | "0:00-0:30@4.0:stream,..." | --sections-file plan.json
+  if (typeof a.sections === 'string' || typeof a['sections-file'] === 'string') {
+    const audioData = advancedAudio(input);
+    const durMs = aiAudioProfile?.durationMs ?? (audioData ? (audioData.mono.length / audioData.rate) * 1000 : 120000);
+    const cues = audioData ? extractCues(audioData.mono, audioData.rate, { left: audioData.left, right: audioData.right, beatMs: 60000 / aiBpm }) : null;
+    let plan: SectionSpec[];
+    if (typeof a['sections-file'] === 'string') {
+      plan = JSON.parse(readFileSync(a['sections-file'], 'utf8')) as SectionSpec[];
+    } else if (a.sections === 'auto') {
+      plan = planSections({
+        durationMs: durMs, bpm: aiBpm, keys, baseStars: target,
+        audioProfile: aiAudioProfile, breaks: cues?.breaks, respectCeiling: !a['allow-overmap'],
+      });
+    } else {
+      plan = parseSectionsArg(a.sections as string, target, durMs);
+    }
+    const regenIdx = num(a, 'regen-section');
+    const baseMap = typeof a.base === 'string' && existsSync(a.base)
+      ? loadMap(a.base)
+      : opts.timingOsuText ? parseOsu(opts.timingOsuText) : createBeatmap({ keys, bpm: aiBpm, offset: 0, title: opts.title, artist: opts.artist, audioFilename: basename(input) });
+    const toRun = regenIdx !== undefined ? [plan[regenIdx - 1]].filter(Boolean) : plan.filter((s) => s.enabled !== false);
+    if (!toRun.length) die('no sections selected to generate');
+    console.log(`part-by-part AI generation: ${toRun.length} of ${plan.length} section(s)`);
+    const slices = new Map<string, Beatmap>();
+    let job: AiJob | undefined;
+    process.on('SIGINT', () => { job?.cancel(); process.exit(130); });
+    for (let i = 0; i < toRun.length; i++) {
+      const sec = toRun[i];
+      console.log(`  [${i + 1}/${toRun.length}] ${sec.name} (${fmtSectionTime(sec.t0)}–${fmtSectionTime(sec.t1)}, ${sec.pattern}, ★${sec.stars.toFixed(2)})`);
+      if (sec.isBreak || sec.pattern === 'break') {
+        const empty = cloneBeatmap(baseMap); empty.notes = [];
+        slices.set(sec.id, empty);
+        continue;
+      }
+      const preset = getSectionPattern(sec.pattern);
+      const secTags = [...new Set([...preset.aiTags, ...(sec.tags ?? []), ...(opts.descriptors ?? [])])];
+      const secAvoid = [...new Set([...preset.avoidTags, ...(sec.avoid ?? []), ...(opts.negativeDescriptors ?? [])])].filter((t) => !secTags.includes(t));
+      const secLn = sec.constraints?.lnRatio ?? preset.defaultLnRatio;
+      const secOpts: AiOptions = {
+        ...opts,
+        stars: modelStars(keys, rebirthToOfficial(sec.stars || target, secLn), !!opts.mapperId),
+        holdNoteRatio: secLn,
+        descriptors: secTags.length ? secTags : undefined,
+        negativeDescriptors: secAvoid.length ? secAvoid : undefined,
+        cfgScale: secTags.length ? Math.max(1.5, opts.cfgScale ?? 1.5) : 1,
+        startTime: sec.t0,
+        endTime: sec.t1,
+      };
+      const { best: post } = await aiBestOf(1, secOpts, sec.stars || target, {
+        start: (o) => { job = runMapperatorinator(o, () => {}, install); return job; },
+        post: (text) => postprocessAiMap(text, {
+          keys, stars: +(sec.stars || target).toFixed(1), audioFilename: basename(input), title: opts.title, artist: opts.artist,
+          requestedTags: secOpts.descriptors, audioProfile: aiAudioProfile, bpm: aiBpm,
+          respectCeiling: !a['allow-overmap'], range: { lo: sec.t0, hi: sec.t1 },
+        }),
+        log: () => {}, analyze: () => audioAnalysis(input),
+      }).catch((e: Error) => die(e.message));
+      const mergedConstraints: SectionConstraints = { ...cliConstraints, ...(sec.constraints ?? {}) };
+      const enforced = enforceSectionConstraints(post.map, sec, Object.keys(mergedConstraints).length ? mergedConstraints : undefined);
+      slices.set(sec.id, enforced.map);
+    }
+    const stitched = stitchSections(baseMap, slices, plan, { keepBaseOutsideSections: regenIdx !== undefined });
+    console.log(`stitched ${plan.length} sections: ${stitched.map.notes.length} notes, ${starRating(stitched.map).stars.toFixed(2)}★ (seam trims: ${stitched.seamFixes.lnsTrimmed} LNs, ${stitched.seamFixes.overlapsRemoved} overlaps, ${stitched.seamFixes.seamJacksMoved} seam jacks)`);
+    printInfo(stitched.map);
+    printFeel(stitched.map);
+    writeChart(stitched.map, input, (a.o as string) ?? join(dirname(input), `${basename(input, extname(input))}.${keys}k-sections.osz`));
+    return;
   }
   if (num(a, 'model-stars') === undefined) opts.stars = modelStars(keys, opts.stars!, !!opts.mapperId);
   console.log(`running Mapperatorinator ${opts.model === 'v32-mini' ? 'V32-mini' : 'V32'} mania model (${keys}K, target ${target.toFixed(2)} stars = model difficulty ${opts.stars!.toFixed(2)} osu!${opts.mapperId ? `, style of mapper ${mapperName(opts.mapperId)}` : ''}${opts.loraPath ? `, LoRA ${basename(opts.loraPath)}` : ''}${opts.descriptors ? `, ${opts.descriptors.join(', ')}` : ''})... the first run downloads the model (~0.9 GB)`);
@@ -1107,7 +1349,9 @@ async function runAi(input: string, a: Args) {
   if (postNotes.length) console.log(`post-process: ${postNotes.join(' · ')}`);
   const got = starRating(post.map).stars;
   console.log(`AI result: ${got.toFixed(2)} stars (target ${target.toFixed(2)})`);
-  if (a.fit && Math.abs(got - target) > 0.1) {
+  const cliFitTol = Math.max(0.20, num(a, 'tol') ?? num(a, 'tolerance') ?? 0.25);
+  const hasRange = opts.startTime !== undefined || opts.endTime !== undefined;
+  if (a.fit && !hasRange && Math.abs(got - target) > cliFitTol) {
     const f = fitDifficulty(post.map, target, { seed: num(a, 'seed'), loudness: loudnessFromAudio(input, post.map) });
     console.log(`  --fit: ${f.stars.toFixed(2)} stars${f.removed ? ` (removed ${f.removed} notes)` : ''}${f.added ? ` (added ${f.added} notes)` : ''}${f.reached ? '' : ' — closest clean result'}`);
     post.map = f.map;
@@ -1122,6 +1366,14 @@ async function runAi(input: string, a: Args) {
     if (done.length) console.log(`  refined: ${done.join(', ')}`);
     for (const x of r.refine.rejected) console.log(`  kept as generated (harder to play otherwise): ${x}`);
     if (r.sections) console.log(`  sections from candidates: ${r.sections.map((x) => x.candidate + 1).join(' ')}`);
+  }
+  if (Object.keys(cliConstraints).length > 0) {
+    const rLo = opts.startTime ?? 0;
+    const rHi = opts.endTime ?? (aiAudioProfile?.durationMs ?? 1e9);
+    const enforced = enforceSectionConstraints(post.map, { t0: rLo, t1: rHi, stars: target }, cliConstraints);
+    post.map = enforced.map;
+    const er = enforced.report;
+    console.log(`strict constraints: +${er.notesAddedForMinNps} min-NPS, -${er.notesTrimmedForMaxNps} max-NPS, -${er.chordNotesTrimmed}/+${er.chordNotesAdded} chords, ${er.jacksMoved} jacks moved`);
   }
   printInfo(post.map);
   printFeel(post.map);

@@ -33,6 +33,8 @@ import { rebirthToMsd, msdToRebirth, type DifficultyScale } from '../analysis/ms
 import type { AudioProfile } from '../automap/audiofeatures';
 import { estimateSongCeiling, type SongCeilingProfile } from '../automap/songceiling';
 import { bindAudioDashboardSeek, drawAudioDashboard, renderAudioChips, renderAudioSections } from './audiopanel';
+import { initSectionPanel, type SectionPanelApi } from './sectionpanel';
+import type { SectionSpec, SeamFixReport } from '../ai/sections';
 
 export interface StudioDeps {
   audio: AudioPlayer;
@@ -116,7 +118,7 @@ export function initStudio(deps: StudioDeps) {
     b.className = 'keychip';
     b.textContent = `${k}K`;
     b.dataset.k = String(k);
-    b.addEventListener('click', () => { state.keys = k; renderKeys(); renderStyles(); refreshSongCeiling(); });
+    b.addEventListener('click', () => { state.keys = k; renderKeys(); renderStyles(); refreshSongCeiling(); sectionPanel?.refreshPreview(); });
     keyBox.append(b);
   }
   const renderKeys = () => {
@@ -144,6 +146,8 @@ export function initStudio(deps: StudioDeps) {
   };
   let audioProfile: AudioProfile | null = null;
   let songCeiling: SongCeilingProfile | null = null;
+  let songBreaks: { t0: number; t1: number }[] = [];
+  let sectionPanel!: SectionPanelApi;
   let diffScale: DifficultyScale = 'xxy';
   const diffScaleSel = $<HTMLSelectElement>('st-diff-scale');
   const diffExact = $<HTMLInputElement>('st-diff-exact');
@@ -682,12 +686,13 @@ export function initStudio(deps: StudioDeps) {
       await audio.load(bytes, name);
       if (!audio.samples) throw new Error('your browser could not decode this audio file');
       $('st-dur').textContent = fmt(audio.durationMs);
-      const r = await call<{ bpm: number; offset: number; confidence: number; stereoWidth: number; timing: TimingPoint[] | null; audioProfile?: AudioProfile }>({
+      const r = await call<{ bpm: number; offset: number; confidence: number; stereoWidth: number; timing: TimingPoint[] | null; audioProfile?: AudioProfile; breaks?: { t0: number; t1: number }[] }>({
         type: 'analyze', samples: audio.samples.slice(), rate: 22050,
         ...(audio.stereo ? { left: audio.stereo[0].slice(), right: audio.stereo[1].slice() } : {}),
       });
       state.stereoWidth = r.stereoWidth ?? 0;
       audioProfile = r.audioProfile ?? null;
+      songBreaks = r.breaks ?? [];
       const aiCard = $('st-audio-intel');
       if (aiCard) aiCard.hidden = !audioProfile;
       // an .osz brings its own timing; otherwise detected tempo changes, if any
@@ -705,6 +710,7 @@ export function initStudio(deps: StudioDeps) {
         bindAudioDashboardSeek(ac, () => audio.durationMs || audioProfile!.durationMs, (ms) => audio.seek(ms));
         refreshSongCeiling();
       }
+      sectionPanel?.rebuildFromAudio();
       renderDirectionHint();
       renderTimingNote();
       state.analysed = true;
@@ -869,7 +875,22 @@ export function initStudio(deps: StudioDeps) {
     soundPartsSong = bytes;
   };
 
-  const generate = async (req: GenRequest): Promise<Result> => {
+  const generate = async (req: GenRequest, partOpts?: { sections: SectionSpec[]; onlySectionId?: string; baseOsu?: string }): Promise<Result> => {
+    if (partOpts) {
+      if (state.engine === 'ai') return generateAi(req, partOpts);
+      const eng: 'builtin' | 'sound' = state.engine === 'sound' ? 'sound' : 'builtin';
+      const r = await call<{ report: Report; reached: boolean; seamFixes?: SeamFixReport; sectionSummary?: { id: string; notes: number; stars: number }[] }>({
+        type: 'generate-sections', engine: eng, req, sections: partOpts.sections, onlySectionId: partOpts.onlySectionId, baseOsu: partOpts.baseOsu,
+      });
+      sectionPanel.updateGeneratedStats(r.sectionSummary);
+      const sf = r.seamFixes;
+      const seamNote = sf && (sf.lnsTrimmed || sf.seamJacksMoved) ? ` · seams cleaned (${sf.lnsTrimmed} LNs, ${sf.seamJacksMoved} jacks)` : '';
+      return {
+        report: r.report, req, reached: r.reached, notes: parseOsu(r.report.osu).notes,
+        engine: `${eng === 'sound' ? 'Sound-driven' : 'Quick rules'} · ${partOpts.onlySectionId ? '1 section regenerated' : `${partOpts.sections.length} sections stitched`}${seamNote}`,
+        ai: false,
+      };
+    }
     if (state.engine === 'ai' || state.engine === 'mug') return generateAi(req);
     if (state.engine === 'sound') {
       await findSoundParts();
@@ -888,13 +909,13 @@ export function initStudio(deps: StudioDeps) {
     return isNeutral(x) ? undefined : x;
   };
 
-  const generateAi = async (req: GenRequest): Promise<Result> => {
+  const generateAi = async (req: GenRequest, partOpts?: { sections: SectionSpec[]; onlySectionId?: string; baseOsu?: string }): Promise<Result> => {
     const mug = state.engine === 'mug';
     // a reference mapper conditions the model strongly on that mapper's own style: Auto picks one by
     // keys and stars only, so when you asked for a style (card, tags, mix, forced patterns) Auto
     // leaves it out instead of letting another mapper's style override yours
     const styleAsked = req.style !== 'auto' && req.style !== 'balanced' || tagsOf('want').length > 0 || !!req.shapeMix || readAdvanced().patterns.force;
-    const autoMapperSkipped = !mug && mapperSel.value === 'auto' && styleAsked;
+    const autoMapperSkipped = !mug && !partOpts && mapperSel.value === 'auto' && styleAsked;
     const mapperId = mug || autoMapperSkipped ? undefined : chosenMapper();
     const t0 = performance.now();
     const tmap = createBeatmap({ keys: req.keys, bpm: req.bpm, offset: req.offset, audioFilename: state.songName });
@@ -909,12 +930,12 @@ export function initStudio(deps: StudioDeps) {
     // style/dump asks for notes on nearly every sound: only when overmapping is allowed
     const dumpDropped = req.respectCeiling && tags.includes('style/dump');
     if (dumpDropped) tags = tags.filter((t) => t !== 'style/dump');
-    const autoAvoid = [...(req.respectCeiling && songCeiling ? songCeiling.avoidAiTags : []), ...(dumpDropped ? ['style/dump'] : [])];
-    const avoid = [...new Set([...tagsOf('avoid'), ...mixTags.avoid, ...autoAvoid])].filter((t) => !tags.includes(t));
+    // Only send explicit user/mix avoid tags (never force negative-only CFG=1.5 on default V32 runs)
+    const avoid = [...new Set([...tagsOf('avoid'), ...mixTags.avoid, ...(dumpDropped ? ['style/dump'] : [])])].filter((t) => !tags.includes(t));
     const r = await fetch('api/ai/jobs', {
       method: 'POST', headers: API_HEADERS,
       body: JSON.stringify({
-        audioBase64: toBase64(audio.bytes!), audioName: state.songName, keys: req.keys, stars: req.stars, fit: true,
+        audioBase64: toBase64(audio.bytes!), audioName: state.songName, keys: req.keys, stars: req.stars, tolerance: req.tolerance, fit: true,
         // hold-note ratio the model is asked for: rice maps are mostly 0-10% LN
         ln: req.style === 'ln' || tags.some((t) => /LN|hybrid/.test(t)) ? 0.5 : 0.05, sv: tags.some((t) => t.startsWith('sliders/')) ? 0.5 : 0, tags, avoid, cfg: tags.length || avoid.length ? 1.5 : 1, seed: req.seed, mapperId,
         model: $<HTMLSelectElement>('st-model').value,
@@ -926,6 +947,7 @@ export function initStudio(deps: StudioDeps) {
         device: 'auto', timingOsu: timing, title: req.metadata.title, artist: req.metadata.artist,
         bpm: req.bpm, respectCeiling: req.respectCeiling, audioProfile: audioProfile ?? undefined,
         ...(mug ? {} : { advanced: advancedFor(req, tags) }),
+        ...(partOpts ? { sections: partOpts.sections, onlySectionId: partOpts.onlySectionId, baseOsu: partOpts.baseOsu } : {}),
       }),
     }).catch(() => null);
     if (!r) throw new Error('the AI engine needs the local server: start the app with "maniamap editor"');
@@ -934,7 +956,7 @@ export function initStudio(deps: StudioDeps) {
     for (;;) {
       await new Promise((res) => setTimeout(res, 1500));
       const s = await (await fetch(`api/ai/jobs/${j.id}`, { headers: API_HEADERS })).json();
-      if (s.state === 'running') { busy(true, mug ? 'MuG Diffusion is charting…' : 'AI is mapping…', `${s.seconds}s · ${(s.log ?? []).slice(-1)[0] ?? ''}`.slice(0, 120)); continue; }
+      if (s.state === 'running') { busy(true, mug ? 'MuG Diffusion is charting…' : partOpts ? 'AI is mapping sections…' : 'AI is mapping…', `${s.seconds}s · ${(s.log ?? []).slice(-1)[0] ?? ''}`.slice(0, 120)); continue; }
       if (s.state !== 'done') throw new Error(`AI ${s.state}: ${(s.error ?? '').split('\n')[0]}`);
       const m = parseOsu(s.osu);
       m.metadata.set('Version', req.metadata.version ?? 'AI');
@@ -942,7 +964,10 @@ export function initStudio(deps: StudioDeps) {
       const rep = await call<{ report: Report }>({ type: 'report', osu: writeOsu(m) });
       const secs = Math.round((performance.now() - t0) / 1000);
       const lora = mug ? undefined : defaultLora(req.keys, installedLoras);
-      const engine = mug ? `AI · MuG Diffusion v1 (4K, non-commercial) · ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s` : `AI · Mapperatorinator ${$<HTMLSelectElement>('st-model').value === 'v32-mini' ? 'V32-mini' : 'V32'} mania model${lora ? ` + LoRA ${lora}` : ''}${mapperId ? ` · style of ${mapperName(mapperId)}` : ''}${s.candidates ? ` · best of ${s.candidates.scores.length}` : ''} · ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s`;
+      if (partOpts && Array.isArray(s.sectionSummary)) sectionPanel.updateGeneratedStats(s.sectionSummary);
+      const sf = s.seamFixes as SeamFixReport | undefined;
+      const partLabel = partOpts ? ` · ${partOpts.onlySectionId ? '1 section regenerated' : `${partOpts.sections.length} sections stitched`}${sf && (sf.lnsTrimmed || sf.seamJacksMoved) ? ` (${sf.lnsTrimmed} LNs, ${sf.seamJacksMoved} seam jacks fixed)` : ''}` : '';
+      const engine = mug ? `AI · MuG Diffusion v1 (4K, non-commercial) · ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s` : `AI · Mapperatorinator ${$<HTMLSelectElement>('st-model').value === 'v32-mini' ? 'V32-mini' : 'V32'} mania model${lora ? ` + LoRA ${lora}` : ''}${mapperId ? ` · style of ${mapperName(mapperId)}` : ''}${s.candidates ? ` · best of ${s.candidates.scores.length}` : ''}${partLabel} · ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s`;
       const tagCheck = Array.isArray(s.styleCheck) ? (s.styleCheck as { tag: string; matched: boolean }[]).map((c) => ({ tag: c.tag.trim(), matched: !!c.matched })) : undefined;
       if (dumpDropped) toast('style/dump was not sent: it asks for notes on nearly every sound. Turn on "Allow overmapping" to use it.', 'warn');
       if (autoMapperSkipped) toast('No reference mapper this time: you asked for a style, and Auto picks a mapper by keys and stars only (their style would override yours). Pick one by hand to use it.', 'info');
@@ -974,24 +999,52 @@ export function initStudio(deps: StudioDeps) {
     }));
   };
 
-  const run = async (seed = state.seed) => {
+  const run = async (seed = state.seed, onlySectionId?: string) => {
     if (!state.analysed || !state.tempo) return;
-    busy(true, state.engine === 'ai' || state.engine === 'mug' ? 'Starting the AI…' : 'Generating…', `${state.keys}K · ★ ${state.stars.toFixed(2)} · ${styleLabel(state.style)}`);
+    const isParts = sectionPanel.isPartMode() || !!onlySectionId;
+    const secs = isParts ? sectionPanel.getSections() : [];
+    const label = onlySectionId
+      ? `Regenerating 1 section…`
+      : isParts
+        ? `Generating ${secs.length} sections…`
+        : state.engine === 'ai' || state.engine === 'mug' ? 'Starting the AI…' : 'Generating…';
+    busy(true, label, `${state.keys}K · ★ ${state.stars.toFixed(2)} · ${isParts ? `${secs.length} parts` : styleLabel(state.style)}`);
     const t0 = performance.now();
     try {
-      const res = await generate(request(state.stars, seed));
+      const partOpts = isParts && secs.length
+        ? { sections: secs, onlySectionId, baseOsu: onlySectionId ? state.result?.report.osu : undefined }
+        : undefined;
+      const res = await generate(request(state.stars, seed), partOpts);
       state.result = res;
       showResult(res);
+      sectionPanel.refreshPreview();
       if (window.innerWidth < 900) $('st-result').scrollIntoView({ behavior: 'smooth', block: 'start' });
-      const miss = !res.reached && res.report.stars < state.stars - 0.15
+      const miss = !partOpts && !res.reached && res.report.stars < state.stars - 0.15
         ? ` This song tops out around ★ ${res.report.stars.toFixed(1)} in ${state.keys}K without dirty jacks — try Chordjack, more keys, or a higher BPM.`
         : '';
-      toast(`Generated in ${((performance.now() - t0) / 1000).toFixed(1)}s.${miss}`, miss ? 'warn' : 'info');
+      toast(`${onlySectionId ? 'Section regenerated and stitched' : 'Generated'} in ${((performance.now() - t0) / 1000).toFixed(1)}s.${miss}`, miss ? 'warn' : 'info');
     } catch (e) {
       toast(`Generation failed: ${(e as Error).message}`, 'warn');
     }
     busy(false);
   };
+  sectionPanel = initSectionPanel({
+    getKeys: () => state.keys,
+    getStars: () => state.stars,
+    getBpm: () => state.tempo?.bpm ?? 140,
+    getOffset: () => state.tempo?.offset ?? 0,
+    getDurationMs: () => audio.durationMs || audioProfile?.durationMs || 0,
+    getPlayheadMs: () => audio.now(),
+    getAudioProfile: () => audioProfile,
+    getBreaks: () => songBreaks,
+    getSongCeiling: () => songCeiling,
+    isRespectCeiling: () => isRespectCeiling(),
+    seek: (ms) => audio.seek(ms),
+    hasGeneratedChart: () => !!state.result?.report.osu,
+    onRegenerateOne: (secId) => { void run(Math.floor(Math.random() * 1e6), secId); },
+    onChanged: () => updateCta(),
+    toast,
+  });
   $('st-generate').addEventListener('click', () => void run());
   $('r-again').addEventListener('click', () => { state.seed = Math.floor(Math.random() * 1e6); $<HTMLInputElement>('st-seed').value = String(state.seed); void run(state.seed); });
   $('st-seed').addEventListener('change', () => { state.seed = Number($<HTMLInputElement>('st-seed').value) || 1; });

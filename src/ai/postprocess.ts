@@ -30,6 +30,8 @@ export interface AiPostOptions {
   bpm?: number;
   /** Enforce natural song & section ceilings when audioProfile is provided (default true) */
   respectCeiling?: boolean;
+  /** Optional time window [lo, hi) when post-processing a single generated section */
+  range?: { lo: number; hi: number };
 }
 
 export interface StyleCheck {
@@ -88,7 +90,9 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
     fastJacksMoved = bf.moved;
   }
   // Section-aware anti-overstuffing ("anti-Tera"): when audio intelligence is available and overmapping
-  // is not explicitly allowed (`respectCeiling !== false`), trim excess quiet-section filler and weak-frame chord bloat.
+  // is not explicitly allowed (`respectCeiling !== false`), trim only genuinely over-stuffed Calm/quiet
+  // sections and guard with objective cleanliness + hand kinematics so V32's neural Groove/Climax
+  // choreography is never degraded.
   let trimmedOvermapNotes = 0;
   if (o.audioProfile && o.respectCeiling !== false && o.engine !== 'mug' && map.notes.length >= 16) {
     const enforced = enforceSectionCeilings(map, o.audioProfile, {
@@ -96,10 +100,18 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
       keys: o.keys,
       targetStars: o.stars,
       respectCeiling: true,
+      calmOnly: true,
+      range: o.range,
     });
     if (enforced.trimmedNotes > 0) {
-      map = enforced.map;
-      trimmedOvermapNotes = enforced.trimmedNotes;
+      const dirtBefore = dirt(map);
+      const dirtAfter = dirt(enforced.map);
+      const kinBefore = analyzeKinematics(map).kinematicsScore;
+      const kinAfter = analyzeKinematics(enforced.map).kinematicsScore;
+      if (dirtAfter.fastJacks <= dirtBefore.fastJacks + 2 && kinAfter >= kinBefore - 3.0) {
+        map = enforced.map;
+        trimmedOvermapNotes = enforced.trimmedNotes;
+      }
     }
   }
   // Non-destructive LN release alignment (cleans 12..45 ms same-hand tail staggers without moving any onset)
