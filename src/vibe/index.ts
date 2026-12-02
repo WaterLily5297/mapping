@@ -7,7 +7,8 @@
  */
 import type { Beatmap } from '../core/beatmap';
 import type { StopReason } from '../core/guard';
-import { runEngine, isMonoSignal } from './engine';
+import { runEngine, isMonoSignal, classifyCenterKind } from './engine';
+import type { StemPlacement } from './stems';
 import { buildTrace, HOLD_FROM_MS, verifyVibeExportRoundTrip } from './chart';
 import type { Candidate, SoundEvent, SourceInfo, VibeSettings, VibeTrace } from './types';
 
@@ -17,6 +18,11 @@ export interface VibeInput {
   left: Float32Array;
   right?: Float32Array | null;
   info?: Partial<SourceInfo>;
+  /**
+   * Mono stem only: its measured (stems.ts `measureStemPlacement`) or declared position in the
+   * stereo mix. Every sound of the stem takes this position; stereo inputs ignore it.
+   */
+  placement?: StemPlacement;
 }
 
 export type {
@@ -36,6 +42,7 @@ export type {
 export { laneOf, HOLD_FROM_MS, CENTRE, COLLISION_RULE, verifyVibeExportRoundTrip } from './chart';
 export { isMonoSignal, classifyCenterKind, LOW_CONFIDENCE_PAN } from './engine';
 export { analyzeEvents, classifyEventInstrument } from './analysis';
+export { measureStemPlacement, stemInputs, panFromGains, type StemPlacement } from './stems';
 
 export function sourceInfo(x: VibeInput): SourceInfo {
   const mono = isMonoSignal(x.left, x.right ?? null);
@@ -77,6 +84,20 @@ export function findSounds(
       { info: sources[i], left: x.left, right: x.right ?? null },
       { endDropDb, maxMs: opts.maxMs },
     );
+    const pl = x.placement;
+    if (pl && sources[i].channels < 2) {
+      const th = ((pl.pan + 1) * Math.PI) / 4;
+      for (const ev of r.events) {
+        ev.stereo = {
+          left: +(Math.cos(th) ** 2).toFixed(3),
+          right: +(Math.sin(th) ** 2).toFixed(3),
+          pan: pl.pan,
+          confidence: pl.confidence,
+          method: pl.method,
+          centerKind: classifyCenterKind(pl.pan, pl.confidence, false),
+        };
+      }
+    }
     events.push(...r.events);
     candidates.push(...r.candidates);
     if (r.guardStoppedBy && !guardStoppedBy) guardStoppedBy = r.guardStoppedBy;

@@ -13,11 +13,16 @@ import {
 import { evaluateMatchedVibe2, synthExtendedAtRate, synthStandardAtRate } from '../scripts/bench/vibe-suite';
 import { overlapTestSong, SR } from '../scripts/bench/vibe-song';
 import { synthArtifactsAtRate } from '../scripts/bench/vibe-artifacts';
+import { synthStemsAtRate } from '../scripts/bench/vibe-stems';
+import { measureStemPlacement, stemInputs } from '../src/vibe/stems';
+import { fftComplex, fftPlan } from '../src/vibe/fft';
+import { analyzer } from '../src/vibe/spectra';
+import { fineEnvelope, fineWindowMs, preciseFrequency, PRECISE_WIN_MS, strongestStep } from '../src/vibe/envelope';
 import { isBeatNull, measureBeatNull } from '../src/vibe/engine';
 
 describe('Vibe Mapping v2 — independent strict pipeline', () => {
   it('hard independence: src/vibe never imports ranked models, AI, or legacy vibe/attack detectors', () => {
-    const files = ['types.ts', 'spectra.ts', 'engine.ts', 'analysis.ts', 'chart.ts', 'index.ts'];
+    const files = ['types.ts', 'spectra.ts', 'engine.ts', 'analysis.ts', 'chart.ts', 'index.ts', 'fft.ts', 'frames.ts', 'envelope.ts', 'stems.ts'];
     const forbidden = [
       'learnedlanes',
       'lane-model',
@@ -188,11 +193,98 @@ describe('Vibe Mapping v2 — independent strict pipeline', () => {
       expect(inRegime('inharmonic-attack').length, `${rate}Hz inharmonic attack`).toBe(1);
       // Modal reverb tail: one sound
       expect(inRegime('modal-tail').length, `${rate}Hz modal tail`).toBe(1);
-      // Detuned mid-range unison: far fewer splits than the 12-15 before beat-null bridging
-      expect(inRegime('unison-beat').length, `${rate}Hz unison beat`).toBeLessThanOrEqual(4);
+      // Detuned mid-range unison (fundamentals AND 2nd harmonics beating): exactly one sound
+      expect(inRegime('unison-beat').length, `${rate}Hz unison beat`).toBe(1);
+      // Re-struck while the detuned unison was swelling back out of a null: two sounds, the
+      // second found by the fine-envelope step test
+      const ur = inRegime('unison-restrike');
+      expect(ur.length, `${rate}Hz unison restrike events`).toBe(2);
+      expect(ur[0].endReason).toBe('restruck');
+      expect(Math.abs(ur[1].startMs - 17600), `${rate}Hz unison restrike onset`).toBeLessThanOrEqual(8);
+      expect(ev.f1, `${rate}Hz artifacts F1`).toBe(1);
       expect(ev.laneMismatchCount).toBe(0);
       expect(ev.panAbsErr.max).toBeLessThanOrEqual(0.005);
       expect(ev.exportError.ok).toBe(true);
     }
+  });
+
+  it('multi-stem input: mono stems take their position MEASURED in the stereo mix; without a mix they stay centred', () => {
+    for (const rate of [22050, 44100, 48000]) {
+      const s = synthStemsAtRate(rate);
+      const stems = s.stems.map((x) => ({ name: x.name, samples: x.samples }));
+      const placed = measureStemPlacement(stems, s.mixL, s.mixR);
+      placed.forEach((p, i) => {
+        expect(Math.abs(p.pan - s.stems[i].pan), `${rate}Hz ${p.name} placement`).toBeLessThanOrEqual(0.005);
+        expect(p.method).toBe('stem-mix');
+      });
+      expect(placed[0].confidence).toBeGreaterThan(0.99);
+      const { eval: ev, trace } = evaluateMatchedVibe2(`stems-${rate}`, s.mixL, s.mixR, rate, s.truth, 7, 100, {
+        inputs: stemInputs(stems, rate, { placements: placed }),
+      });
+      expect(ev.f1, `${rate}Hz stems F1`).toBe(1);
+      expect(ev.laneMismatchCount).toBe(0);
+      expect(ev.panAbsErr.max).toBeLessThanOrEqual(0.005);
+      expect(ev.exportError.ok).toBe(true);
+      expect(trace.events.every((e) => e.stereo.method === 'stem-mix')).toBe(true);
+      expect(trace.summary.mono).toBe(false);
+      // Without the mix there is no position to measure: every sound is centred, nothing is invented
+      const bare = runVibe2(stemInputs(stems, rate), { keys: 7 });
+      expect(bare.trace.events.every((e) => e.stereo.pan === 0 && e.stereo.method === 'mono')).toBe(true);
+    }
+  });
+
+  it('packed stereo FFT matches a direct DFT and the frame cache is exact', () => {
+    for (const n of [64, 1024, 2048]) {
+      const re = Float64Array.from({ length: n }, (_, i) => Math.sin(i * 0.37) + 0.3 * Math.cos(i * 1.91));
+      const im = Float64Array.from({ length: n }, (_, i) => 0.5 * Math.cos(i * 0.11) - 0.2 * Math.sin(i * 2.3));
+      const r2 = re.slice(), i2 = im.slice();
+      fftComplex(fftPlan(n), r2, i2);
+      let err = 0, mag = 0;
+      for (let k = 0; k < n; k += Math.max(1, n >> 5)) {
+        let sr = 0, si = 0;
+        for (let j = 0; j < n; j++) {
+          const a = (-2 * Math.PI * k * j) / n;
+          sr += re[j] * Math.cos(a) - im[j] * Math.sin(a);
+          si += re[j] * Math.sin(a) + im[j] * Math.cos(a);
+        }
+        err = Math.max(err, Math.hypot(sr - r2[k], si - i2[k]));
+        mag = Math.max(mag, Math.hypot(sr, si));
+      }
+      expect(err / mag, `FFT ${n}`).toBeLessThan(1e-11);
+    }
+    // powerStereo == two independent power() calls
+    const rate = 44100;
+    const an = analyzer(rate);
+    const L = Float32Array.from({ length: 6000 }, (_, i) => Math.sin(i * 0.05) + 0.1 * Math.sin(i * 0.9));
+    const R = Float32Array.from({ length: 6000 }, (_, i) => 0.4 * Math.sin(i * 0.21));
+    const pl = new Float32Array(an.bins), pr = new Float32Array(an.bins);
+    an.powerStereo(L, R, 1000, pl, pr);
+    const ql = an.power(L, 1000).slice(), qr = an.power(R, 1000).slice();
+    const peak = Math.max(...ql, ...qr);
+    for (let k = 0; k < an.bins; k++) {
+      expect(Math.abs(pl[k] - ql[k])).toBeLessThanOrEqual(1e-9 * peak);
+      expect(Math.abs(pr[k] - qr[k])).toBeLessThanOrEqual(1e-9 * peak);
+    }
+  });
+
+  it('pitch-adaptive fine envelope: a strike on a beating unison is a step, the beat itself is not', () => {
+    const rate = 22050;
+    const s = synthArtifactsAtRate(rate);
+    const th = ((-0.2 + 1) * Math.PI) / 4;
+    const W = fineWindowMs(330);
+    expect(W).toBeCloseTo(9.09, 1);
+    expect(fineWindowMs(47.58)).toBeGreaterThan(60);
+    const env = fineEnvelope(s.L, s.R, rate, [330, 660], Math.cos(th) ** 2, Math.sin(th) ** 2, W, 17250, 17950, 1);
+    const strike = strongestStep(env, 17560, 17640)!;
+    expect(strike.jump).toBeGreaterThan(0.2);
+    expect(strike.sharpness).toBeGreaterThan(4.5);
+    for (const [a, b] of [[17400, 17520], [17800, 17900]]) {
+      const st = strongestStep(env, a, b);
+      expect(st === null || st.jump < 0.2 || st.sharpness < 4.5).toBe(true);
+    }
+    // phase-vocoder frequency: a fifth (450 : 650) is not mistaken for harmonics 2 : 3 of 216.7 Hz
+    const x = Float32Array.from({ length: rate }, (_, i) => Math.sin((2 * Math.PI * 450 * i) / rate) + Math.sin((2 * Math.PI * 650 * i) / rate));
+    expect(preciseFrequency(x, rate, 441, 100, PRECISE_WIN_MS)).toBeCloseTo(450, 0);
+    expect(preciseFrequency(x, rate, 660, 100, PRECISE_WIN_MS)).toBeCloseTo(650, 0);
   });
 });

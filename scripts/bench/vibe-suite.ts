@@ -6,7 +6,7 @@
  *   onset error, end error, early-cut / over-extend, pan & lane error, over-merge, over-split).
  * - Export error (detected written SoundEvents vs. `.osu` round-trip verification).
  */
-import { laneOf, runVibe2, type SoundEvent, type VibeTrace } from '../../src/vibe';
+import { laneOf, runVibe2, type SoundEvent, type VibeInput, type VibeTrace } from '../../src/vibe';
 
 export interface BenchTruth {
   id: string;
@@ -268,11 +268,14 @@ export function evaluateMatchedVibe2(
   truth: BenchTruth[],
   keys = 7,
   holdFromMs = 100,
+  /** several inputs (e.g. mono stems with their placement) instead of L/R; truth positions apply */
+  opts: { inputs?: VibeInput[] } = {},
 ): { eval: MatchedEval; trace: VibeTrace } {
   const { trace } = runVibe2(
-    [{ name, rate, left: L, right: R, info: { kind: 'synthetic', decode: `synth ${rate} Hz` } }],
+    opts.inputs ?? [{ name, rate, left: L, right: R, info: { kind: 'synthetic', decode: `synth ${rate} Hz` } }],
     { keys, holdFromMs },
   );
+  const stereo = !!R || !!opts.inputs;
   const events = trace.events;
 
   // Greedy optimal 1-to-1 matching by (onset diff, pan diff) within tolerant matching gate
@@ -280,11 +283,11 @@ export function evaluateMatchedVibe2(
   for (let ti = 0; ti < truth.length; ti++) {
     const tr = truth[ti];
     const maxOnset = tr.kind === 'swell' ? 35 : 14;
-    const maxPan = R ? 0.35 : 2.1;
+    const maxPan = stereo ? 0.35 : 2.1;
     for (let ei = 0; ei < events.length; ei++) {
       const ev = events[ei];
       const dt = Math.abs(ev.startMs - tr.t);
-      const dp = Math.abs(ev.stereo.pan - (R ? tr.pan : 0));
+      const dp = Math.abs(ev.stereo.pan - (stereo ? tr.pan : 0));
       if (dt <= maxOnset && dp <= maxPan) {
         pairs.push({ ti, ei, cost: dt + dp * 25 });
       }
@@ -315,7 +318,7 @@ export function evaluateMatchedVibe2(
     const dt = ev.startMs - tr.t;
     onsetSigned.push(dt);
     onsetAbs.push(Math.abs(dt));
-    const expectedPan = R ? tr.pan : 0;
+    const expectedPan = stereo ? tr.pan : 0;
     const dp = Math.abs(ev.stereo.pan - expectedPan);
     panErr.push(dp);
     const expectedLane = laneOf(expectedPan, keys, trace.settings.centreRule);

@@ -28,6 +28,8 @@ import { runVibe2 } from '../../src/vibe';
 import { evaluateMatchedVibe2, synthExtendedAtRate, synthStandardAtRate } from './vibe-suite';
 import { vibeTestSong, overlapTestSong, SR } from './vibe-song';
 import { synthArtifactsAtRate } from './vibe-artifacts';
+import { synthStemsAtRate } from './vibe-stems';
+import { measureStemPlacement, stemInputs } from '../../src/vibe';
 
 const args = process.argv.slice(2);
 const opt = (k: string) => { const i = args.indexOf(k); return i >= 0 ? args.splice(i, 2)[1] : undefined; };
@@ -61,6 +63,27 @@ if (args[0] === 'v2-suite') {
       `panMax=${r.panAbsErr.max.toFixed(3)} laneErr=${r.laneMismatchCount} coll=${r.collisionCount} rtOk=${r.exportError.ok}`,
     );
     if (r.failures.length) console.log(`  failures (${r.failures.length}): ${r.failures.slice(0, 5).join(' | ')}`);
+  }
+  if (jsonOut) writeFileSync(jsonOut, JSON.stringify(reports, null, 2));
+} else if (args[0] === 'stems') {
+  // Four mono stems placed in a stereo mix: placement measured from the mix (no position chosen),
+  // then every stem analysed on its own. Compared with the same stems given without the mix.
+  const reports = [];
+  for (const rate of [22050, 44100, 48000]) {
+    const s = synthStemsAtRate(rate);
+    const stems = s.stems.map((x) => ({ name: x.name, samples: x.samples }));
+    const placed = measureStemPlacement(stems, s.mixL, s.mixR);
+    console.log(`stems-${rate}Hz placement: ${placed.map((p, i) => `${p.name} ${p.pan.toFixed(3)} (true ${s.stems[i].pan})`).join(', ')}, fit ${placed[0].confidence}`);
+    for (const withMix of [true, false]) {
+      const inputs = stemInputs(stems, rate, withMix ? { placements: placed } : {});
+      const { eval: r } = evaluateMatchedVibe2(`stems-${rate}Hz${withMix ? '' : '-nomix'}`, s.mixL, s.mixR, rate, s.truth, 7, 100, { inputs });
+      console.log(
+        `  ${withMix ? 'measured in mix' : 'no mix (mono)  '} F1=${r.f1.toFixed(3)} truth=${r.truthCount} detected=${r.detectedCount} extra=${r.extraCount} missed=${r.missedCount} ` +
+        `onset|max=${r.onsetAbsMs.max.toFixed(2)}ms panMax=${r.panAbsErr.max.toFixed(3)} laneErr=${r.laneMismatchCount} coll=${r.collisionCount} rtOk=${r.exportError.ok}`,
+      );
+      if (withMix && r.failures.length) console.log(`  failures (${r.failures.length}): ${r.failures.slice(0, 5).join(' | ')}`);
+      reports.push({ ...r, placement: placed });
+    }
   }
   if (jsonOut) writeFileSync(jsonOut, JSON.stringify(reports, null, 2));
 } else if (args[0] === 'artifacts') {
