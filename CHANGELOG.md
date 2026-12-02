@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.11.0 — 2026-12-02
 
 - **AI Advanced Settings.** Studio's AI options, and `maniamap ai --advanced settings.json`, steer generation with separate controls:
   - instrument priority (drums, bass, vocals, melody), estimated from the mix;
