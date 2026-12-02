@@ -5,12 +5,18 @@
  */
 import { analyze, analyzeStereo, estimateTempo, stereoWidth, type Analysis } from '../automap/analysis';
 import { analyzeAudioProfile, type AudioProfile } from '../automap/audiofeatures';
+import { extractCues } from '../ai/cues';
+import {
+  enforceSectionConstraints, stitchSections, getSectionPattern,
+  type SectionSpec, type SeamFixReport,
+} from '../ai/sections';
+import { starRating } from '../analysis/difficulty';
 import type { ShapeMix } from '../analysis/shapes';
 import type { KeyLayout } from '../automap/generate';
 import { generateBestOf } from '../automap/target';
 import { detectTiming, toTimingPoints, TEMPO_CHANGES } from '../automap/tempomap';
 import { type StyleChoice, loudnessForMap } from '../automap/generate';
-import { parseOsu, type TimingPoint } from '../core/beatmap';
+import { cloneBeatmap, createBeatmap, parseOsu, type Beatmap, type TimingPoint } from '../core/beatmap';
 import { fitDifficulty } from '../tools/difficultyfit';
 import { report } from './report';
 import { detectAttacks, type Attack } from '../automap/attacks';
@@ -54,7 +60,9 @@ export type WorkerIn =
   | { id: number; type: 'sound-parts'; parts: PartInput[] }
   | { id: number; type: 'fit'; osu: string; stars: number }
   /** sound-driven generation (sounddriven.ts): notes at the song's own attack times, lanes from the sound */
-  | { id: number; type: 'sound'; keys: number; stars: number; holds?: number; sensitivity?: number; respectCeiling?: boolean; timing?: TimingPoint[]; metadata: GenRequest['metadata'] };
+  | { id: number; type: 'sound'; keys: number; stars: number; holds?: number; sensitivity?: number; respectCeiling?: boolean; timing?: TimingPoint[]; metadata: GenRequest['metadata'] }
+  /** part-by-part generation (Quick rules or Sound-driven) with clean seam stitching */
+  | { id: number; type: 'generate-sections'; engine: 'builtin' | 'sound'; req: GenRequest; sections: SectionSpec[]; onlySectionId?: string; baseOsu?: string };
 
 let analysis: Analysis | null = null;
 let lastAudioProfile: AudioProfile | null = null;
@@ -79,8 +87,9 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
       const lines = TEMPO_CHANGES ? detectTiming(analysis) : [];
       const audioProfile = analyzeAudioProfile(m.samples, m.rate, { left: m.left, right: m.right, bpm: t.bpm, offset });
       lastAudioProfile = audioProfile;
+      const cues = extractCues(m.samples, m.rate, { left: m.left, right: m.right, beatMs: beat, beatOffsetMs: offset, maxCues: 3000 });
       post({ id: m.id, ok: true, bpm: t.bpm, offset, confidence: t.confidence, stereoWidth: stereoWidth(analysis),
-        timing: lines.length > 1 ? toTimingPoints(lines) : null, audioProfile });
+        timing: lines.length > 1 ? toTimingPoints(lines) : null, audioProfile, breaks: cues.breaks });
     } else if (m.type === 'generate') {
       if (!analysis) throw new Error('load a song first');
       const r = m.req;
@@ -111,6 +120,61 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
       const r = generateSoundDriven(attackCache.attacks, { ...opts, durationMs: analysis.durationMs, audioProfile: lastAudioProfile ?? undefined, respectCeiling: m.respectCeiling });
       if (m.metadata.version) r.map.metadata.set('Version', m.metadata.version);
       post({ id: m.id, ok: true, reached: Math.abs(r.stars - m.stars) <= 0.15, report: report(r.map), sound: { ...r.report, attacks: attackCache.attacks.length } });
+    } else if (m.type === 'generate-sections') {
+      if (!analysis) throw new Error('load a song first');
+      const r = m.req;
+      const baseMap = m.baseOsu?.trim()
+        ? parseOsu(m.baseOsu)
+        : createBeatmap({ keys: r.keys, bpm: r.bpm, offset: r.offset, ...r.metadata });
+      if (r.timing?.length && !m.baseOsu?.trim()) baseMap.timingPoints = r.timing.map((p) => ({ ...p }));
+      const toRun = m.sections.filter((s) => s.enabled !== false && (!m.onlySectionId || s.id === m.onlySectionId));
+      const slices = new Map<string, Beatmap>();
+      const sectionSummary: { id: string; name: string; t0: number; t1: number; notes: number; stars: number }[] = [];
+      for (let i = 0; i < toRun.length; i++) {
+        const sec = toRun[i];
+        if (sec.isBreak || sec.pattern === 'break') {
+          const empty = cloneBeatmap(baseMap); empty.notes = [];
+          slices.set(sec.id, empty);
+          sectionSummary.push({ id: sec.id, name: sec.name, t0: sec.t0, t1: sec.t1, notes: 0, stars: 0 });
+          continue;
+        }
+        const preset = getSectionPattern(sec.pattern);
+        const secStars = Math.max(0.5, Math.min(12.5, sec.stars || r.stars));
+        const secLn = sec.constraints?.lnRatio ?? preset.defaultLnRatio;
+        let secMap: Beatmap;
+        if (m.engine === 'sound' && song) {
+          const sens = 0.5;
+          if (!attackCache || attackCache.sensitivity !== sens) {
+            attackCache = { sensitivity: sens, attacks: detectAttacks(song.mono, song.rate, { left: song.left, right: song.right, sensitivity: sens, detect: 'both', timeFrom: 'band', timePoint: 'slope' }) };
+          }
+          const srRes = generateSoundDriven(attackCache.attacks, {
+            keys: r.keys, stars: secStars, holds: Math.min(1, secLn * 2),
+            timing: r.timing?.filter((t) => t.uninherited) ?? detectTiming(analysis),
+            metadata: r.metadata, durationMs: analysis.durationMs, range: { lo: sec.t0, hi: sec.t1 },
+          });
+          secMap = srRes.map;
+        } else {
+          const res = generateBestOf(analysis, {
+            keys: r.keys, targetStars: secStars, tolerance: r.tolerance,
+            style: preset.quickStyle,
+            shapeMix: sec.reference?.shapeMix ?? preset.shapeMix ?? r.shapeMix,
+            bpm: r.bpm, offset: r.offset, seed: sec.seed ?? (r.seed + i * 97),
+            lnRatio: secLn, pitchFollow: r.pitchFollow, energyChords: r.energyChords,
+            layout: r.layout, direction: r.direction, metadata: r.metadata, timingPoints: r.timing,
+            audioProfile: lastAudioProfile ?? undefined, respectCeiling: r.respectCeiling && sec.pattern !== 'chordjack',
+          }, 1);
+          secMap = res.map;
+        }
+        const constrained = enforceSectionConstraints(secMap, sec, sec.constraints);
+        secMap = constrained.map;
+        slices.set(sec.id, secMap);
+        const inSlice = secMap.notes.filter((n) => n.time >= sec.t0 - 2 && n.time < sec.t1 - 2);
+        const sliceSr = inSlice.length >= 4 ? starRating({ ...cloneBeatmap(secMap), notes: inSlice }).stars : 0;
+        sectionSummary.push({ id: sec.id, name: sec.name, t0: sec.t0, t1: sec.t1, notes: inSlice.length, stars: +sliceSr.toFixed(2) });
+      }
+      const stitched = stitchSections(baseMap, slices, m.sections, { keepBaseOutsideSections: !!m.onlySectionId });
+      if (r.metadata.version) stitched.map.metadata.set('Version', r.metadata.version);
+      post({ id: m.id, ok: true, reached: true, seamFixes: stitched.seamFixes as SeamFixReport, sectionSummary, report: report(stitched.map, { layout: r.layout }) });
     } else if (m.type === 'report') {
       post({ id: m.id, ok: true, report: report(parseOsu(m.osu)) });
     } else if (m.type === 'fit') {
