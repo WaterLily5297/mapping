@@ -170,7 +170,9 @@ const interp = (xs: number[], ys: number[], x: number) => {
 export const LIMIT_SHARE = 0.75;
 /** shortest repeat of a lane (ms), shortest gap between rows (ms) and largest chord, for the target and key count */
 export function limits(stars: number, keys: number) {
-  const scale = Math.pow(keys / 4, 0.25);
+  // Low key counts (1K..3K) repeat the same column much more often, so their same-lane jack floor
+  // must stay gentler than 4K rather than shrinking below it; 4K..18K keep the exact power scaling.
+  const scale = keys >= 4 ? Math.pow(keys / 4, 0.25) : keys === 1 ? 1.35 : keys === 2 ? 1.15 : 1.0;
   const chordGrowth = Math.pow(keys / 4, 0.7 * Math.max(0, Math.min(1, (stars - 1) / 5)));
   const chord = Math.round(interp(RANKED_LIMITS.stars, RANKED_LIMITS.chord4K, stars) * chordGrowth);
   return {
@@ -246,7 +248,10 @@ export function _build(atk: Attack[], weights: number[], pos: number[], threshol
     const layered = a.bands.filter((r) => r >= Math.max(6, a.rise * 0.6)).length;
     // accent (0..1, from the search): the strongest sounds get one more note, then the strong ones
     const extra = (weights[i] > 0.92 ? 1 : 0) + (accent > 0 && weights[i] > 1 - 0.45 * accent ? 1 : 0) + (accent > 0.66 && weights[i] > 0.8 ? 1 : 0);
-    const size = Math.max(1, Math.min(lim.maxChord, layered + extra - (weights[i] < 0.5 ? 1 : 0)));
+    // In 2K, reserve full-board 2-note chords for strong accents so normal beats alternate cleanly
+    const size = K === 2
+      ? (weights[i] > 0.92 || (accent > 0.45 && weights[i] > 0.8) ? Math.min(2, lim.maxChord) : 1)
+      : Math.max(1, Math.min(lim.maxChord, layered + extra - (weights[i] < 0.5 ? 1 : 0)));
     // Build chord targets: anchor on `lane` for Sound Direction, then balance remaining voices across hands
     const handCap = K <= 3 ? K : Math.max(2, Math.ceil(size / nHands));
     const want: number[] = [lane];

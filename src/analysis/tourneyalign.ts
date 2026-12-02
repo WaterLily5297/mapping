@@ -334,28 +334,38 @@ export function evaluateTourneyAlignment(
     return { b, rows: rs, sig: barRhythmSignature(rs, bStart, barMs), bStart };
   });
 
-  // 1. Motif Consistency (slot-aligned across repeating bars, tolerating 1-2 pickup/fill differences)
+  // 1. Motif Consistency (slot-aligned across repeating bars, checking all recent rhythmically-similar candidates)
   let repeatingBarPairs = 0;
   let motifMatchedPairs = 0;
   let mirroredPairs = 0;
   for (let i = 1; i < barSigs.length; i++) {
     const cur = barSigs[i];
     if (cur.rows.length < 3) continue;
+    let foundRhythmRepeat = false;
+    let matchedAny = false;
+    let matchedMirrored = false;
     for (let j = i - 1; j >= Math.max(0, i - 24); j--) {
       const prev = barSigs[j];
       if (Math.abs(prev.rows.length - cur.rows.length) > Math.max(2, Math.floor(cur.rows.length * 0.25))) continue;
       if (cosine(cur.sig, prev.sig) >= 0.85) {
-        repeatingBarPairs++;
+        foundRhythmRepeat = true;
         if (K === 1) {
-          motifMatchedPairs++;
-        } else {
-          const m = motifMatchRatio(prev.rows, prev.bStart, cur.rows, cur.bStart, K);
-          if (m.matched) {
-            motifMatchedPairs++;
-            if (m.mirrored) mirroredPairs++;
-          }
+          matchedAny = true;
+          break;
         }
-        break;
+        const m = motifMatchRatio(prev.rows, prev.bStart, cur.rows, cur.bStart, K);
+        if (m.matched) {
+          matchedAny = true;
+          if (m.mirrored) matchedMirrored = true;
+          break;
+        }
+      }
+    }
+    if (foundRhythmRepeat) {
+      repeatingBarPairs++;
+      if (matchedAny) {
+        motifMatchedPairs++;
+        if (matchedMirrored) mirroredPairs++;
       }
     }
   }

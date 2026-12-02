@@ -153,6 +153,7 @@ function buildAlignedMotifBar(
 
   const out: number[][] = [];
   const localHand = [...handUse];
+  let prevSingleHand = -1;
   let exactCount = 0;
   let layeredCount = 0;
 
@@ -172,13 +173,26 @@ function buildAlignedMotifBar(
     const handCount = (h: number) => picked.reduce((s, c) => s + (ergoHandOf(c, K) === h ? 1 : 0), 0);
     if (mIdx >= 0) {
       const base = motifCols[mIdx];
+      // When thinning a chord motif to fewer notes (row.size < base.length), pick the most hand-balanced
+      // subset rather than always taking base[0] on the leftmost hand.
+      const totH = localHand.reduce((s, v) => s + v, 0) + 1;
+      const orderedBase = row.size < base.length
+        ? [...base].sort((a, b) => {
+            const ha = ergoHandOf(a, K), hb = ergoHandOf(b, K);
+            const ca = (localHand[ha] / totH - 1 / nHands) * 6 + (ha === prevSingleHand ? 0.8 : 0);
+            const cb = (localHand[hb] / totH - 1 / nHands) * 6 + (hb === prevSingleHand ? 0.8 : 0);
+            return ca - cb;
+          })
+        : base;
       // Copy as many jack-safe, hand-cap-safe backbone columns from the motif row as fit row.size
-      for (const c of base) {
+      for (const c of orderedBase) {
         if (picked.length >= row.size) break;
         if (t - localLast[c] >= jackLimit - 0.5 && !picked.includes(c) && handCount(ergoHandOf(c, K)) < handCap) picked.push(c);
       }
-      if (picked.length === base.length && row.size === base.length) exactCount++;
-      else if (picked.length === base.length && row.size > base.length) layeredCount++;
+      const fromBase = picked.length;
+      if (fromBase === base.length && row.size === base.length) exactCount++;
+      else if (fromBase === base.length && row.size > base.length) layeredCount++;
+      else if (fromBase === row.size && row.size < base.length) exactCount++;
     } else {
       // Unmatched pickup/fill row: start from existing columns if jack-safe and within handCap
       for (const c of cols[idx[k]]) {
@@ -211,6 +225,7 @@ function buildAlignedMotifBar(
       localLast[c] = t;
       localHand[ergoHandOf(c, K)] += 1;
     }
+    prevSingleHand = picked.length === 1 ? ergoHandOf(picked[0], K) : -1;
     out.push(picked);
   }
   if (!checkBarEdgesSafe(idx, out, rows, cols, jackLimit)) return null;
@@ -849,7 +864,7 @@ export function applyChartMotifSymmetry(
   const canApplyCols = (idx: number[], candCols: number[][]): boolean => {
     const first = idx[0];
     const last = idx[idx.length - 1];
-    // Check odd-K 3+ same-hand overload
+    // Check odd-K / multi-K 3+ same-hand overload
     if (K >= 4) {
       for (const rc of candCols) {
         if (rc.length >= 3 && rc.length <= 2 * nHands) {
@@ -859,13 +874,17 @@ export function applyChartMotifSymmetry(
         }
       }
     }
-    // Preserve bar direction if requested (SoundDriven)
+    // Preserve bar direction if requested (SoundDriven: keep >= 80% of directional steps intact)
     if (opts.preserveDirection) {
+      let dirSteps = 0, dirKept = 0;
       for (let k = 1; k < idx.length; k++) {
         const origSign = Math.sign(rowMean(rows[idx[k]].notes.map((n) => n.column)) - rowMean(rows[idx[k - 1]].notes.map((n) => n.column)));
+        if (origSign === 0) continue;
+        dirSteps++;
         const candSign = Math.sign(rowMean(candCols[k]) - rowMean(candCols[k - 1]));
-        if (origSign !== 0 && candSign !== origSign) return false;
+        if (candSign === origSign) dirKept++;
       }
+      if (dirSteps > 0 && dirKept / dirSteps < 0.8) return false;
     }
     // Check lane jackMs and LN non-overlap against preceding notes, intra-bar notes, and following notes
     const laneEnd = new Array<number>(K).fill(-Infinity);
@@ -879,8 +898,12 @@ export function applyChartMotifSymmetry(
     }
     for (let k = 0; k < idx.length; k++) {
       const r = rows[idx[k]];
+      if (candCols[k].length !== r.notes.length) return false;
+      const usedInRow = new Set<number>();
       for (let j = 0; j < r.notes.length; j++) {
         const c = candCols[k][j];
+        if (c < 0 || c >= K || usedInRow.has(c)) return false;
+        usedInRow.add(c);
         const t = r.notes[j].time;
         const end = r.notes[j].endTime ?? t;
         if (t - laneStart[c] < opts.jackMs - 0.5) return false;
@@ -900,6 +923,81 @@ export function applyChartMotifSymmetry(
     return true;
   };
 
+  /** Build slot-aligned candidate columns for a bar from a stored motif (handles layered chorus chords & 1-2 pickup diffs). */
+  const buildAlignedNoteCols = (idx: number[], relTimes: number[], motif: NoteMotif, baseCols: number[][]): number[][] | null => {
+    const first = idx[0];
+    const laneEnd = new Array<number>(K).fill(-Infinity);
+    const laneStart = new Array<number>(K).fill(-Infinity);
+    const handUse = new Array<number>(nHands).fill(0);
+    for (let i = Math.max(0, first - 32); i < first; i++) {
+      for (const n of rows[i].notes) {
+        const end = n.endTime ?? n.time;
+        if (end > laneEnd[n.column]) laneEnd[n.column] = end;
+        if (n.time > laneStart[n.column]) laneStart[n.column] = n.time;
+        handUse[ergoHandOf(n.column, K)] += 1;
+      }
+    }
+    const out: number[][] = [];
+    let matchedRows = 0;
+    for (let k = 0; k < idx.length; k++) {
+      const r = rows[idx[k]];
+      const sz = r.notes.length;
+      const t = r.t;
+      let mIdx = -1, bestDt = 19;
+      for (let j = 0; j < motif.relTimes.length; j++) {
+        const dt = Math.abs(relTimes[k] - motif.relTimes[j]);
+        if (dt < bestDt) { bestDt = dt; mIdx = j; }
+      }
+      const picked: number[] = [];
+      const handCap = K <= 3 ? K : Math.max(2, Math.ceil(sz / nHands));
+      const hc = (h: number) => picked.reduce((s, c) => s + (ergoHandOf(c, K) === h ? 1 : 0), 0);
+      const laneOk = (c: number) =>
+        !picked.includes(c) &&
+        t - laneStart[c] >= opts.jackMs - 0.5 &&
+        laneEnd[c] <= t - Math.min(40, opts.jackMs * 0.5);
+
+      if (mIdx >= 0) {
+        for (const c of baseCols[mIdx]) {
+          if (picked.length >= sz) break;
+          if (laneOk(c) && hc(ergoHandOf(c, K)) < handCap) picked.push(c);
+        }
+        if (picked.length >= Math.min(sz, baseCols[mIdx].length)) matchedRows++;
+      }
+      // Fill remaining slots (e.g. extra chorus chord layers or unmatched pickup rows) from original lanes first, then balanced lanes
+      for (const n of r.notes) {
+        if (picked.length >= sz) break;
+        if (laneOk(n.column) && hc(ergoHandOf(n.column, K)) < handCap) picked.push(n.column);
+      }
+      const origCenter = rowMean(r.notes.map((n) => n.column));
+      while (picked.length < sz) {
+        let bestC = -1, bestCost = Infinity;
+        const totH = handUse.reduce((s, v) => s + v, 0) + 1;
+        for (let c = 0; c < K; c++) {
+          if (!laneOk(c)) continue;
+          const h = ergoHandOf(c, K);
+          const capPen = hc(h) >= handCap ? 40 : hc(h) >= 2 ? 18 : hc(h) * 4;
+          const bal = (handUse[h] / totH - 1 / nHands) * 5;
+          const dist = Math.abs(c - origCenter) / Math.max(1, K - 1);
+          const cost = capPen + bal + dist;
+          if (cost < bestCost) { bestCost = cost; bestC = c; }
+        }
+        if (bestC < 0) return null;
+        picked.push(bestC);
+      }
+      picked.sort((a, b) => a - b);
+      for (let j = 0; j < sz; j++) {
+        const c = picked[j];
+        const end = r.notes[j].endTime ?? r.notes[j].time;
+        laneStart[c] = r.notes[j].time;
+        if (end > laneEnd[c]) laneEnd[c] = end;
+        handUse[ergoHandOf(c, K)] += 1;
+      }
+      out.push(picked);
+    }
+    if (matchedRows < Math.max(3, Math.floor(idx.length * 0.65))) return null;
+    return out;
+  };
+
   for (const b of barKeys) {
     const idx = groups.get(b)!;
     if (idx.length < 3) continue;
@@ -908,34 +1006,52 @@ export function applyChartMotifSymmetry(
     const sizes = idx.map((i) => rows[i].notes.length);
     const rVec = barRhythmVec(relTimes, sizes, opts.barMs);
 
-    let matched: NoteMotif | null = null;
+    let matched: { motif: NoteMotif; exact: boolean; sim: number } | null = null;
     for (let m = motifs.length - 1; m >= Math.max(0, motifs.length - 48); m--) {
       if (!guard.step()) break;
       const cand = motifs[m];
-      if (cand.relTimes.length !== relTimes.length) continue;
-      if (cosineSim(rVec, cand.rhythmVec) < 0.9) continue;
-      let ok = true;
+      if (Math.abs(cand.relTimes.length - relTimes.length) > Math.max(2, Math.floor(relTimes.length * 0.25))) continue;
+      const sim = cosineSim(rVec, cand.rhythmVec);
+      if (sim < 0.85) continue;
+      let aligned = 0;
+      let exact = cand.relTimes.length === relTimes.length;
       for (let k = 0; k < relTimes.length; k++) {
-        if (Math.abs(relTimes[k] - cand.relTimes[k]) > 16 || sizes[k] !== cand.sizes[k]) { ok = false; break; }
+        let bestJ = -1, bestDt = 19;
+        for (let j = 0; j < cand.relTimes.length; j++) {
+          const dt = Math.abs(relTimes[k] - cand.relTimes[j]);
+          if (dt < bestDt) { bestDt = dt; bestJ = j; }
+        }
+        if (bestJ >= 0) {
+          aligned++;
+          if (exact && sizes[k] !== cand.sizes[bestJ]) exact = false;
+        } else {
+          exact = false;
+        }
       }
-      if (ok) { matched = cand; break; }
+      if (aligned < Math.max(3, Math.ceil(relTimes.length * 0.72))) continue;
+      if (!matched || sim > matched.sim + 0.02) {
+        matched = { motif: cand, exact, sim };
+        if (exact && sim >= 0.96) break;
+      }
     }
 
     let applied = false;
     if (matched) {
-      const idCand = matched.cols;
-      const mirCand = mirrorCols(matched.cols, K);
+      const { motif, exact } = matched;
+      const idCand = motif.cols;
+      const mirCand = mirrorCols(motif.cols, K);
       const order = opts.preserveDirection
         ? [{ cols: idCand, mir: false }, { cols: mirCand, mir: true }]
-        : !matched.lastMirrored
+        : !motif.lastMirrored
           ? [{ cols: mirCand, mir: true }, { cols: idCand, mir: false }]
           : [{ cols: idCand, mir: false }, { cols: mirCand, mir: true }];
       for (const opt of order) {
-        if (canApplyCols(idx, opt.cols)) {
+        const candCols = exact ? opt.cols : buildAlignedNoteCols(idx, relTimes, motif, opt.cols);
+        if (candCols && canApplyCols(idx, candCols)) {
           idx.forEach((rowIdx, k) => {
-            rows[rowIdx].notes.forEach((n, j) => { n.column = opt.cols[k][j]; });
+            rows[rowIdx].notes.forEach((n, j) => { n.column = candCols[k][j]; });
           });
-          matched.lastMirrored = opt.mir;
+          motif.lastMirrored = opt.mir;
           barsReused++;
           if (opt.mir) barsMirrored++;
           applied = true;

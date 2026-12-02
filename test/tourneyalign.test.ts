@@ -6,6 +6,7 @@ import { createBeatmap, makeNote, sortNotes, type Note } from '../src/core/beatm
 import { analyze } from '../src/automap/analysis';
 import { generateFromAnalysis } from '../src/automap/generate';
 import { applyMotifSymmetry, alignLnReleases, applyChartMotifSymmetry } from '../src/automap/phrasemotif';
+import { limits } from '../src/automap/sounddriven';
 import { arrangeLanes, applyMusicChartMotifs, hasLaneModel, laneWeightsFor, type LaneLink, type LaneRule } from '../src/automap/learnedlanes';
 import { rowGeometry } from '../src/automap/lanescore';
 import type { PlannedRow } from '../src/automap/patternize';
@@ -362,5 +363,47 @@ describe('Tournament / Ranked alignment evaluator, distribution matching & pairw
     const rep = evaluateTourneyAlignment(m);
     expect(rep.rankedSimilarity).toBeGreaterThanOrEqual(0);
     expect(rep.rankedSimilarity).toBeLessThanOrEqual(100);
+  });
+
+  it('reuses thinned subset motifs with hand balance, slot-aligned wide-K SoundDriven chorus motifs, and safe 1K/2K jack limits', () => {
+    // 1. 1K and 2K jackMs floors stay gentler than 4K (not shrunk below 4K)
+    expect(limits(3.5, 1).jackMs).toBeGreaterThan(limits(3.5, 4).jackMs);
+    expect(limits(3.5, 2).jackMs).toBeGreaterThan(limits(3.5, 4).jackMs);
+
+    // 2. Thinned subset motif reuse (dense 2-note bar 0 followed by single-note bar 1)
+    const barMs = 1600;
+    const rows: PlannedRow[] = [];
+    const cols: number[][] = [];
+    for (let b = 0; b < 2; b++) {
+      for (let s = 0; s < 4; s++) {
+        const t = b * barMs + s * 400;
+        const size = b === 0 ? 2 : 1;
+        rows.push({ t, size, centroid: 0.5, beatFrac: 0, beatIndex: b * 4 + s });
+        cols.push(b === 0 ? [s % 5, 5 + (s % 5)] : [(s * 3 + 2) % 10]);
+      }
+    }
+    const subRep = applyMotifSymmetry(rows, cols, { keys: 10, barMs, offset: 0, jackLimit: 110, stereo: false });
+    expect(subRep.barsReused).toBeGreaterThanOrEqual(1);
+    // Bar 1 uses both hands rather than sticking exclusively to leftmost columns 0..4
+    const bar1Hands = new Set(cols.slice(4).map((r) => (r[0] < 5 ? 0 : 1)));
+    expect(bar1Hands.size).toBe(2);
+
+    // 3. Slot-aligned layered chorus motif reuse in applyChartMotifSymmetry across 12K & 16K
+    for (const K of [12, 16]) {
+      const notes: Note[] = [];
+      for (let b = 0; b < 2; b++) {
+        for (let s = 0; s < 4; s++) {
+          const t = 500 + b * barMs + s * 400;
+          if (b === 0) {
+            notes.push(makeNote(t, s * 2));
+          } else {
+            // Layered chorus bar adds a second chord note on every beat
+            notes.push(makeNote(t, (s * 3 + 1) % K), makeNote(t, (s * 3 + 6) % K));
+          }
+        }
+      }
+      const res = applyChartMotifSymmetry(notes, { keys: K, barMs, offset: 500, jackMs: 110, preserveDirection: false });
+      expect(res.barsReused, `${K}K slot-aligned layered chart motif reused`).toBeGreaterThanOrEqual(1);
+    }
   });
 });
