@@ -837,7 +837,8 @@ export function initStudio(deps: StudioDeps) {
     const d0 = rankedShapeDefault(req.keys, req.stars);
     const mixTags = req.shapeMix && d0 ? mixToAiTags(req.shapeMix, d0.mix, req.keys) : { want: [], avoid: [] };
     const tags = [...new Set([...styleTags, ...tagsOf('want'), ...mixTags.want])];
-    const avoid = [...new Set([...tagsOf('avoid'), ...mixTags.avoid])].filter((t) => !tags.includes(t));
+    const autoAvoid = req.respectCeiling && songCeiling ? songCeiling.avoidAiTags : [];
+    const avoid = [...new Set([...tagsOf('avoid'), ...mixTags.avoid, ...autoAvoid])].filter((t) => !tags.includes(t));
     const r = await fetch('api/ai/jobs', {
       method: 'POST', headers: API_HEADERS,
       body: JSON.stringify({

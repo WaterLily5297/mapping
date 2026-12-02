@@ -31,7 +31,7 @@ import { evaluateTourneyAlignment } from '../analysis/tourneyalign';
 import { computeMsd } from '../analysis/msd';
 import { auditChartMod, applySurgicalModFix, applySafeModFixes, type ModAuditReport } from '../analysis/modcheck';
 import { analyzeAudioProfile, type AudioProfile } from '../automap/audiofeatures';
-import { estimateSongCeiling, type SongCeilingProfile } from '../automap/songceiling';
+import { estimateSongCeiling, auditSectionContrast, enforceSectionCeilings, type SongCeilingProfile } from '../automap/songceiling';
 import { bindAudioDashboardSeek, drawAudioDashboard, renderAudioChips, renderAudioSections } from './audiopanel';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -995,6 +995,7 @@ function runModCheck() {
   box.replaceChildren();
   if (!rep.issues.length) {
     box.innerHTML = '<div class="muted">No modding or beat-sync issues found.</div>';
+    renderSectionAudit();
     return;
   }
   for (const it of rep.issues.slice(0, 120)) {
@@ -1023,6 +1024,39 @@ function runModCheck() {
     }
     box.append(row);
   }
+  renderSectionAudit();
+}
+function renderSectionAudit() {
+  const wrap = $('sec-audit-wrap');
+  if (!wrap) return;
+  if (!audio.samples) { wrap.hidden = true; return; }
+  refreshEditorAudioIntel();
+  if (!edAudioProfile) { wrap.hidden = true; return; }
+  wrap.hidden = false;
+  const red = editor.map.timingPoints.find((tp) => tp.uninherited && tp.beatLength > 0);
+  const bpm = red ? 60000 / red.beatLength : 140;
+  const audit = auditSectionContrast(editor.map, edAudioProfile.profile, { bpm, keys: getKeys(editor.map) });
+  const c = audit.ceiling;
+  $('sec-audit-summary').textContent = audit.contrastOk
+    ? `${c.genre} · Natural ceiling ≤ ${c.recommendedMaxSr.toFixed(2)}★ (${c.recommendedMaxMsd.toFixed(1)} MSD) · Section contrast looks balanced.`
+    : `${c.genre} · Natural ceiling ≤ ${c.recommendedMaxSr.toFixed(2)}★ (${c.recommendedMaxMsd.toFixed(1)} MSD) · ${audit.overmappedCount} over-stuffed section${audit.overmappedCount === 1 ? '' : 's'}${audit.flatContrast ? ' (flat Calm/Climax contrast)' : ''}.`;
+  const trimBtn = $<HTMLButtonElement>('mod-trim-overmap');
+  trimBtn.hidden = audit.contrastOk;
+  const list = $('sec-audit-list');
+  list.replaceChildren();
+  for (const r of audit.rows) {
+    const row = document.createElement('div');
+    row.className = `item sec-audit-row ${r.overmapped ? 'warn' : ''}`;
+    const t = document.createElement('span'); t.textContent = fmtTime(r.t0);
+    const txt = document.createElement('span'); txt.className = 'grow';
+    txt.textContent = `${r.label} · ${r.actualNps.toFixed(1)}/${r.maxNps.toFixed(1)} NPS · chord ${r.actualMaxChord}/${r.maxChordSize}`;
+    const b = document.createElement('span');
+    b.className = `sec-audit-badge ${r.overmapped ? 'over' : 'ok'}`;
+    b.textContent = r.status === 'ok' ? 'OK' : r.status === 'flat-contrast' ? 'FLAT' : r.status === 'over-chord' ? 'CHORD' : 'OVER';
+    row.append(t, txt, b);
+    row.addEventListener('click', () => editor.seek(r.t0));
+    list.append(row);
+  }
 }
 $('mod-run').addEventListener('click', runModCheck);
 $('mod-fix-all').addEventListener('click', () => {
@@ -1031,6 +1065,19 @@ $('mod-fix-all').addEventListener('click', () => {
   if (!applied) { status('No safe surgical fixes to apply.'); return; }
   editor.commit(fixed, `Applied ${applied} surgical mod fixes`);
   runModCheck();
+});
+$('mod-trim-overmap').addEventListener('click', () => {
+  if (!audio.samples) return;
+  refreshEditorAudioIntel();
+  if (!edAudioProfile) return;
+  const red = editor.map.timingPoints.find((tp) => tp.uninherited && tp.beatLength > 0);
+  const bpm = red ? 60000 / red.beatLength : 140;
+  const res = enforceSectionCeilings(editor.map, edAudioProfile.profile, { bpm, keys: getKeys(editor.map), respectCeiling: true });
+  if (!res.trimmedNotes) { status('Sections are already within their natural ceilings.'); return; }
+  editor.commit(res.map, `Trimmed ${res.trimmedNotes} over-stuffed notes across sections`);
+  renderCheck();
+  runModCheck();
+  status(`Anti-overmap trimmed ${res.trimmedNotes} notes (${res.trimmedChords} chord bloat, ${res.thinnedQuietRows} quiet filler) — Ctrl+Z undoes.`);
 });
 
 // ------------------------------------------------------------------ editor multi-directional audio intelligence

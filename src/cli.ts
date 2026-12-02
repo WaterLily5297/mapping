@@ -971,6 +971,15 @@ async function runAi(input: string, a: Args) {
       target = sc.recommendedMaxSr;
       if (num(a, 'model-stars') === undefined) opts.stars = rebirthToOfficial(target, opts.holdNoteRatio ?? 0.1);
     }
+    if (a['fit-ceiling'] && sc.avoidAiTags.length) {
+      const reqSet = new Set(opts.descriptors ?? []);
+      const mergedAvoid = [...new Set([...(opts.negativeDescriptors ?? []), ...sc.avoidAiTags.filter((t) => !reqSet.has(t))])];
+      if (mergedAvoid.length) {
+        opts.negativeDescriptors = mergedAvoid;
+        if (!a.cfg) opts.cfgScale = Math.max(opts.cfgScale ?? 1, 1.4);
+        console.log(`  --fit-ceiling anti-dump avoid tags: ${mergedAvoid.join(', ')}`);
+      }
+    }
   }
   if (num(a, 'model-stars') === undefined) opts.stars = modelStars(keys, opts.stars!, !!opts.mapperId);
   console.log(`running Mapperatorinator ${opts.model === 'v32-mini' ? 'V32-mini' : 'V32'} mania model (${keys}K, target ${target.toFixed(2)} stars = model difficulty ${opts.stars!.toFixed(2)} osu!${opts.mapperId ? `, style of mapper ${mapperName(opts.mapperId)}` : ''}${opts.loraPath ? `, LoRA ${basename(opts.loraPath)}` : ''}${opts.descriptors ? `, ${opts.descriptors.join(', ')}` : ''})... the first run downloads the model (~0.9 GB)`);

@@ -679,6 +679,11 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .ceiling-bar.warn { border-color: #f59e0b; background: rgba(245, 158, 11, 0.10); }
 .ceiling-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; color: var(--text); }
 .ceiling-chip { border-color: rgba(245, 158, 11, 0.48) !important; background: rgba(245, 158, 11, 0.10) !important; font-weight: 600; }
+.sec-audit { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.sec-audit-row { display: flex; align-items: center; gap: 6px; font-size: 11.5px; }
+.sec-audit-badge { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; margin-left: auto; }
+.sec-audit-badge.ok { background: rgba(52, 211, 153, 0.18); color: #059669; }
+.sec-audit-badge.over { background: rgba(245, 158, 11, 0.22); color: #b45309; }
 .mod-item { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .mod-item button.mod-fix-btn { margin-left: auto; min-height: 22px; padding: 1px 8px; font-size: 11px; flex: none; }
 /* Workbench: synced spectrogram + stereo-pan overlay, collision audition, playable draft fork */

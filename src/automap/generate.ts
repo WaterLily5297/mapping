@@ -12,6 +12,7 @@ import { snapTime, redLineAt } from '../core/timing';
 import { rng } from '../core/rng';
 import { type Style, type StyleDef, type Family, STYLES, placeColumns, type PlannedRow } from './patternize';
 import { applyMotifSymmetry, alignLnReleases } from './phrasemotif';
+import { estimateSongCeiling, type SectionCeiling } from './songceiling';
 import { songContext, measureFeatures, predictStyle } from './stylefeatures';
 import { STYLE_MODEL, styleModelFor } from './stylemodel';
 import { gridTicksFor, gridDivisors, rhythmContext, tickFeatures, rhythmScore } from './rhythm';
@@ -261,6 +262,31 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   const extra = Math.max(0, Math.min(1, (opts.intensity ?? 1) - 1));
   // speed mode can go past intensity 2: more rows (not bigger chords), up to 4x the onsets
   const rowExtra = Math.max(0, Math.min(opts.speedBias ? 2 : 1, (opts.intensity ?? 1) - 1));
+  // Native section-relationship shaping when 6-direction AudioProfile is provided
+  const songCeiling = opts.audioProfile ? estimateSongCeiling(opts.audioProfile, 60000 / beatLen, keys) : null;
+  const sectionAt = (t: number): SectionCeiling | null => {
+    if (!songCeiling) return null;
+    for (let i = 0; i < songCeiling.sections.length; i++) {
+      const s = songCeiling.sections[i];
+      if (t >= s.t0 && (t < s.t1 || i === songCeiling.sections.length - 1)) return s;
+    }
+    return songCeiling.sections[0] ?? null;
+  };
+  const sectionBias = songCeiling && songCeiling.sections.length > 1
+    ? (t: number): number => {
+        const s = sectionAt(t);
+        if (!s) return 0;
+        const frac = Math.max(0, Math.min(1, (t - s.t0) / Math.max(1, s.t1 - s.t0)));
+        if (s.mood === 'Calm') {
+          // Immediate release breath after Climax -> Calm drop-off
+          const dropBreath = s.relationToPrev === 'release-drop' && (t - s.t0) <= beatLen * 2.5 ? -0.45 : 0;
+          return -0.65 + dropBreath;
+        }
+        if (s.mood === 'Build') return -0.15 + 0.55 * frac; // smooth tension ramp into drop-impact
+        if (s.mood === 'Climax') return 0.35 + s.escalation * 1.4; // controlled Chorus 2 escalation
+        return 0;
+      }
+    : undefined;
   const onsets = detectOnsets(a, Math.min(1, P.sensitivity + 0.15 * extra));
   const snapped = snapOnsets(map, onsets, divisor);
   let grid = opts.rhythm === 'onsets'
@@ -268,7 +294,7 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
     // above the densest preset (intensity > 1) the rhythm model adds its next most likely ticks
     : learnedRhythm(a, map, opts.divisor ? [divisor] : gridDivisors(beatLen, (opts.fineGrid ?? (keys >= 5 || (opts.speedBias ?? 0) > 0)) ? opts.targetStars ?? TIER_STARS[diff] : 0, divisor), onsets,
       opts.targetStars ?? TIER_STARS[diff], Math.round(snapped.length * Math.min(1, opts.density ?? P.density) * (1 + 1.5 * rowExtra)),
-      opts.contrast ?? defaultContrast(opts.targetStars ?? TIER_STARS[diff]), beatLen * 4);
+      opts.contrast ?? defaultContrast(opts.targetStars ?? TIER_STARS[diff]), beatLen * 4, sectionBias);
   // streams: from the intensity search, plus the style's own taste for them (not on the easiest tiers)
   // (auto style follows the music's own rhythm: no extra fill beyond what the star search asks for)
   const fillAt = (t: number) => Math.min(1, (opts.rhythm === 'onsets' ? extra : 0) + (divisor >= 4 && !auto ? styleAt(t).fill : 0));
@@ -365,6 +391,20 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
     if (dt < lbt / 3 && style.chordScale <= 1.1 && chordSize > Math.max(2, Math.floor(keys / 2)) && rand() < 0.85 - 0.5 * speed) chordSize = Math.max(2, Math.floor(keys / 2));
     // speed escalation: hands (3-note chords in 4K) on strong stream rows
     if (speed > 0 && dt < lbt / 3 && chordSize === 2 && maxChord >= 3 && g.beatFrac === 0 && rand() < speed * 0.15) chordSize = 3;
+    // Native section-relationship chord caps & transition accents (anti-Tera quiet cap, drop-impact hit, release breath)
+    if (songCeiling) {
+      const sec = sectionAt(t);
+      if (sec) {
+        if (sec.mood === 'Calm' || opts.respectCeiling !== false) {
+          chordSize = Math.min(chordSize, sec.maxChordSize);
+        }
+        if (sec.relationToPrev === 'release-drop' && (t - sec.t0) <= lbt * 2.2) {
+          chordSize = 1;
+        } else if (sec.relationToPrev === 'drop-impact' && (t - sec.t0) <= lbt * 0.45 && g.beatFrac === 0 && sec.maxChordSize >= 2 && chordSize < 2) {
+          chordSize = 2;
+        }
+      }
+    }
     plan.push({ t, size: chordSize, centroid: g.centroid, beatFrac: g.beatFrac, beatIndex: g.beatIndex, style: measureStyles ? style : undefined, mix: rowMixAt(t) });
     prevTime = t;
   }
@@ -610,7 +650,7 @@ export function loudnessForMap(a: Analysis, map: Beatmap): (t: number) => number
   return loudnessAt(a, (red?.beatLength ?? 500) * 4);
 }
 
-export function learnedRhythm(a: Analysis, map: Beatmap, divisors: number | number[], onsets: Onset[], stars: number, count: number, contrast = 0, windowMs = 2000): GridOnset[] {
+export function learnedRhythm(a: Analysis, map: Beatmap, divisors: number | number[], onsets: Onset[], stars: number, count: number, contrast = 0, windowMs = 2000, sectionBias?: (t: number) => number): GridOnset[] {
   const divs = typeof divisors === 'number' ? [divisors] : divisors;
   const finest = Math.max(...divs);
   const ctx = rhythmContext(a, onsets);
@@ -625,8 +665,9 @@ export function learnedRhythm(a: Analysis, map: Beatmap, divisors: number | numb
     const x = tickFeatures(ctx, map, tk, stars, cur, finest);
     const f = Math.max(0, Math.min(a.flux.length - 1, tk.frame));
     const p0 = rhythmScore(rhythmModel, x);
-    // contrast: shift the tick's log-odds by the loudness of its surroundings
-    const p = env ? 1 / (1 + Math.exp(-(Math.log(Math.max(1e-6, p0) / Math.max(1e-6, 1 - p0)) + contrast * env[f]))) : p0;
+    // contrast + section-relationship bias: shift the tick's log-odds by local loudness & macro section role
+    const shift = (env ? contrast * env[f] : 0) + (sectionBias ? sectionBias(tk.t) : 0);
+    const p = shift !== 0 ? 1 / (1 + Math.exp(-(Math.log(Math.max(1e-6, p0) / Math.max(1e-6, 1 - p0)) + shift))) : p0;
     // accent for chord sizes: the model's confidence mixed with the onset strength there
     const strength = 0.5 * p0 + 0.5 * Math.min(1, x[6]);
     return { g: { time: tk.t, frame: f, snapped: tk.t, beatIndex: tk.beatIndex, beatFrac: tk.beatFrac, strength, centroid: a.centroid[f] ?? 0.5 } as GridOnset, p };

@@ -20,6 +20,8 @@
 import { type Beatmap, type Note, cloneBeatmap, getKeys, isLN, makeNote, sortNotes } from '../core/beatmap';
 import { redLineAt, snapTime } from '../core/timing';
 import { analyze, detectOnsets } from '../automap/analysis';
+import { analyzeAudioProfile } from '../automap/audiofeatures';
+import { auditSectionContrast } from '../automap/songceiling';
 import { starRating } from './difficulty';
 
 export type ModIssueKind =
@@ -30,7 +32,8 @@ export type ModIssueKind =
   | 'ln-stagger'
   | 'micro-ln'
   | 'stream-jack'
-  | 'chord-loudness';
+  | 'chord-loudness'
+  | 'section-overmap';
 
 export interface ModIssue {
   id: string;
@@ -136,6 +139,7 @@ export function auditChartMod(
     'micro-ln': 0,
     'stream-jack': 0,
     'chord-loudness': 0,
+    'section-overmap': 0,
   };
   const issues: ModIssue[] = [];
   const push = (it: Omit<ModIssue, 'id'>) => {
@@ -362,6 +366,29 @@ export function auditChartMod(
             fix: { action: 'trim-ln', time: n.time, column: n.column, newEndTime: trimTo },
           });
         }
+      }
+    }
+
+    // 4e. Per-section over-stuffing ("anti-Tera") & flat-contrast audit
+    if (audio.pcm.length >= audio.rate * 6) {
+      const firstRed = map.timingPoints.find((tp) => tp.uninherited && tp.beatLength > 0);
+      const bpmEst = firstRed ? 60000 / firstRed.beatLength : 140;
+      const prof = analyzeAudioProfile(audio.pcm, audio.rate, { bpm: bpmEst, offset: firstRed?.time ?? 0 });
+      const secAudit = auditSectionContrast(map, prof, { bpm: bpmEst, keys: K });
+      for (const r of secAudit.rows) {
+        if (!r.overmapped) continue;
+        syncPenalties += r.mood === 'Calm' ? 2.5 : 1.5;
+        const reason = r.status === 'flat-contrast'
+          ? `Flat contrast in ${r.label} (${r.actualNps.toFixed(1)} NPS rivals Climax) — thin quiet parts`
+          : r.status === 'over-chord'
+            ? `Chord bloat in ${r.label} (max ${r.actualMaxChord}-note chord vs ≤${r.maxChordSize} cap)`
+            : `Overmapped ${r.label} (${r.actualNps.toFixed(1)} NPS vs ≤${r.maxNps.toFixed(1)} natural cap)`;
+        push({
+          kind: 'section-overmap',
+          severity: r.mood === 'Calm' ? 'warn' : 'suggestion',
+          timeMs: r.t0,
+          message: reason,
+        });
       }
     }
   }
