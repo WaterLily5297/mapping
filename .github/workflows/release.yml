@@ -16,6 +16,9 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.v.outputs.publish }}
+      tag: ${{ steps.v.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - name: Version
@@ -57,3 +60,12 @@ jobs:
           gh release create "$TAG" release/maniamap-*-linux.tar.gz release/maniamap-*-linux.tar.gz.sha256 \
             release/maniamap-*-windows.zip release/maniamap-*-windows.zip.sha256 \
             --target "$GITHUB_SHA" --title "maniamap ${TAG#v}" --notes "$notes"
+
+  # the native desktop packages (setup.exe, .deb, portable folders), added to the new release
+  desktop:
+    needs: release
+    if: needs.release.outputs.publish == 'yes'
+    uses: ./.github/workflows/desktop.yml
+    with:
+      release-tag: ${{ needs.release.outputs.tag }}
+    secrets: inherit

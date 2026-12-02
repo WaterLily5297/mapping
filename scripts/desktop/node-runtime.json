@@ -1,0 +1,9 @@
+{
+  "about": "The Node.js runtime bundled into the native desktop packages (no system Node.js needed). Official builds from nodejs.org, pinned by SHA-256 (from SHASUMS256.txt of that release). Bump version and hashes together.",
+  "version": "24.22.3",
+  "baseUrl": "https://nodejs.org/dist/v24.22.3/",
+  "files": {
+    "linux-x64": { "name": "node-v24.22.3-linux-x64.tar.xz", "sha256": "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb" },
+    "win-x64": { "name": "node-v24.22.3-win-x64.zip", "sha256": "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f" }
+  }
+}

@@ -720,6 +720,10 @@ async function runUpdate(a: Args) {
     if (r.status !== 0) die('the install step failed; see above');
     return;
   }
+  // a native desktop package (bundled Node.js runtime, .deb / setup.exe): the system package manager
+  // or the installer owns the files, so only check and point to the new installer
+  const desktop = join(appRoot, '..', 'desktop-package.json');
+  const isDesktop = existsSync(desktop);
   // a release package: download the newest release next to this one and install it
   let rel: { tag_name: string; assets: { name: string; browser_download_url: string }[] };
   try {
@@ -731,6 +735,10 @@ async function runUpdate(a: Args) {
   const latest = rel.tag_name.replace(/^v/, '');
   if (!newerVersion(latest, VERSION)) { console.log(`maniamap ${VERSION} is up to date.`); return; }
   console.log(`maniamap ${latest} is available (you have ${VERSION}).`);
+  if (isDesktop) {
+    console.log(`This is the desktop package: install the new ${IS_WINDOWS ? 'setup.exe' : '.deb or desktop .tar.gz'} from https://github.com/WaterLily5297/mapping/releases/tag/${rel.tag_name}`);
+    return;
+  }
   if (a.check) return;
   const asset = rel.assets.find((x) => RELEASE_ASSET.test(x.name));
   const sum = rel.assets.find((x) => x.name === `${asset?.name}.sha256`);

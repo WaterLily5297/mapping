@@ -143,6 +143,41 @@ jobs:
           & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:APPDIR\install.ps1" -Uninstall
           if (Test-Path "$env:LOCALAPPDATA\maniamap\bin\maniamap.cmd") { throw 'still installed' }
 
+  # native desktop packages (bundled Node.js runtime): build, sign when configured, install, stress, uninstall
+  desktop:
+    uses: ./.github/workflows/desktop.yml
+    permissions:
+      contents: read
+    secrets: inherit
+
+  # Strict Vibe v2 on open-license real recordings (downloaded at a pinned commit, SHA-256 checked,
+  # never committed): round trip, determinism, loop guard, runtime and memory gates; numbers vs baseline
+  real-audio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: .cache/real-audio
+          key: real-audio-${{ hashFiles('scripts/bench/real-audio/manifest.json') }}
+      - run: npm ci
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+      - name: Real-audio benchmark (6 open-license recordings, 22.05 / 44.1 kHz, 4K / 7K)
+        run: npx tsx scripts/bench/real-audio-bench.ts --json real-audio-bench.json --md real-audio-bench.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-audio-bench
+          path: |
+            real-audio-bench.json
+            real-audio-bench.md
+          retention-days: 14
+
   # on demand (Actions > CI > Run workflow > AI): the PowerShell AI setup and one AI chart on the CPU
   windows-ai:
     if: github.event_name == 'workflow_dispatch' && inputs.ai

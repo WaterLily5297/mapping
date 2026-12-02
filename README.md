@@ -14,6 +14,15 @@
 - **Edit.** A full editor for any key count, in three workspaces after osu!stable (Compose, Timing & SV, Design & Replay): timing you review before applying, recurring phrases you can copy notes across, where instruments and vocals play (from stems, the voice and background separated on your computer, MIDI, or a rough estimate from the mix), long notes, live mapping, pattern lanes, clean key conversion and LN conversion.
 - **Private.** No account and no upload: the app and the AI run locally.
 
+## Desktop packages (no Node.js needed)
+
+The [Releases page](https://github.com/WaterLily5297/mapping/releases) also has native desktop packages that carry their own Node.js runtime, so you only need ffmpeg (and Git for the AI):
+
+- **Windows:** `maniamap-<version>-windows-x64-setup.exe` installs for your user (no administrator rights), with a Start menu entry, the `maniamap` command and an uninstaller. `...-windows-x64-desktop.zip` is the same as a portable folder (`bin\maniamap.cmd`).
+- **Debian / Ubuntu:** `sudo apt install ./maniamap_<version>_amd64.deb` installs to `/opt/maniamap` with the `maniamap` command and an applications-menu entry. `...-linux-x64-desktop.tar.gz` is the same as a portable folder (`bin/maniamap`).
+
+Each file has a `.sha256` checksum. Signed builds also carry an Authenticode signature (Windows) or a detached GPG `.asc` signature with `maniamap-signing-key.asc` (Linux). See [docs/desktop-packages.md](docs/desktop-packages.md). The packages below need a system Node.js instead.
+
 ## Install (Debian / Ubuntu)
 
 1. Install the requirements:

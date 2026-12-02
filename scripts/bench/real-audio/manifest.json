@@ -1,0 +1,101 @@
+{
+  "about": "Open-license real recordings for the real-audio CI benchmark. Audio is downloaded at run time from a pinned commit of the librosa example-data repository and checked against the SHA-256 below; it is never committed to this repository. Only licences that allow redistribution and commercial use are listed (CC BY 3.0/4.0, Public Domain). Non-commercial (NC) items in the same repository are deliberately excluded.",
+  "source": {
+    "repository": "https://github.com/librosa/data",
+    "commit": "5285c94e33c74bbe97501f5c9fa95e5e2ce55d48",
+    "urlTemplate": "https://raw.githubusercontent.com/librosa/data/5285c94e33c74bbe97501f5c9fa95e5e2ce55d48/audio/{file}"
+  },
+  "tracks": [
+    {
+      "id": "vibe-ace",
+      "file": "Kevin_MacLeod_-_Vibe_Ace.hq.ogg",
+      "sha256": "73d6443ef90a7c022f164e5aa90e56c2291585930b39b1656d0765abbc1f1779",
+      "bytes": 1452719,
+      "durationS": 61.46,
+      "channels": 2,
+      "layout": "stereo",
+      "title": "Vibe Ace",
+      "artist": "Kevin MacLeod",
+      "license": "CC-BY-3.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/3.0/",
+      "origin": "https://freemusicarchive.org/music/Kevin_MacLeod/Jazz_Sampler/Vibe_Ace",
+      "why": "dense full mix: vibraphone, bass, drum kit and synths (beat rises, held mallet notes)"
+    },
+    {
+      "id": "lets-go-fishin",
+      "file": "Karissa_Hobbs_-_Lets_Go_Fishin.hq.ogg",
+      "sha256": "85901bde0bc5f2cad28acb83487ccf99bd6908d7359f1a449fd799d8bebb3319",
+      "bytes": 1936632,
+      "durationS": 132.99,
+      "channels": 2,
+      "layout": "stereo",
+      "title": "Let's Go Fishin'",
+      "artist": "Karissa Hobbs",
+      "license": "CC-BY-3.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/3.0/",
+      "origin": "https://freemusicarchive.org/music/Karissa_Hobbs/Age_of_Flowers/09_Lets_Go_Fishin",
+      "why": "mastered pop/folk mix with vocals: the closest open stand-in for dense master recordings"
+    },
+    {
+      "id": "sugar-plum",
+      "file": "Kevin_MacLeod_-_P_I_Tchaikovsky_Dance_of_the_Sugar_Plum_Fairy.hq.ogg",
+      "sha256": "f062221a56a227cdb7c067cf2e6ac0e250a50012f7693ca0c8e31f05f83e49b1",
+      "bytes": 1553340,
+      "durationS": 119.88,
+      "channels": 2,
+      "layout": "stereo",
+      "title": "Dance of the Sugar Plum Fairy (P. I. Tchaikovsky)",
+      "artist": "Kevin MacLeod",
+      "license": "CC-BY-3.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/3.0/",
+      "origin": "https://freemusicarchive.org/music/Kevin_MacLeod/Classical_Sampler/Dance_of_the_Sugar_Plum_Fairy",
+      "why": "sparse celesta over pizzicato: short articulated notes and reverb tails"
+    },
+    {
+      "id": "hungarian-dance-5",
+      "file": "Hungarian_Dance_number_5_-_Allegro_in_F_sharp_minor_(string_orchestra).hq.ogg",
+      "sha256": "8e93ff0182a93168b15346c497b164cb49d2a97bf1e987a1149ea579e914532e",
+      "bytes": 595654,
+      "durationS": 45.84,
+      "channels": 2,
+      "layout": "stereo",
+      "title": "Hungarian Dance No. 5 (J. Brahms), string orchestra",
+      "artist": "US Army Strings (via Musopen)",
+      "license": "PDM-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/mark/1.0/",
+      "origin": "https://musopen.org/music/43805-hungarian-dance-no-5-in-f-sharp-minor-woo-1-string-orchestra-arr/",
+      "why": "acoustic ensemble in a real room: bowed sustains, detuned unisons, hall reverb"
+    },
+    {
+      "id": "solo-trumpet",
+      "file": "sorohanro_-_solo-trumpet-06.hq.ogg",
+      "sha256": "beb954ae2c9c16919b5ca6973d6d5196cdcb196b46a3c2a201dd8861e7e324de",
+      "bytes": 66963,
+      "durationS": 5.33,
+      "channels": 2,
+      "layout": "stereo",
+      "title": "Jazz Trumpet Loops Pack in F 90 bpm, part 06",
+      "artist": "Mihai Sorohan",
+      "license": "CC-BY-3.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/3.0/",
+      "origin": "https://freesound.org/s/77711/",
+      "why": "single monophonic instrument: every written note should be one played note"
+    },
+    {
+      "id": "drese-stems",
+      "file": "drese-midi.hq.ogg",
+      "sha256": "65eef9fa6eee0e3d5e3a0e78ab41e52e4ff312ed89505ed6b99b1ec7dd87b90b",
+      "bytes": 1313349,
+      "durationS": 32.5,
+      "channels": 5,
+      "layout": "stems",
+      "stems": ["alto sax", "clarinet", "trumpet", "MIDI piano", "synth strings"],
+      "title": "Jesu geh voran (Adam Drese), ChoraleBricks excerpt",
+      "artist": "Stefan Balke, Axel Berndt, Meinard Mueller (recordings); Brian McFee (synth channels)",
+      "license": "CC-BY-4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "origin": "https://www.audiolabs-erlangen.de/resources/MIR/2025-ChoraleBricks",
+      "why": "five separate stems in one file: exercises multi-source (multi-stem) input"
+    }
+  ]
+}

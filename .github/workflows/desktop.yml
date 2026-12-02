@@ -1,0 +1,206 @@
+name: Desktop packages
+
+# Native Windows and Linux desktop packages with a bundled, checksummed Node.js runtime, built,
+# optionally signed, installed the way a user would, stress-tested for memory and runtime, and
+# uninstalled. Called by CI (every push and pull request) and by Release (uploads to the release).
+#
+# Signing runs only when the secrets exist and is skipped cleanly otherwise:
+#   Windows (Authenticode): WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD, optional WINDOWS_TIMESTAMP_URL
+#   Linux (GPG, detached .asc): LINUX_GPG_PRIVATE_KEY, LINUX_GPG_PASSPHRASE
+# Without them, a self-test signs a throwaway copy with a throwaway key/certificate so the signing
+# path is still exercised; those test outputs are never uploaded.
+# Job permissions come from the caller: read-only from CI, contents: write from Release (upload).
+
+on:
+  workflow_call:
+    inputs:
+      release-tag:
+        description: 'Upload the packages to this existing GitHub release (empty: CI artifacts only)'
+        type: string
+        default: ''
+    secrets:
+      WINDOWS_CERT_PFX_BASE64:
+        required: false
+      WINDOWS_CERT_PASSWORD:
+        required: false
+      WINDOWS_TIMESTAMP_URL:
+        required: false
+      LINUX_GPG_PRIVATE_KEY:
+        required: false
+      LINUX_GPG_PASSPHRASE:
+        required: false
+
+jobs:
+  linux-desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      HAS_GPG_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: .cache/node-runtime
+          key: node-runtime-${{ hashFiles('scripts/desktop/node-runtime.json') }}
+      - run: npm ci
+      - run: npm run build
+      - name: Build the .deb and the portable tar.gz (bundled Node.js runtime)
+        run: scripts/desktop/build-linux.sh
+      - name: Sign (GPG; skipped without LINUX_GPG_PRIVATE_KEY)
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+        run: scripts/desktop/sign-linux.sh release/desktop/*.deb release/desktop/*.tar.gz
+      - name: Signing self-test with a throwaway key (only when no real key is configured)
+        if: env.HAS_GPG_KEY != 'true'
+        run: |
+          tmp="$(mktemp -d)"; cp release/desktop/*.deb "$tmp/"
+          export GNUPGHOME="$(mktemp -d)"
+          gpg --batch --passphrase '' --quick-gen-key 'maniamap CI self-test <selftest@example.invalid>' ed25519 sign 1d
+          LINUX_GPG_PRIVATE_KEY="$(gpg --armor --export-secret-keys)" LINUX_GPG_PASSPHRASE= GITHUB_STEP_SUMMARY= \
+            scripts/desktop/sign-linux.sh "$tmp"/*.deb
+          test -s "$tmp"/maniamap_*_amd64.deb.asc
+          rm -rf "$tmp" "$GNUPGHOME"
+      - name: The portable package runs without any system Node.js (clean Debian 12 container)
+        run: |
+          docker run --rm -v "$PWD/release/desktop:/pkg:ro" debian:12-slim sh -ec '
+            command -v node && exit 1 || true
+            mkdir /opt/t && tar -xzf /pkg/maniamap-*-linux-x64-desktop.tar.gz -C /opt/t
+            /opt/t/maniamap-*/bin/maniamap version
+            apt-get update -qq && apt-get install -y -qq /pkg/maniamap_*_amd64.deb > /dev/null
+            maniamap version && maniamap doctor | head -3
+            test -x /opt/maniamap/runtime/node && test -f /usr/share/applications/maniamap.desktop
+            apt-get remove -y -qq maniamap > /dev/null && ! test -e /usr/bin/maniamap && ! test -e /opt/maniamap/bin/maniamap'
+      - name: Install the .deb on the runner (as a user would)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg desktop-file-utils ./release/desktop/maniamap_*_amd64.deb > /dev/null
+          desktop-file-validate /usr/share/applications/maniamap.desktop
+          test "$(readlink -f /usr/bin/maniamap)" = /opt/maniamap/bin/maniamap
+          /usr/bin/maniamap version
+          /usr/bin/maniamap doctor | head -3
+      - name: Memory and runtime stress check (installed package, 6-minute dense song)
+        run: node scripts/desktop/stress.mjs --cmd /usr/bin/maniamap --json desktop-stress-linux.json
+      - name: Uninstall
+        run: |
+          sudo apt-get remove -y -qq maniamap > /dev/null
+          ! test -e /usr/bin/maniamap && ! test -e /opt/maniamap/bin/maniamap
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-linux
+          path: |
+            release/desktop/*
+            desktop-stress-linux.json
+          retention-days: 7
+      - name: Upload to the release
+        if: inputs.release-tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ inputs.release-tag }}" release/desktop/* --clobber
+
+  windows-desktop:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      HAS_WIN_CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: .cache/node-runtime
+          key: node-runtime-${{ hashFiles('scripts/desktop/node-runtime.json') }}
+      - run: npm ci
+      - run: npm run build
+      - name: Build setup.exe and the portable zip (bundled Node.js runtime; Authenticode when configured)
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: scripts/desktop/build-windows.ps1
+      - name: Signing self-test with a throwaway certificate (only when no real certificate is configured)
+        if: env.HAS_WIN_CERT != 'true'
+        shell: pwsh
+        run: |
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=maniamap CI self-test' -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(1)
+          $pw = [guid]::NewGuid().ToString()
+          $pfx = Join-Path $env:RUNNER_TEMP 'selftest.pfx'
+          Export-PfxCertificate -Cert $cert -FilePath $pfx -Password (ConvertTo-SecureString $pw -AsPlainText -Force) | Out-Null
+          $env:WINDOWS_CERT_PFX_BASE64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($pfx))
+          $env:WINDOWS_CERT_PASSWORD = $pw
+          $env:WINDOWS_TIMESTAMP_URL = 'none'
+          scripts/desktop/build-windows.ps1 -SelfSignedTest -OutDir "$env:RUNNER_TEMP\selftest"
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP\selftest", $pfx
+          Remove-Item -Force "Cert:\CurrentUser\My\$($cert.Thumbprint)"
+      - name: The portable zip runs without any system Node.js
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem release\desktop\maniamap-*-windows-x64-desktop.zip | Select-Object -First 1
+          Expand-Archive $zip.FullName -DestinationPath "$env:RUNNER_TEMP\portable"
+          $dir = Get-ChildItem "$env:RUNNER_TEMP\portable" | Select-Object -First 1
+          $env:Path = ($env:Path -split ';' | Where-Object { -not (Test-Path (Join-Path $_ 'node.exe')) }) -join ';'
+          if (Get-Command node -ErrorAction SilentlyContinue) { throw 'node still on PATH' }
+          & "$($dir.FullName)\bin\maniamap.cmd" version
+          if ($LASTEXITCODE -ne 0) { throw 'portable maniamap failed' }
+      - name: Silent per-user install from setup.exe (as a user would)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem release\desktop\maniamap-*-windows-x64-setup.exe | Select-Object -First 1
+          $want = ((Get-Content "$($setup.FullName).sha256" -Raw).Trim() -split '\s+')[0]
+          if ((Get-FileHash -Algorithm SHA256 $setup.FullName).Hash.ToLower() -ne $want) { throw 'checksum mismatch' }
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/LOG=$env:RUNNER_TEMP\setup.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "setup exited $($p.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\maniamap"
+          foreach ($f in 'bin\maniamap.cmd', 'runtime\node.exe', 'app\dist\cli.mjs', 'maniamap-launch.vbs', 'desktop-package.json', 'unins000.exe') {
+            if (-not (Test-Path (Join-Path $app $f))) { throw "$f missing after install" }
+          }
+          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'maniamap.lnk'
+          if (-not (Test-Path $lnk)) { throw 'Start menu entry missing' }
+          if (-not ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -eq "$app\bin" })) { throw 'not on the user PATH' }
+          & "$app\bin\maniamap.cmd" version
+          if ($LASTEXITCODE -ne 0) { throw 'installed maniamap failed' }
+          "APPDIR=$app" | Add-Content $env:GITHUB_ENV
+      - name: ffmpeg
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress | Out-Null
+          'C:\ProgramData\chocolatey\bin' | Add-Content $env:GITHUB_PATH
+      - name: Memory and runtime stress check (installed package, 6-minute dense song)
+        shell: pwsh
+        run: |
+          node scripts/desktop/stress.mjs --cmd "$env:APPDIR\bin\maniamap.cmd" --json desktop-stress-windows.json
+          if ($LASTEXITCODE -ne 0) { throw 'stress check failed' }
+      - name: Silent uninstall
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "$env:APPDIR\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstall exited $($p.ExitCode)" }
+          # the uninstaller relaunches itself from a temporary copy, so wait for the files to go
+          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'maniamap.lnk'
+          for ($i = 0; $i -lt 60 -and ((Test-Path "$env:APPDIR\runtime\node.exe") -or (Test-Path $lnk)); $i++) { Start-Sleep 1 }
+          if (Test-Path "$env:APPDIR\runtime\node.exe") { throw 'still installed' }
+          if (Test-Path $lnk) { throw 'Start menu entry left behind' }
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -eq "$env:APPDIR\bin" }) { throw 'PATH entry left behind' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-windows
+          path: |
+            release/desktop/*
+            desktop-stress-windows.json
+          retention-days: 7
+      - name: Upload to the release
+        if: inputs.release-tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ inputs.release-tag }}" release/desktop/* --clobber

@@ -1,0 +1,13 @@
+Package: maniamap
+Version: @VERSION@
+Section: games
+Priority: optional
+Architecture: amd64
+Installed-Size: @SIZE@
+Recommends: ffmpeg
+Maintainer: maniamap maintainers <WaterLily5297@users.noreply.github.com>
+Homepage: https://github.com/WaterLily5297/mapping
+Description: osu!mania mapping tool for any key count
+ Editor, toolkit and auto-mapper for osu!mania (1K-18K). This package bundles
+ its own Node.js runtime under /opt/maniamap; ffmpeg is needed for audio
+ decoding in the command-line mappers.
