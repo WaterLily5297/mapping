@@ -22,6 +22,8 @@ import { evaluateTourneyAlignment, rerankForTourneyAlignment } from './analysis/
 import { analyzeKinematics } from './analysis/kinematics';
 import { computeMsd, msdToRebirth } from './analysis/msd';
 import { auditChartMod } from './analysis/modcheck';
+import { METRICS_CSV_HEADER, metricsCsvRow, metricsFrom, gateFromArgs, gateActive, parseMetricsCsv, chartKey, type ChartMetrics } from './analysis/qualitygate';
+import type { QualityDecision } from './lora/dataset';
 import { feelSummary, feelLine } from './analysis/feelsummary';
 import { parseOsr } from './tools/osr';
 import { judge } from './tools/judge';
@@ -182,6 +184,11 @@ LoRA (teach the AI your style from your own maps):
   lora-dataset  <maps.osz | folders | .osu ...> -o DATASET_DIR [--keys 4,7] [--tags t1,t2]
                 [--no-auto-tags] [--year 2023]      collect + tag maps, compute star ratings
                 [--convert-keys 7] [--ln-aug hybrid,full]   add clean converted copies (more data)
+                [--min-feel N] [--min-align N] [--min-kinematics N] [--min-flow N] [--min-mod N]
+                [--min-sync N] [--min-ranked-sim N] [--min-msd N] [--max-msd N]
+                [--scores feel-batch.csv] [--dry-run]  keep only charts that pass these scores
+                                                    (from feel --batch-csv, or scored here);
+                                                    reasons in DATASET_DIR/quality-report.csv
   lora-train    DATASET_DIR --name NAME [--preset cpu|gpu] [--steps N] [--batch N] [--grad-acc N]
                 [--rank N] [--lr X] [--save-every 25] [--resume]
                                                     train here (no GPU: --preset cpu, runs overnight,
@@ -832,17 +839,41 @@ async function runLoraDataset(a: Args) {
   const inputs = a._.slice(1);
   const out = a.o as string;
   if (!inputs.length || !out) die('usage: maniamap lora-dataset <maps.osz | folders ...> -o DATASET_DIR');
-  const install = findAiInstall((a['ai-dir'] as string) || undefined);
-  if (!install.available) die(install.problem!);
+  // --dry-run: collect, tag and gate the maps (and write the report) without the AI install
+  const dry = !!a['dry-run'];
+  const install = dry ? null : findAiInstall((a['ai-dir'] as string) || undefined);
+  if (install && !install.available) die(install.problem!);
   const list = (k: string) => (typeof a[k] === 'string' ? (a[k] as string).split(',').map((x) => x.trim()).filter(Boolean) : undefined);
-  console.log('collecting osu!mania maps...');
+  const gate = gateFromArgs((k) => num(a, k));
+  let scores: Map<string, ChartMetrics> | undefined;
+  if (typeof a.scores === 'string') {
+    if (!existsSync(a.scores)) die(`--scores: not found: ${a.scores}`);
+    scores = new Map([...parseMetricsCsv(readFileSync(a.scores, 'utf8'))].map(([file, m]) => [chartKey(file), m]));
+    console.log(`${scores.size} precomputed scores from ${a.scores}`);
+  }
+  if (gateActive(gate) && gate.minSync !== undefined && !hasFfmpeg()) die(`--min-sync needs ffmpeg to read each song: ${installHint('ffmpeg')}`);
+  const decodeAudio = (bytes: Uint8Array, name: string) => {
+    const work = mkdtempSync(join(tmpdir(), 'maniamap-gate-'));
+    try {
+      const p = join(work, basename(name));
+      writeFileSync(p, bytes);
+      return { pcm: decodeWithFfmpeg(p, 22050), rate: 22050 };
+    } finally { rmSync(work, { recursive: true, force: true }); }
+  };
+  const decisions: QualityDecision[] = [];
+  console.log(gateActive(gate) ? 'collecting osu!mania maps and checking their scores...' : 'collecting osu!mania maps...');
   const entries = buildDataset({
     inputs, out, keys: list('keys')?.map(Number), extraTags: list('tags'), autoTags: !a['no-auto-tags'],
     convertKeys: list('convert-keys')?.map(Number), lnPresets: list('ln-aug') as never,
-    year: num(a, 'year', 2023), log: (s) => console.log(s),
+    year: num(a, 'year', 2023), gate, scores, decodeAudio, decisions, log: (s) => console.log(s),
   });
-  if (!entries.length) die('no usable osu!mania maps found (each needs its audio file and at least 32 notes)');
+  if (gateActive(gate)) {
+    const kept = decisions.filter((d) => d.pass).length;
+    console.log(`quality gate: kept ${kept} of ${decisions.length} charts (${decisions.filter((d) => d.scoredFrom === 'csv').length} scored from --scores); reasons in ${join(out, 'quality-report.csv')}`);
+  }
+  if (!entries.length) die(gateActive(gate) ? 'no chart passed the quality gate (see quality-report.csv)' : 'no usable osu!mania maps found (each needs its audio file and at least 32 notes)');
   const sets = new Set(entries.map((e) => e.BeatmapSetId)).size;
+  if (dry || !install) { console.log(`${entries.length} maps from ${sets} songs collected in ${out} (dry run: no metadata.parquet)`); return; }
   console.log(`${entries.length} maps from ${sets} songs. Computing star ratings...`);
   const here = dirname(fileURLToPath(import.meta.url));
   const code = await runPython(install.python, [join(scriptsDir(here), 'lora', 'build_metadata.py'), out]);
@@ -1248,18 +1279,7 @@ async function main() {
         return { name, version: m.metadata.get('Version') ?? '', ...f, ...(alignment ? { alignment } : {}), ...(kinematics ? { kinematics } : {}), ...(msd ? { msd } : {}), ...(mod ? { mod } : {}), ...(replay ? { replay } : {}) };
       });
       if (typeof a['batch-csv'] === 'string') {
-        const header = 'file,keys,notes,xxy_sr,msd,dominant_skillset,feel,align,band,kinematics,flow,mod_score,sync_score,ranked_sim';
-        const csvLines = [header, ...rows.map((x) => {
-          const kin = x.alignment?.kinematics ?? x.kinematics;
-          return [
-            JSON.stringify(x.name), x.keys, x.notes,
-            x.msd ? x.msd.xxySr.toFixed(2) : '', x.msd ? x.msd.overall.toFixed(2) : '', x.msd?.dominant ?? '',
-            x.score.toFixed(1), x.alignment ? x.alignment.alignmentScore.toFixed(1) : '', x.alignment?.band ?? '',
-            kin ? kin.kinematicsScore.toFixed(1) : '', kin ? kin.flowScore.toFixed(1) : '',
-            x.mod ? x.mod.modScore.toFixed(1) : '', x.mod?.syncScore !== null && x.mod?.syncScore !== undefined ? x.mod.syncScore.toFixed(1) : '',
-            x.alignment ? x.alignment.rankedSimilarity.toFixed(1) : '',
-          ].join(',');
-        })];
+        const csvLines = [METRICS_CSV_HEADER, ...rows.map((x, i) => metricsCsvRow(x.name, metricsFrom(maps[i][1], x.score, x)))];
         writeFileSync(a['batch-csv'], csvLines.join('\n') + '\n');
         console.log(`wrote multi-dimensional batch CSV (${rows.length} charts) to ${a['batch-csv']}`);
       }
