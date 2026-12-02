@@ -26,16 +26,18 @@ export async function aiBestOf<P extends { map: Beatmap }>(n: number, opts: AiOp
   analyze: () => Analysis | undefined;
   log?: (line: string) => void; cancelled?: () => boolean;
   maxIterations?: number; maxMs?: number;
-}): Promise<{ best: P; scores: number[]; picked: number }> {
+  /** Advanced Settings: an extra score added to each candidate's (0 … 1, the user's criteria) */
+  extraScore?: (p: P) => number;
+}): Promise<{ best: P; scores: number[]; picked: number; all: P[] }> {
   const log = o.log ?? (() => {});
   const cap = Math.max(1, Math.min(o.maxIterations ?? MAX_AI_CANDIDATES, Math.floor(n)));
   const an = cap > 1 ? o.analyze() : undefined;
-  if (!an) return { best: o.post((await o.start(opts).done).osuText), scores: [], picked: 0 };
+  if (!an) { const p = o.post((await o.start(opts).done).osuText); return { best: p, scores: [], picked: 0, all: [p] }; }
   const base = opts.seed ?? Math.floor(Math.random() * 1e6);
   const onsets = detectOnsets(an, 0.6);
   const guard = new LoopGuard({ maxIterations: cap, maxMs: o.maxMs ?? 15 * 60_000 });
   let best: P | undefined, picked = 0;
-  const scores: number[] = [];
+  const scores: number[] = [], all: P[] = [];
   for (let k = 0; k < cap; k++) {
     if (o.cancelled?.()) throw new Error('cancelled');
     if (!guard.step()) {
@@ -50,10 +52,12 @@ export async function aiBestOf<P extends { map: Beatmap }>(n: number, opts: AiOp
     // Combine audio-sync/star-fit quality with purely objective hand kinematics & 2K cyclic flow
     // (never imports standalone Feel-Scoring; keeps onset sync & star accuracy primary while favoring
     // cleaner, higher-flow, lower-squeeze candidates across 1K..18K).
-    const q = cq + 0.01 * kin.kinematicsScore + 0.004 * kin.flowScore;
+    const extra = o.extraScore ? o.extraScore(p) : 0;
+    const q = cq + 0.01 * kin.kinematicsScore + 0.004 * kin.flowScore + extra;
     scores.push(q);
-    log(`candidate ${k + 1}/${cap}: score ${q.toFixed(2)} (quality ${cq.toFixed(2)}, kin ${kin.kinematicsScore.toFixed(1)}, flow ${kin.flowScore.toFixed(1)})`);
+    all.push(p);
+    log(`candidate ${k + 1}/${cap}: score ${q.toFixed(2)} (quality ${cq.toFixed(2)}, kin ${kin.kinematicsScore.toFixed(1)}, flow ${kin.flowScore.toFixed(1)}${o.extraScore ? `, advanced ${extra.toFixed(2)}` : ''})`);
     if (!best || q > scores[picked]) { best = p; picked = k; }
   }
-  return { best: best!, scores, picked };
+  return { best: best!, scores, picked, all };
 }

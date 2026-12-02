@@ -36,7 +36,7 @@ jobs:
         run: python3 scripts/bench/prepare-lane-corpus.py --self-test
       - run: npm run build
       - run: scripts/release.sh
-      - name: Vibe Mapping and read-only Feel in the editor (Chromium)
+      - name: Vibe Mapping, read-only Feel and AI Advanced Settings in the browser (Chromium)
         run: |
           npm install --no-save --no-audit --no-fund playwright@1.63.0
           npx playwright install --with-deps chromium
@@ -44,6 +44,7 @@ jobs:
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:4197/ > /dev/null && break; sleep 1; done
           npx tsx scripts/e2e/editor-vibe.ts http://127.0.0.1:4197
           npx tsx scripts/e2e/editor-feel.ts http://127.0.0.1:4197
+          node scripts/e2e/studio-ai-advanced.mjs http://127.0.0.1:4197
       - uses: actions/upload-artifact@v4
         with:
           name: release
