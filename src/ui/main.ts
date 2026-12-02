@@ -27,6 +27,7 @@ import { MANIA_DESCRIPTORS } from '../ai/descriptors';
 import { Editor, defaultLayout, fmtTime } from './editor';
 import { classifyPatterns, notesOfType, summarize, describeTags, PATTERN_INFO, type PatternType } from '../analysis/patterns';
 import { feelSummary, feelColor, HOTSPOT_LABEL } from '../analysis/feelsummary';
+import { evaluateTourneyAlignment } from '../analysis/tourneyalign';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const $$ = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)];
@@ -1051,6 +1052,8 @@ function renderEditorFeel() {
     $('feel-ed-strip').replaceChildren();
     $('feel-ed-subs').innerHTML = '';
     $('feel-ed-spots').replaceChildren();
+    $('align-ed-row').textContent = '';
+    $('align-ed-dims').innerHTML = '';
     return;
   }
   score.textContent = `${f.score.toFixed(1)} / 100 · ${f.band}`;
@@ -1076,6 +1079,11 @@ function renderEditorFeel() {
     b.addEventListener('click', () => editor.seek(h.timeMs));
     return b;
   }));
+  const al = evaluateTourneyAlignment(editor.map);
+  const ad = al.dimensions;
+  $('align-ed-row').textContent = `Ranked / Tourney alignment: ${al.alignmentScore.toFixed(1)} / 100 · ${al.band}`;
+  $('align-ed-dims').innerHTML = ([['motif', ad.motifConsistency], ['readability', ad.visualReadability], ['contrast', ad.dynamicContrast], ['grammar', ad.patternGrammar]] as const)
+    .map(([k, v]) => `<span class="chip">${k} ${v.toFixed(0)}</span>`).join('');
 }
 
 function renderPatternList() {

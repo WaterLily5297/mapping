@@ -18,7 +18,7 @@ import { generateFromAnalysis, resolveDirection, loudnessForMap, type Difficulty
 import { generateForStars, generateBestOf, QR_CANDIDATES } from './automap/target';
 import { starRating } from './analysis/difficulty';
 import { scoreFeel } from './analysis/feel';
-import { evaluateTourneyAlignment } from './analysis/tourneyalign';
+import { evaluateTourneyAlignment, rerankForTourneyAlignment } from './analysis/tourneyalign';
 import { feelSummary, feelLine } from './analysis/feelsummary';
 import { parseOsr } from './tools/osr';
 import { judge } from './tools/judge';
@@ -1389,6 +1389,13 @@ async function main() {
         if (!a.difficulty) map.metadata.set('Version', `${keys}K ${r.stars.toFixed(1)}* (auto)`);
         console.log(`got ${r.stars.toFixed(2)} stars (${r.difficulty}, density ${r.density.toFixed(2)}${r.intensity > 1 ? `, intensity ${r.intensity.toFixed(2)}` : ''}; ${r.tries} tries)`);
         if (!r.reached) console.log(`  ${r.stars < targetStars ? `this song cannot go higher cleanly at ${keys}K (around ${r.stars.toFixed(1)} stars max); try more keys or a rate change` : 'could not go lower'}`);
+      } else if (a['align-rerank']) {
+        const an = analysisOf();
+        const baseSeed = genOpts.seed ?? 12345;
+        const cands = [0, 101, 202].map((off) => ({ map: generateFromAnalysis(an, { ...genOpts, seed: baseSeed + off }) }));
+        const picked = rerankForTourneyAlignment(cands);
+        map = picked.best.map;
+        console.log(`align-rerank: picked candidate #${picked.index + 1}/3 (${picked.report.alignmentScore.toFixed(1)} / 100 · ${picked.report.band}; scores [${picked.scores.map((s) => s.toFixed(1)).join(', ')}])`);
       } else map = generateFromAnalysis(analysisOf(), genOpts);
       printInfo(map);
       printFeel(map);

@@ -12,6 +12,7 @@
  * src/vibe/*, and the Strict generator's output, metrics and gates are unaffected.
  */
 import type { Note } from '../core/beatmap';
+import { alignLnReleases } from '../automap/phrasemotif';
 
 export interface DraftOptions {
   /** smallest same-lane distance between two note starts (ms); closer notes move or drop */
@@ -225,6 +226,9 @@ export function forkPlayableDraft(
   }
 
   out.sort((a, b) => a.time - b.time || a.column - b.column);
+  if (K >= 2) {
+    alignLnReleases(out, K, { minHoldMs: o.minHoldMs, minReleaseGapMs: o.minReleaseGapMs, maxSnapMs: 42 });
+  }
   const stats = { 'jack-moved': 0, 'jack-dropped': 0, 'release-shortened': 0, 'hold-to-tap': 0, 'blocked-rehomed': 0, 'blocked-skipped': 0, strictNotes: strictNotes.length, draftNotes: out.length };
   for (const ch of changes) stats[ch.kind]++;
   changes.sort((a, b) => a.timeMs - b.timeMs || a.fromLane - b.fromLane);

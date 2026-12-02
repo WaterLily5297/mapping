@@ -11,7 +11,7 @@ import { type Beatmap, type Note, type TimingPoint, createBeatmap, makeNote, sor
 import { snapTime, redLineAt } from '../core/timing';
 import { rng } from '../core/rng';
 import { type Style, type StyleDef, type Family, STYLES, placeColumns, type PlannedRow } from './patternize';
-import { applyMotifSymmetry } from './phrasemotif';
+import { applyMotifSymmetry, alignLnReleases } from './phrasemotif';
 import { songContext, measureFeatures, predictStyle } from './stylefeatures';
 import { STYLE_MODEL, styleModelFor } from './stylemodel';
 import { gridTicksFor, gridDivisors, rhythmContext, tickFeatures, rhythmScore } from './rhythm';
@@ -433,6 +433,9 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
 
   map.notes = sortNotes(notes);
   if (style.ln) map.notes = lnConvert(map, { preset: style.ln, seed: opts.seed ?? 12345 }).notes;
+  if (opts.motifSymmetry !== false && keys >= 2) {
+    alignLnReleases(map.notes, keys, { minHoldMs: Math.max(80, Math.round(beatLen / 4)), minReleaseGapMs: Math.max(40, Math.round(beatLen / 8)) });
+  }
   progress('done', 1);
   return map;
 }

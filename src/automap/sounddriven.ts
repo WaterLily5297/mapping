@@ -25,6 +25,7 @@ import { type Beatmap, type Note, createBeatmap, sortNotes } from '../core/beatm
 import { LoopGuard } from '../core/guard';
 import type { Attack } from './attacks';
 import { starRating } from '../analysis/difficulty';
+import { alignLnReleases, applyChartMotifSymmetry } from './phrasemotif';
 
 /** notes that feel in sync in osu! sit this far before the sound's acoustic start (measured: scripts/bench/attack-bench.ts) */
 export let SYNC_LEAD_MS = -18;
@@ -401,6 +402,20 @@ export function generateSoundDriven(atk: Attack[], o: SoundDrivenOptions): Sound
     const score = cand.err * 4 + unfaithful;
     if (!best || score < best.score) best = { b: cand.b, stars: cand.stars, score };
     if (guard.state().stoppedBy) break;
+  }
+  if (best && best.b.map.notes.length > 0 && o.keys >= 2) {
+    if (o.timing?.length && o.timing[0].beatLength > 0) {
+      const tp = o.timing[0];
+      applyChartMotifSymmetry(best.b.map.notes, {
+        keys: o.keys,
+        barMs: tp.beatLength * Math.max(1, Math.round(tp.meter ?? 4)),
+        offset: tp.time,
+        jackMs: lim.jackMs,
+        preserveDirection: true,
+      });
+    }
+    alignLnReleases(best.b.map.notes, o.keys, { minHoldMs: 90, minReleaseGapMs: Math.max(40, Math.round(lim.jackMs * 0.5)) });
+    best.b.map.notes = sortNotes(best.b.map.notes);
   }
   return { map: best!.b.map, stars: +best!.stars.toFixed(2), report: best!.b.report };
 }

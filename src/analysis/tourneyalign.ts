@@ -636,3 +636,27 @@ export function fitTourneyPreferenceWeights(
     pairsUsed: pairs.length,
   };
 }
+
+/**
+ * Deterministic Generate-and-Rerank selector for non-strict playable generators:
+ * evaluates a bounded set of candidate charts and returns the highest-aligned chart
+ * alongside its Tournament/Ranked alignment report. Never used by Strict Vibe Mapping v2.
+ */
+export function rerankForTourneyAlignment<T extends { map: Beatmap }>(
+  candidates: readonly T[],
+  weights: AlignmentWeights = DEFAULT_ALIGNMENT_WEIGHTS,
+): { best: T; report: TourneyAlignmentReport; index: number; scores: number[] } {
+  if (!candidates.length) throw new Error('rerankForTourneyAlignment requires at least one candidate');
+  let bestIdx = 0;
+  let bestRep = evaluateTourneyAlignment(candidates[0].map, weights);
+  const scores: number[] = [bestRep.alignmentScore];
+  for (let i = 1; i < candidates.length; i++) {
+    const rep = evaluateTourneyAlignment(candidates[i].map, weights);
+    scores.push(rep.alignmentScore);
+    if (rep.alignmentScore > bestRep.alignmentScore) {
+      bestIdx = i;
+      bestRep = rep;
+    }
+  }
+  return { best: candidates[bestIdx], report: bestRep, index: bestIdx, scores };
+}

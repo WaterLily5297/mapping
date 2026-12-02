@@ -5,13 +5,14 @@ import { join } from 'node:path';
 import { createBeatmap, makeNote, sortNotes, type Note } from '../src/core/beatmap';
 import { analyze } from '../src/automap/analysis';
 import { generateFromAnalysis } from '../src/automap/generate';
-import { applyMotifSymmetry } from '../src/automap/phrasemotif';
+import { applyMotifSymmetry, alignLnReleases, applyChartMotifSymmetry } from '../src/automap/phrasemotif';
 import type { PlannedRow } from '../src/automap/patternize';
 import {
   aggregateDistributions,
   compareDistributions,
   evaluateTourneyAlignment,
   fitTourneyPreferenceWeights,
+  rerankForTourneyAlignment,
   type PairwisePreferenceItem,
 } from '../src/analysis/tourneyalign';
 
@@ -183,5 +184,70 @@ describe('Tournament / Ranked alignment evaluator, distribution matching & pairw
       const src = readFileSync(join(vibeDir, file), 'utf8');
       expect(src, `${file} must not import tourneyalign or phrasemotif`).not.toMatch(/tourneyalign|phrasemotif/i);
     }
+  });
+
+  it('alignLnReleases eliminates 12..45 ms same-hand LN tail staggers across 4K, 7K, 10K, 12K, 18K', () => {
+    for (const K of [4, 7, 10, 12, 18]) {
+      const m = createBeatmap({ keys: K, bpm: 150, offset: 0 });
+      const notes: Note[] = [];
+      for (let i = 0; i < 16; i++) {
+        const t = 500 + i * 400;
+        // Lane 0 LN ending 30 ms after a same-hand tap on lane 1 (awkward stagger)
+        notes.push(makeNote(t, 0, t + 230));
+        notes.push(makeNote(t + 200, 1));
+      }
+      m.notes = sortNotes(notes);
+      const before = evaluateTourneyAlignment(m);
+      expect(before.diagnostics.lnStaggerCount, `${K}K before staggers`).toBeGreaterThan(0);
+
+      const fixed = alignLnReleases(m.notes, K, { minHoldMs: 90, minReleaseGapMs: 45 });
+      expect(fixed, `${K}K fixed count`).toBeGreaterThan(0);
+      const after = evaluateTourneyAlignment(m);
+      expect(after.diagnostics.lnStaggerCount, `${K}K after staggers`).toBe(0);
+      expect(after.dimensions.visualReadability, `${K}K readability improves`).toBeGreaterThan(before.dimensions.visualReadability);
+    }
+  });
+
+  it('applyChartMotifSymmetry unifies repeating bars with LNs while preserving jackMs, non-overlap, and Sound Direction', () => {
+    for (const K of [4, 7, 12]) {
+      const m = createBeatmap({ keys: K, bpm: 150, offset: 0 });
+      const notes: Note[] = [];
+      const barMs = 1600;
+      for (let b = 0; b < 4; b++) {
+        // Ascending 4-note bars shifted to different lanes each bar
+        const shift = b % Math.max(1, K - 3);
+        for (let s = 0; s < 4; s++) {
+          const t = b * barMs + s * 400;
+          const end = s === 3 ? t + 220 : undefined;
+          notes.push(makeNote(t, Math.min(K - 1, shift + s), end));
+        }
+      }
+      m.notes = sortNotes(notes);
+      const res = applyChartMotifSymmetry(m.notes, { keys: K, barMs, offset: 0, jackMs: 110, preserveDirection: true });
+      expect(res.barsReused, `${K}K reused bars`).toBeGreaterThanOrEqual(2);
+      const align = evaluateTourneyAlignment(m);
+      expect(align.dimensions.motifConsistency, `${K}K motifConsistency`).toBeGreaterThanOrEqual(90);
+    }
+  });
+
+  it('rerankForTourneyAlignment deterministically picks the better-aligned chart candidate', () => {
+    const good = createBeatmap({ keys: 4, bpm: 150, offset: 0 });
+    const bad = createBeatmap({ keys: 4, bpm: 150, offset: 0 });
+    const gNotes: Note[] = [], bNotes: Note[] = [];
+    for (let b = 0; b < 8; b++) {
+      const mir = b % 2 === 1;
+      for (let s = 0; s < 8; s++) {
+        const t = b * 1600 + s * 200;
+        const cGood = mir ? 3 - (s % 4) : s % 4;
+        gNotes.push(makeNote(t, cGood));
+        bNotes.push(makeNote(t, (b * 3 + s * 2) % 4, s % 2 === 0 ? t + 230 : undefined));
+      }
+    }
+    good.notes = sortNotes(gNotes);
+    bad.notes = sortNotes(bNotes);
+    const picked = rerankForTourneyAlignment([{ id: 'bad', map: bad }, { id: 'good', map: good }]);
+    expect(picked.best.id).toBe('good');
+    expect(picked.index).toBe(1);
+    expect(picked.scores[1]).toBeGreaterThan(picked.scores[0]);
   });
 });

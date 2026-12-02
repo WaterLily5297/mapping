@@ -6,6 +6,7 @@
  * never imported by or coupled to Strict Vibe Mapping v2 (`src/vibe/*`).
  */
 import { LoopGuard } from '../core/guard';
+import { type Note, sortNotes } from '../core/beatmap';
 import type { PlannedRow } from './patternize';
 
 export interface MotifSymmetryOptions {
@@ -666,3 +667,245 @@ export function applyMotifSymmetry(
     motifFamilies: motifs.length,
   };
 }
+
+export interface LnReleaseAlignOptions {
+  /** Minimum LN hold duration (ms) to preserve as a hold (default 90). */
+  minHoldMs?: number;
+  /** Minimum release gap (ms) before the next note in the same lane (default 45). */
+  minReleaseGapMs?: number;
+  /** Maximum stagger window (ms) to snap an LN tail onto a same-hand tap (default 45). */
+  maxSnapMs?: number;
+}
+
+/**
+ * Clean up awkward 12..maxSnapMs same-hand LN release staggers in-place on `notes`:
+ * either snaps the LN end cleanly onto the nearby same-hand tap (visual & motor sync,
+ * typical of Ranked/Tourney LN charts) or pulls it cleanly before the tap (>= 55 ms gap)
+ * without violating minHoldMs or next-note lane clearance.
+ *
+ * Never called by Strict Vibe Mapping v2 (`src/vibe/*`).
+ */
+export function alignLnReleases(
+  notes: Note[],
+  keys: number,
+  opts: LnReleaseAlignOptions = {},
+): number {
+  if (keys < 2 || notes.length < 2) return 0;
+  const minHoldMs = opts.minHoldMs ?? 90;
+  const minReleaseGapMs = opts.minReleaseGapMs ?? 45;
+  const maxSnapMs = opts.maxSnapMs ?? 45;
+  const sorted = sortNotes([...notes]);
+
+  // Build next-note-in-column lookup and per-hand tap times
+  const nextInCol = new Map<Note, number>();
+  const lastInCol = new Map<number, Note>();
+  const nHands = keys > 10 ? 4 : 2;
+  const handTaps: { time: number; col: number }[][] = Array.from({ length: nHands }, () => []);
+  for (const n of sorted) {
+    const prev = lastInCol.get(n.column);
+    if (prev) nextInCol.set(prev, n.time);
+    lastInCol.set(n.column, n);
+    handTaps[ergoHandOf(n.column, keys)].push({ time: n.time, col: n.column });
+  }
+
+  let fixed = 0;
+  for (const n of sorted) {
+    if (n.endTime === undefined || n.endTime <= n.time) continue;
+    const end = n.endTime;
+    const nextT = nextInCol.get(n) ?? Infinity;
+    const maxAllowedEnd = nextT - minReleaseGapMs;
+    const h = ergoHandOf(n.column, keys);
+    const taps = handTaps[h];
+
+    // Find closest same-hand tap on a different lane inside the awkward 12..maxSnapMs stagger zone
+    let bestTap = -1;
+    let bestDist = Infinity;
+    for (const tap of taps) {
+      if (tap.col === n.column) continue;
+      const dist = Math.abs(tap.time - end);
+      if (dist < 12) { bestTap = -1; bestDist = 0; break; } // Already cleanly synced to a same-hand tap
+      if (dist <= maxSnapMs && dist < bestDist) {
+        bestDist = dist;
+        bestTap = tap.time;
+      }
+    }
+    if (bestTap < 0) continue;
+
+    // Prefer exact sync onto the same-hand tap if lane clearance & minHoldMs allow
+    if (bestTap - n.time >= minHoldMs && bestTap <= maxAllowedEnd) {
+      n.endTime = bestTap;
+      fixed++;
+    } else if (bestTap - 55 - n.time >= minHoldMs && bestTap - 55 <= maxAllowedEnd) {
+      // Otherwise release cleanly >= 55 ms before the tap so fingers never fight
+      n.endTime = bestTap - 55;
+      fixed++;
+    }
+  }
+  return fixed;
+}
+
+export interface ChartMotifOptions {
+  keys: number;
+  barMs: number;
+  offset: number;
+  jackMs: number;
+  /** When true, never flip the directional sign of consecutive row centroids (preserves Sound Direction). */
+  preserveDirection?: boolean;
+}
+
+/**
+ * Post-placement note-level motif reuse for non-grid generators (`SoundDriven` / `MusicChart`):
+ * unifies repeating bars with identical or mirrored column layouts while strictly preserving
+ * exact millisecond note times, LN durations, jackMs, non-overlapping lanes, and optional Sound Direction.
+ */
+export function applyChartMotifSymmetry(
+  notes: Note[],
+  opts: ChartMotifOptions,
+): { barsReused: number; barsMirrored: number } {
+  const K = opts.keys;
+  if (K < 2 || !(opts.barMs > 0) || notes.length < 12) return { barsReused: 0, barsMirrored: 0 };
+
+  const sorted = sortNotes([...notes]);
+  const rows: { t: number; notes: Note[] }[] = [];
+  for (const n of sorted) {
+    const prev = rows[rows.length - 1];
+    if (prev && Math.abs(prev.t - n.time) <= 3) prev.notes.push(n);
+    else rows.push({ t: n.time, notes: [n] });
+  }
+
+  const groups = new Map<number, number[]>();
+  for (let i = 0; i < rows.length; i++) {
+    const b = Math.floor((rows[i].t - opts.offset) / opts.barMs + 1e-6);
+    const g = groups.get(b) ?? [];
+    g.push(i);
+    groups.set(b, g);
+  }
+  const barKeys = [...groups.keys()].sort((a, b) => a - b);
+  const nHands = K > 10 ? 4 : 2;
+
+  interface NoteMotif {
+    relTimes: number[];
+    sizes: number[];
+    rhythmVec: Float32Array;
+    cols: number[][];
+    lastMirrored: boolean;
+  }
+  const motifs: NoteMotif[] = [];
+  const guard = new LoopGuard({ maxIterations: 15000, maxMs: 200 });
+  let barsReused = 0;
+  let barsMirrored = 0;
+
+  const rowMean = (cs: number[]) => cs.reduce((s, c) => s + c, 0) / Math.max(1, cs.length);
+
+  const canApplyCols = (idx: number[], candCols: number[][]): boolean => {
+    const first = idx[0];
+    const last = idx[idx.length - 1];
+    // Check odd-K 3+ same-hand overload
+    if (K >= 4) {
+      for (const rc of candCols) {
+        if (rc.length >= 3 && rc.length <= 2 * nHands) {
+          const hc = new Array<number>(nHands).fill(0);
+          for (const c of rc) hc[ergoHandOf(c, K)]++;
+          if (hc.some((v) => v >= 3)) return false;
+        }
+      }
+    }
+    // Preserve bar direction if requested (SoundDriven)
+    if (opts.preserveDirection) {
+      for (let k = 1; k < idx.length; k++) {
+        const origSign = Math.sign(rowMean(rows[idx[k]].notes.map((n) => n.column)) - rowMean(rows[idx[k - 1]].notes.map((n) => n.column)));
+        const candSign = Math.sign(rowMean(candCols[k]) - rowMean(candCols[k - 1]));
+        if (origSign !== 0 && candSign !== origSign) return false;
+      }
+    }
+    // Check lane jackMs and LN non-overlap against preceding notes, intra-bar notes, and following notes
+    const laneEnd = new Array<number>(K).fill(-Infinity);
+    const laneStart = new Array<number>(K).fill(-Infinity);
+    for (let i = 0; i < first; i++) {
+      for (const n of rows[i].notes) {
+        const end = n.endTime ?? n.time;
+        if (end > laneEnd[n.column]) laneEnd[n.column] = end;
+        if (n.time > laneStart[n.column]) laneStart[n.column] = n.time;
+      }
+    }
+    for (let k = 0; k < idx.length; k++) {
+      const r = rows[idx[k]];
+      for (let j = 0; j < r.notes.length; j++) {
+        const c = candCols[k][j];
+        const t = r.notes[j].time;
+        const end = r.notes[j].endTime ?? t;
+        if (t - laneStart[c] < opts.jackMs - 0.5) return false;
+        if (laneEnd[c] > t - Math.min(40, opts.jackMs * 0.5)) return false;
+        laneStart[c] = t;
+        laneEnd[c] = end;
+      }
+    }
+    for (let i = last + 1; i < rows.length; i++) {
+      const t = rows[i].t;
+      if (t - rows[last].t > 5000) break;
+      for (const n of rows[i].notes) {
+        if (t - laneStart[n.column] < opts.jackMs - 0.5) return false;
+        if (laneEnd[n.column] > t - Math.min(40, opts.jackMs * 0.5)) return false;
+      }
+    }
+    return true;
+  };
+
+  for (const b of barKeys) {
+    const idx = groups.get(b)!;
+    if (idx.length < 3) continue;
+    const barStart = opts.offset + b * opts.barMs;
+    const relTimes = idx.map((i) => rows[i].t - barStart);
+    const sizes = idx.map((i) => rows[i].notes.length);
+    const rVec = barRhythmVec(relTimes, sizes, opts.barMs);
+
+    let matched: NoteMotif | null = null;
+    for (let m = motifs.length - 1; m >= Math.max(0, motifs.length - 48); m--) {
+      if (!guard.step()) break;
+      const cand = motifs[m];
+      if (cand.relTimes.length !== relTimes.length) continue;
+      if (cosineSim(rVec, cand.rhythmVec) < 0.9) continue;
+      let ok = true;
+      for (let k = 0; k < relTimes.length; k++) {
+        if (Math.abs(relTimes[k] - cand.relTimes[k]) > 16 || sizes[k] !== cand.sizes[k]) { ok = false; break; }
+      }
+      if (ok) { matched = cand; break; }
+    }
+
+    let applied = false;
+    if (matched) {
+      const idCand = matched.cols;
+      const mirCand = mirrorCols(matched.cols, K);
+      const order = opts.preserveDirection
+        ? [{ cols: idCand, mir: false }, { cols: mirCand, mir: true }]
+        : !matched.lastMirrored
+          ? [{ cols: mirCand, mir: true }, { cols: idCand, mir: false }]
+          : [{ cols: idCand, mir: false }, { cols: mirCand, mir: true }];
+      for (const opt of order) {
+        if (canApplyCols(idx, opt.cols)) {
+          idx.forEach((rowIdx, k) => {
+            rows[rowIdx].notes.forEach((n, j) => { n.column = opt.cols[k][j]; });
+          });
+          matched.lastMirrored = opt.mir;
+          barsReused++;
+          if (opt.mir) barsMirrored++;
+          applied = true;
+          break;
+        }
+      }
+    }
+
+    if (!applied) {
+      motifs.push({
+        relTimes,
+        sizes,
+        rhythmVec: rVec,
+        cols: idx.map((i) => rows[i].notes.map((n) => n.column)),
+        lastMirrored: false,
+      });
+    }
+  }
+
+  return { barsReused, barsMirrored };
+}
+
