@@ -73,15 +73,15 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
     map = bf.map;
     fastJacksMoved = bf.moved;
   }
-  // Section-aware anti-overstuffing ("anti-Tera"): when audio intelligence is available, trim only
-  // excess quiet-section filler and weak-frame chord bloat while keeping climax drops & accents intact.
+  // Section-aware anti-overstuffing ("anti-Tera"): when audio intelligence is available and overmapping
+  // is not explicitly allowed (`respectCeiling !== false`), trim excess quiet-section filler and weak-frame chord bloat.
   let trimmedOvermapNotes = 0;
-  if (o.audioProfile && o.engine !== 'mug' && map.notes.length >= 16) {
+  if (o.audioProfile && o.respectCeiling !== false && o.engine !== 'mug' && map.notes.length >= 16) {
     const enforced = enforceSectionCeilings(map, o.audioProfile, {
       bpm: o.bpm,
       keys: o.keys,
       targetStars: o.stars,
-      respectCeiling: o.respectCeiling !== false,
+      respectCeiling: true,
     });
     if (enforced.trimmedNotes > 0) {
       map = enforced.map;

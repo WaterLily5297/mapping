@@ -169,12 +169,12 @@ export function generateForStars(
     try { const r = gen(best.difficulty, best.density, best.intensity); map = r.map; stars = r.stars; } finally { _setChordByEnergy(false); }
   }
   let ceilingTrimmed: number | undefined;
-  if (depth === 0 && opts.audioProfile && map.notes.length > 0) {
+  if (depth === 0 && opts.audioProfile && opts.respectCeiling !== false && map.notes.length > 0) {
     const enforced = enforceSectionCeilings(map, opts.audioProfile, {
       bpm: opts.bpm,
       keys: opts.keys,
       targetStars: target,
-      respectCeiling: opts.respectCeiling !== false,
+      respectCeiling: true,
     });
     if (enforced.trimmedNotes > 0) {
       map = enforced.map;

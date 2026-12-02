@@ -262,8 +262,8 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   const extra = Math.max(0, Math.min(1, (opts.intensity ?? 1) - 1));
   // speed mode can go past intensity 2: more rows (not bigger chords), up to 4x the onsets
   const rowExtra = Math.max(0, Math.min(opts.speedBias ? 2 : 1, (opts.intensity ?? 1) - 1));
-  // Native section-relationship shaping when 6-direction AudioProfile is provided
-  const songCeiling = opts.audioProfile ? estimateSongCeiling(opts.audioProfile, 60000 / beatLen, keys) : null;
+  // Native section-relationship shaping when 6-direction AudioProfile is provided and overmapping is not forced
+  const songCeiling = opts.audioProfile && opts.respectCeiling !== false ? estimateSongCeiling(opts.audioProfile, 60000 / beatLen, keys) : null;
   const sectionAt = (t: number): SectionCeiling | null => {
     if (!songCeiling) return null;
     for (let i = 0; i < songCeiling.sections.length; i++) {

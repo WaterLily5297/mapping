@@ -169,6 +169,17 @@ describe('Song genre ceiling, per-section relationships & anti-overstuffing (1Kâ
     });
     expect(aiPost.trimmedOvermapNotes).toBeGreaterThan(150);
     expect(aiPost.errors).toBe(0);
+
+    // Explicitly allowing overmapping (`respectCeiling: false`) leaves notes completely untrimmed
+    const aiAllowOver = postprocessAiMap(writeOsu(map), {
+      keys: 4,
+      stars: 7.2,
+      audioProfile: profile,
+      bpm: 150,
+      respectCeiling: false,
+    });
+    expect(aiAllowOver.trimmedOvermapNotes).toBe(0);
+    expect(aiAllowOver.map.notes.length).toBe(map.notes.length);
   });
 
   it('works cleanly across multi-K and 4-hand coop key counts (1K, 7K, 10K, 18K)', () => {

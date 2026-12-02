@@ -420,12 +420,12 @@ export function generateSoundDriven(atk: Attack[], o: SoundDrivenOptions): Sound
     if (!best || score < best.score) best = { b: cand.b, stars: cand.stars, score };
     if (guard.state().stoppedBy) break;
   }
-  if (best && o.audioProfile && !o.range && best.b.map.notes.length > 0) {
+  if (best && o.audioProfile && o.respectCeiling !== false && !o.range && best.b.map.notes.length > 0) {
     const enforced = enforceSectionCeilings(best.b.map, o.audioProfile, {
       bpm: bpmEst,
       keys: o.keys,
       targetStars,
-      respectCeiling: o.respectCeiling !== false,
+      respectCeiling: true,
     });
     if (enforced.trimmedNotes > 0) {
       best.b.map = enforced.map;
