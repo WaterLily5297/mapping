@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Feel score in the editor and the generators (read-only).** The Patterns panel shows the standalone feel score of the open chart, its six sub-scores, a feel-over-time strip and the roughest spots (click to jump). The overview gets a matching strip and the lanes get small marks at those spots. The Generate report has a Feel card, and `automap` (rules, sound, AI, MuG) prints a feel line. The score is computed after a chart is finished and is never used to choose, move or remove notes. Strict audio mode is not scored.
+- **Feel training takes real charts and replays with leak-free grouping.** `train-feel-model.ts --charts … --osr …` groups charts that share a song, a recording or a mapper, refuses to write parameters if any of them lands on both sides of the split, matches replays to charts by MD5, and reports 4K and multi-K results separately. Without real data those sections say "not available".
+- **Replays load from the command line.** `maniamap feel --osr` and the training script ignored every replay when run under Node because the LZMA decoder did not load there. They now decode, and a replay that cannot be used says why.
+
 - **Strict audio mode holds beating sounds.** A bass or unison whose layers are a few Hz apart swells and fades several times a second. Each fade used to end the hold and start a new note in the same lane. These fades are now recognised by their slow, even shape and the sound is held through them, while a real second strike of the same note still starts a new note. Short metallic attack partials of a struck note no longer appear as a separate note.
 - **Instrument-based charting** in Compose → Generate and `automap --engine sound --instruments`. The Generate screen uses the same analysis when local separation is installed.
 - **Compose Workbench** brings separation, stem listening, instrument analysis, and preview into one panel alongside the chart. The mixer can exclude individual stems from analysis. Preview markers let you listen to dense sections and suspected pitch jumps.

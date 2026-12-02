@@ -4,6 +4,7 @@ import {
 import { gridTicks, tickColor, snapTime, stepTime, redLineAt, svAt } from '../core/timing';
 import type { AudioPlayer } from './audio';
 import { type PatternResult, PATTERN_INFO } from '../analysis/patterns';
+import { type FeelSummary, feelColor, HOTSPOT_LABEL } from '../analysis/feelsummary';
 
 export type Mode = 'select' | 'note' | 'hold';
 
@@ -48,6 +49,10 @@ export class Editor {
   /** latest pattern classification (set by the Patterns panel) and whether to draw its lane */
   patterns: PatternResult | null = null;
   showPatterns = true;
+  /** read-only Feel-Scoring of the map (set by the Patterns panel): drawn as a strip on the overview and
+   *  hotspot marks beside the lanes; display only, never used to edit notes */
+  feel: FeelSummary | null = null;
+  showFeel = true;
   /** recurring-phrase occurrences marked on the overview strip (left edge), coloured per family */
   phraseMarks: { t0: number; t1: number; color: string; dim?: boolean }[] = [];
   /** Compose: a waveform inside the lanes (envelope, ENVELOPE_MS per value), behind the notes */
@@ -605,6 +610,25 @@ export class Editor {
       }
     }
 
+    // feel hotspots (read-only): small marks just right of the lanes, label when there is room
+    if (this.showFeel && this.feel) {
+      const hx = fx + cw * K + 1;
+      ctx.textAlign = 'left';
+      ctx.font = '10px system-ui, sans-serif';
+      for (const h of this.feel.hotspots) {
+        if (h.timeMs < tBottom || h.timeMs > tTop) continue;
+        const y = this.timeToY(h.timeMs, now);
+        ctx.fillStyle = feelColor(100 * (1 - Math.min(1, h.severity)));
+        ctx.beginPath();
+        ctx.moveTo(hx, y);
+        ctx.lineTo(hx + 6, y - 4);
+        ctx.lineTo(hx + 6, y + 4);
+        ctx.closePath();
+        ctx.fill();
+        if (!this.showWaveform) ctx.fillText(HOTSPOT_LABEL[h.kind], hx + 9, y + 3);
+      }
+    }
+
     // waveform
     if (this.showWaveform && this.audio.envelope) {
       const env = this.audio.envelope;
@@ -777,6 +801,14 @@ export class Editor {
         ctx.fillStyle = PATTERN_INFO[sec.type].color;
         const y1 = yOf(this.patterns.rows[sec.lastRow].time + 1);
         ctx.fillRect(W - 8, y1, 8, Math.max(1, yOf(sec.start) - y1));
+      }
+    }
+    // feel over time (read-only): local window scores, green smooth .. red rough
+    if (this.showFeel && this.feel) {
+      for (const w of this.feel.windows) {
+        ctx.fillStyle = feelColor(w.score);
+        const y1 = yOf(w.t1);
+        ctx.fillRect(W - 14, y1, 4, Math.max(1, yOf(w.t0) - y1));
       }
     }
     // scroll speed: a line on the overview, centre = ×1, left slower, right faster (log scale)

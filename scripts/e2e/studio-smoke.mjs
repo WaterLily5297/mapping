@@ -72,6 +72,13 @@ await page.waitForFunction(() => document.getElementById('st-busy').hidden);
 const stars = Number((await page.textContent('#r-star')).replace(/[^\d.]/g, ''));
 step(`generated ${await page.textContent('#r-version')}: ${stars} stars by ${await page.textContent('#r-engine')}`);
 if (Math.abs(stars - 4) > 0.3) throw new Error(`star target missed: ${stars}`);
+// read-only Feel-Scoring card: shown with a score, sub-scores and a timeline strip
+if (await page.locator('#r-feel-card').isHidden()) throw new Error('feel card hidden after generation');
+const feelSub = await page.textContent('#r-feel-sub');
+if (!/\d+\.\d \/ 100/.test(feelSub)) throw new Error(`feel score missing: ${feelSub}`);
+if ((await page.locator('#r-feel .check').count()) !== 6) throw new Error('feel sub-scores missing');
+if ((await page.locator('#r-feel-strip span').count()) < 1) throw new Error('feel strip empty');
+step(`feel ${feelSub.trim()}`);
 if (shots) {
   await page.waitForTimeout(600);
   await page.evaluate(() => { document.querySelector('.st-left').scrollTop = 0; });

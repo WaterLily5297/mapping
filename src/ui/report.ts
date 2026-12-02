@@ -6,6 +6,7 @@ import { dirt } from '../tools/cleanliness';
 import { stats } from '../tools/transforms';
 import { rebirthToOfficial } from '../tools/difficultyfit';
 import { analyzeShapes, shapeMixOf, type ShapeMix, type ShapeDimensions } from '../analysis/shapes';
+import { feelSummary, type FeelSummary } from '../analysis/feelsummary';
 
 export interface Report {
   osu: string;
@@ -30,6 +31,8 @@ export interface Report {
   /** co-op layout: each player's half and its stars (the whole chart's rating means nothing there) */
   stages?: { keys: number; stars: number }[];
   layout?: string;
+  /** standalone Feel-Scoring of the finished chart (read-only: computed after generation, never used to pick notes) */
+  feel: FeelSummary;
 }
 
 export interface PatternRow {
@@ -98,6 +101,7 @@ export function report(map: Beatmap, opts: { layout?: string } = {}): Report {
     dirt: { fastJacks: d.fastJacks, jacks: d.jacks, handImbalance: d.handImbalance, tightReleases: d.tightReleases, score: d.score },
     shapes: (() => { const sh = analyzeShapes(map); return { mix: shapeMixOf(sh.share), jacks: sh.share.jack, slow: sh.share.slow, dims: sh.dims }; })(),
     layout: opts.layout,
+    feel: feelSummary(map),
     stages: opts.layout === 'coop' ? (() => {
       const K = s.keys, half = K / 2;
       return [0, 1].map((p) => {

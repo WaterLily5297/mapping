@@ -235,6 +235,13 @@
                 <div class="card-title">Clean check</div>
                 <div class="checks" id="r-clean"></div>
               </div>
+              <div class="card" id="r-feel-card">
+                <div class="card-title">Feel <span class="hint" id="r-feel-sub"></span></div>
+                <div class="feel-strip" id="r-feel-strip" title="Local feel over time: green smooth, red rough. Click to seek"></div>
+                <div class="checks" id="r-feel"></div>
+                <div class="feel-spots" id="r-feel-spots" aria-label="Roughest spots"></div>
+                <p class="muted small">Standalone Feel-Scoring, shown for reference only. It is computed after the chart is made and never changes or picks notes.</p>
+              </div>
             </div>
           </div>
           <div class="card mapset">
@@ -319,7 +326,7 @@
         <button data-tab="sources">Sources</button>
         <button data-tab="check">Check</button>
         <button data-tab="sv">SV</button>
-        <button data-tab="design">Playtest         <button data-tab="design">Design &amp; Replay</button>amp; Replay</button>
+        <button data-tab="design">Playtest &amp; Replay</button>
         <button data-tab="help">Keys</button>
       </nav>
 
@@ -600,6 +607,12 @@
         </div>
         <div id="pat-summary" class="muted"></div>
         <div id="pat-category" class="category"></div>
+        <h3>Feel <span id="feel-ed-score" class="feel-badge"></span></h3>
+        <div class="row wrap"><label class="chk"><input id="feel-ed-show" type="checkbox" checked /> show feel on the overview and beside the lanes</label></div>
+        <div id="feel-ed-strip" class="feel-strip" title="Local feel over time: green smooth, red rough. Click to seek"></div>
+        <div id="feel-ed-subs" class="chips"></div>
+        <div id="feel-ed-spots" class="feel-spots" aria-label="Roughest spots"></div>
+        <p class="muted small">Standalone Feel-Scoring (read-only). It updates with the pattern analysis and never changes notes.</p>
         <h3>Suggested osu! user tags</h3>
         <div id="pat-tags" class="tags"></div>
         <p class="muted small">Tag rules adapted from Columnist (validated on osu! user-tag votes) plus this classifier's section analysis. Treat them as suggestions.</p>

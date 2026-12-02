@@ -24,9 +24,17 @@ let lzma: { decompress(data: Uint8Array | number[]): string | Uint8Array | numbe
 /** the decoder runs as a classic script; give it an object to attach to */
 export function lzmaDecoder() {
   if (!lzma) {
-    const holder: Record<string, unknown> = {};
-    new Function(lzmaSource).call(holder);
-    lzma = holder.LZMA as typeof lzma;
+    // Vite gives the file's text; Node runners (tsx, the esbuild CLI bundle) load the same import as a
+    // CommonJS module whose exports already hold the decoder
+    const src = lzmaSource as unknown;
+    if (typeof src === 'string') {
+      const holder: Record<string, unknown> = {};
+      new Function(src).call(holder);
+      lzma = holder.LZMA as typeof lzma;
+    } else if (src && typeof (src as { LZMA?: unknown }).LZMA === 'object') {
+      lzma = (src as { LZMA: typeof lzma }).LZMA;
+    }
+    if (!lzma) throw new Error('LZMA decoder is not available in this runtime');
   }
   return lzma!;
 }
