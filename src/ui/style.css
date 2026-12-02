@@ -675,6 +675,10 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .audio-sec-pill i { width: 7px; height: 7px; border-radius: 4px; display: inline-block; }
 .diff-fine { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 6px 0 4px; font-size: 12px; color: var(--muted); }
 .diff-fine input[type="number"] { width: 6.4em; }
+.ceiling-bar { margin-top: 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2, #f7f3f9); display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.ceiling-bar.warn { border-color: #f59e0b; background: rgba(245, 158, 11, 0.10); }
+.ceiling-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; color: var(--text); }
+.ceiling-chip { border-color: rgba(245, 158, 11, 0.48) !important; background: rgba(245, 158, 11, 0.10) !important; font-weight: 600; }
 .mod-item { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .mod-item button.mod-fix-btn { margin-left: auto; min-height: 22px; padding: 1px 8px; font-size: 11px; flex: none; }
 /* Workbench: synced spectrogram + stereo-pan overlay, collision audition, playable draft fork */

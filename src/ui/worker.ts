@@ -4,7 +4,7 @@
  * reports run here so the page stays smooth.
  */
 import { analyze, analyzeStereo, estimateTempo, stereoWidth, type Analysis } from '../automap/analysis';
-import { analyzeAudioProfile } from '../automap/audiofeatures';
+import { analyzeAudioProfile, type AudioProfile } from '../automap/audiofeatures';
 import type { ShapeMix } from '../analysis/shapes';
 import type { KeyLayout } from '../automap/generate';
 import { generateBestOf } from '../automap/target';
@@ -24,6 +24,8 @@ export interface GenRequest {
   stars: number;
   /** target difficulty tolerance in XXY SR (default 0.10) */
   tolerance?: number;
+  /** enforce natural song & per-section ceilings to avoid over-stuffing quiet parts */
+  respectCeiling?: boolean;
   style: StyleChoice;
   bpm: number;
   offset: number;
@@ -52,9 +54,10 @@ export type WorkerIn =
   | { id: number; type: 'sound-parts'; parts: PartInput[] }
   | { id: number; type: 'fit'; osu: string; stars: number }
   /** sound-driven generation (sounddriven.ts): notes at the song's own attack times, lanes from the sound */
-  | { id: number; type: 'sound'; keys: number; stars: number; holds?: number; sensitivity?: number; timing?: TimingPoint[]; metadata: GenRequest['metadata'] };
+  | { id: number; type: 'sound'; keys: number; stars: number; holds?: number; sensitivity?: number; respectCeiling?: boolean; timing?: TimingPoint[]; metadata: GenRequest['metadata'] };
 
 let analysis: Analysis | null = null;
+let lastAudioProfile: AudioProfile | null = null;
 /** the song's samples, kept for the sound-driven engine, and its attacks once found (per sensitivity) */
 let song: { mono: Float32Array; rate: number; left?: Float32Array; right?: Float32Array } | null = null;
 let music: MusicMap | null = null;
@@ -75,6 +78,7 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
       const offset = ((t.offset % beat) + beat) % beat;
       const lines = TEMPO_CHANGES ? detectTiming(analysis) : [];
       const audioProfile = analyzeAudioProfile(m.samples, m.rate, { left: m.left, right: m.right, bpm: t.bpm, offset });
+      lastAudioProfile = audioProfile;
       post({ id: m.id, ok: true, bpm: t.bpm, offset, confidence: t.confidence, stereoWidth: stereoWidth(analysis),
         timing: lines.length > 1 ? toTimingPoints(lines) : null, audioProfile });
     } else if (m.type === 'generate') {
@@ -84,9 +88,10 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
       const res = generateBestOf(analysis, {
         keys: r.keys, targetStars: r.stars, tolerance: r.tolerance, style: r.style, bpm: r.bpm, offset: r.offset, seed: r.seed,
         lnRatio: r.lnRatio, pitchFollow: r.pitchFollow, energyChords: r.energyChords, shapeMix: r.shapeMix, autoShapes: r.autoShapes, layout: r.layout, direction: r.direction, metadata: r.metadata, timingPoints: r.timing,
+        audioProfile: lastAudioProfile ?? undefined, respectCeiling: r.respectCeiling,
       });
       if (r.metadata.version) res.map.metadata.set('Version', r.metadata.version);
-      post({ id: m.id, ok: true, reached: res.reached, report: report(res.map, { layout: r.layout }) });
+      post({ id: m.id, ok: true, reached: res.reached, ceilingTrimmed: res.ceilingTrimmed, report: report(res.map, { layout: r.layout }) });
     } else if (m.type === 'sound-parts') {
       music = buildMusicMap(m.parts);
       post({ id: m.id, ok: true });
@@ -103,7 +108,7 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
       if (!attackCache || attackCache.sensitivity !== sens) {
         attackCache = { sensitivity: sens, attacks: detectAttacks(song.mono, song.rate, { left: song.left, right: song.right, sensitivity: sens, detect: 'both', timeFrom: 'band', timePoint: 'slope' }) };
       }
-      const r = generateSoundDriven(attackCache.attacks, { ...opts, durationMs: analysis.durationMs });
+      const r = generateSoundDriven(attackCache.attacks, { ...opts, durationMs: analysis.durationMs, audioProfile: lastAudioProfile ?? undefined, respectCeiling: m.respectCeiling });
       if (m.metadata.version) r.map.metadata.set('Version', m.metadata.version);
       post({ id: m.id, ok: true, reached: Math.abs(r.stars - m.stars) <= 0.15, report: report(r.map), sound: { ...r.report, attacks: attackCache.attacks.length } });
     } else if (m.type === 'report') {

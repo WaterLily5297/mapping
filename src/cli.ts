@@ -27,6 +27,8 @@ import { parseOsr } from './tools/osr';
 import { judge } from './tools/judge';
 import { fitDifficulty, rebirthToOfficial, officialToRebirth } from './tools/difficultyfit';
 import { analyze, analyzeStereo, estimateTempo, stereoWidth } from './automap/analysis';
+import { analyzeAudioProfile, type AudioProfile } from './automap/audiofeatures';
+import { estimateSongCeiling } from './automap/songceiling';
 import { aiBestOf } from './ai/bestof';
 import { detectTiming, toTimingPoints } from './automap/tempomap';
 import { createBeatmap } from './core/beatmap';
@@ -586,8 +588,16 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       const audioPath = join(work, audioName);
       writeFileSync(audioPath, Buffer.from(String(body.audioBase64 || ''), 'base64'));
       const keys = Number(body.keys);
+      const bodyProfile = body.audioProfile as AudioProfile | undefined;
+      const bodyBpm = Number(body.bpm) > 0 ? Number(body.bpm) : undefined;
+      const respectCeiling = body.respectCeiling !== false;
+      let target = Number(body.stars ?? 3.5);
+      if (bodyProfile && respectCeiling) {
+        const sc = estimateSongCeiling(bodyProfile, bodyBpm ?? 140, keys);
+        if (target > sc.recommendedMaxSr) target = sc.recommendedMaxSr;
+      }
       const opts: AiOptions = {
-        audioPath, keys, stars: rebirthToOfficial(Number(body.stars ?? 3.5), Number(body.ln ?? 0.1)), holdNoteRatio: Number(body.ln ?? 0.1), scrollSpeedRatio: Number(body.sv ?? 0),
+        audioPath, keys, stars: rebirthToOfficial(target, Number(body.ln ?? 0.1)), holdNoteRatio: Number(body.ln ?? 0.1), scrollSpeedRatio: Number(body.sv ?? 0),
         descriptors: Array.isArray(body.tags) ? body.tags : undefined, negativeDescriptors: Array.isArray(body.avoid) && body.avoid.length ? body.avoid : undefined,
         year: Number(body.year ?? 2023), cfgScale: Number(body.cfg ?? 1), seed: body.seed !== undefined ? Number(body.seed) : undefined,
         timingOsuText: typeof body.timingOsu === 'string' ? body.timingOsu : undefined,
@@ -608,11 +618,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       const sj: ServerJob = { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now() };
       currentJob = sj;
       const pushLog = (line: string) => { sj.log.push(line); if (sj.log.length > 200) sj.log.shift(); };
-      const target = Number(body.stars ?? 3.5);
       const candidates = Math.max(1, Math.min(6, Math.round(Number(body.candidates) || 1)));
       aiBestOf(candidates, opts, target, {
         start: (o) => { const j = runMapperatorinator(o, pushLog, inst); sj.job = j; return j; },
-        post: (text) => postprocessAiMap(text, { keys, stars: +target.toFixed(1), audioFilename: body.audioName, title: opts.title, artist: opts.artist, requestedTags: opts.descriptors }),
+        post: (text) => postprocessAiMap(text, {
+          keys, stars: +target.toFixed(1), audioFilename: body.audioName, title: opts.title, artist: opts.artist,
+          requestedTags: opts.descriptors, audioProfile: bodyProfile, bpm: bodyBpm, respectCeiling,
+        }),
         log: pushLog, cancelled: () => sj.state === 'cancelled', analyze: () => audioAnalysis(audioPath),
       }).then(({ best: post, scores, picked }) => {
         if (scores.length) sj.candidates = { scores, picked };
@@ -918,20 +930,30 @@ async function runAi(input: string, a: Args) {
     lookback: num(a, 'lookback'), lookahead: num(a, 'lookahead'),
     temperature: num(a, 'temp'), topP: num(a, 'top-p'), timeshiftBias: num(a, 'timeshift-bias'),
   };
+  let aiAudioProfile: AudioProfile | undefined;
+  let aiBpm = 140;
   if (typeof a.timing === 'string') {
     // only the red lines of that map, in a complete file (the AI rejects files with missing fields)
     const reds = loadMap(a.timing).timingPoints.filter((p) => p.uninherited && p.beatLength > 0);
     if (!reds.length) die(`${a.timing} has no timing (red lines)`);
-    const tm = createBeatmap({ keys, bpm: 60000 / reds[0].beatLength, offset: reds[0].time, audioFilename: basename(input), title: opts.title });
+    aiBpm = 60000 / reds[0].beatLength;
+    const tm = createBeatmap({ keys, bpm: aiBpm, offset: reds[0].time, audioFilename: basename(input), title: opts.title });
     tm.timingPoints = reds.map((p) => ({ ...p }));
     opts.timingOsuText = writeOsu(tm);
     console.log(`using the timing of ${a.timing} (${reds.length} red line${reds.length === 1 ? '' : 's'})`);
+    if (a['fit-ceiling'] || !a['no-ceiling-trim']) {
+      const pcm = decodeWithFfmpeg(input, 22050);
+      aiAudioProfile = analyzeAudioProfile(pcm, 22050, { bpm: aiBpm, offset: reds[0].time });
+    }
   } else if (!a['ai-timing']) {
     // detecting the BPM here is much faster than letting the model generate timing
     const sr = 22050;
-    const lines = detectTiming(analyze(decodeWithFfmpeg(input, sr), sr));
+    const pcm = decodeWithFfmpeg(input, sr);
+    const lines = detectTiming(analyze(pcm, sr));
     const bpm = Math.round(60000 / lines[0].beatLength * 100) / 100, beat = lines[0].beatLength;
     const offset = ((lines[0].time % beat) + beat) % beat;
+    aiBpm = bpm;
+    aiAudioProfile = analyzeAudioProfile(pcm, sr, { bpm, offset });
     const tm = createBeatmap({ keys, bpm, offset, audioFilename: basename(input), title: opts.title });
     if (lines.length > 1) {
       tm.timingPoints = toTimingPoints(lines);
@@ -939,7 +961,17 @@ async function runAi(input: string, a: Args) {
     } else console.log(`detected ${bpm} BPM, offset ${Math.round(offset)} ms (use --timing map.osu or --ai-timing to change)`);
     opts.timingOsuText = writeOsu(tm);
   }
-  const target = num(a, 'model-stars') !== undefined ? officialToRebirth(opts.stars!, opts.holdNoteRatio ?? 0.1) : reqRebirth;
+  let target = num(a, 'model-stars') !== undefined ? officialToRebirth(opts.stars!, opts.holdNoteRatio ?? 0.1) : reqRebirth;
+  if (aiAudioProfile) {
+    const sc = estimateSongCeiling(aiAudioProfile, aiBpm, keys);
+    console.log(`song ceiling: ${sc.genre} · natural max ≤ ${sc.recommendedMaxSr.toFixed(2)}★ XXY (${sc.recommendedMaxMsd.toFixed(1)} MSD) · ${sc.recommendedStyle}`);
+    console.log(`section arc:  ${sc.arcSummary}`);
+    if (a['fit-ceiling'] && target > sc.recommendedMaxSr) {
+      console.log(`  --fit-ceiling: clamping target ${target.toFixed(2)}★ -> ${sc.recommendedMaxSr.toFixed(2)}★ to avoid over-stuffing`);
+      target = sc.recommendedMaxSr;
+      if (num(a, 'model-stars') === undefined) opts.stars = rebirthToOfficial(target, opts.holdNoteRatio ?? 0.1);
+    }
+  }
   if (num(a, 'model-stars') === undefined) opts.stars = modelStars(keys, opts.stars!, !!opts.mapperId);
   console.log(`running Mapperatorinator ${opts.model === 'v32-mini' ? 'V32-mini' : 'V32'} mania model (${keys}K, target ${target.toFixed(2)} stars = model difficulty ${opts.stars!.toFixed(2)} osu!${opts.mapperId ? `, style of mapper ${mapperName(opts.mapperId)}` : ''}${opts.loraPath ? `, LoRA ${basename(opts.loraPath)}` : ''}${opts.descriptors ? `, ${opts.descriptors.join(', ')}` : ''})... the first run downloads the model (~0.9 GB)`);
   let last = 0;
@@ -958,6 +990,9 @@ async function runAi(input: string, a: Args) {
     post: (text) => postprocessAiMap(text, {
       keys, stars: +target.toFixed(1), audioFilename: basename(input), title: opts.title, artist: opts.artist,
       requestedTags: opts.descriptors, alignMotifs: !a['no-align-motifs'],
+      audioProfile: a['no-ceiling-trim'] ? undefined : aiAudioProfile,
+      bpm: aiBpm,
+      respectCeiling: !!a['fit-ceiling'],
     }),
     log: (l) => { if (/quality|score/.test(l)) console.log(`\n${l}`); }, analyze: () => audioAnalysis(input),
   }).catch((e: Error) => die(e.message));
@@ -966,6 +1001,7 @@ async function runAi(input: string, a: Args) {
   if (post.removedOverlaps) console.log(`removed ${post.removedOverlaps} overlapping notes`);
   const postNotes = [
     post.fastJacksMoved ? `${post.fastJacksMoved} stream jacks re-homed` : '',
+    post.trimmedOvermapNotes ? `${post.trimmedOvermapNotes} quiet/bloat notes trimmed (anti-overmap)` : '',
     post.lnReleasesAligned ? `${post.lnReleasesAligned} LN tail staggers aligned` : '',
     post.motifBarsReused ? `${post.motifBarsReused} repeating bars motif-unified` : '',
   ].filter(Boolean);
@@ -998,8 +1034,15 @@ async function runSoundCli(input: string, keys: number, a: Args) {
   const mono = new Float32Array(L.length);
   for (let i = 0; i < L.length; i++) mono[i] = (L[i] + R[i]) / 2;
   const timing = typeof a.timing === 'string' ? loadMap(a.timing).timingPoints.filter((p) => p.uninherited) : detectTiming(analyze(mono, sr));
+  const soundBpm = timing[0]?.beatLength ? 60000 / timing[0].beatLength : 140;
+  const soundProfile = a['fit-ceiling'] ? analyzeAudioProfile(mono, sr, { left: L, right: R, bpm: soundBpm, offset: timing[0]?.time ?? 0 }) : undefined;
+  if (soundProfile) {
+    const sc = estimateSongCeiling(soundProfile, soundBpm, keys);
+    console.log(`song ceiling: ${sc.genre} · natural max ≤ ${sc.recommendedMaxSr.toFixed(2)}★ XXY (${sc.recommendedMaxMsd.toFixed(1)} MSD) · ${sc.arcSummary}`);
+  }
   const opts = {
     keys, stars, holds: num(a, 'holds') ?? 0.5, timing,
+    audioProfile: soundProfile, respectCeiling: !!a['fit-ceiling'],
     metadata: { title: (a.title as string) ?? basename(input, extname(input)), artist: a.artist as string, creator: (a.creator as string) ?? 'maniamap', version: `Sound-driven ${keys}K ${stars}`, audioFilename: basename(input) },
   };
   const out = (a.o as string) ?? join(dirname(input), `${basename(input, extname(input))}.${keys}k.sound.osz`);
@@ -1174,6 +1217,7 @@ async function main() {
       const withMsd = !!a.msd || typeof a['batch-csv'] === 'string';
       const withMod = !!a.mod || typeof a['batch-csv'] === 'string';
       const audioArg = typeof a.audio === 'string' && existsSync(a.audio) ? { pcm: decodeWithFfmpeg(a.audio, 22050), rate: 22050 } : null;
+      const audioProfileForFeel = audioArg ? analyzeAudioProfile(audioArg.pcm, audioArg.rate, {}) : null;
       const osrPath = typeof a.osr === 'string' ? a.osr : undefined;
       const osrBytes = osrPath ? new Uint8Array(readFileSync(osrPath)) : undefined;
       const rows = maps.map(([name, m]) => {
@@ -1232,6 +1276,13 @@ async function main() {
         }
         if (x.mod) {
           console.log(`  osu! mod self-check: ${x.mod.modScore.toFixed(1)} / 100${x.mod.syncScore !== null ? ` (beat-sync ${x.mod.syncScore.toFixed(1)})` : ''} | issues ${x.mod.issues.length} (${x.mod.fixableCount} fixable)`);
+        }
+        if (audioProfileForFeel) {
+          const m = maps.find(([n]) => n === x.name)?.[1];
+          const red = m?.timingPoints.find((tp) => tp.uninherited && tp.beatLength > 0);
+          const bpm = red ? 60000 / red.beatLength : 140;
+          const sc = estimateSongCeiling(audioProfileForFeel, bpm, x.keys);
+          console.log(`  song ceiling: ${sc.genre} · natural max ≤ ${sc.recommendedMaxSr.toFixed(2)}★ XXY (${sc.recommendedMaxMsd.toFixed(1)} MSD) · ${sc.arcSummary}`);
         }
         if (x.windows.length) {
           console.log(`  ${sparkline(Float32Array.from(x.windows.map((w) => w.score)), 60)}  feel over time`);
@@ -1453,12 +1504,18 @@ async function main() {
         }
         const dir = resolveDirection(an, direction);
         console.log(`sound direction: ${dir}${an.pan ? ` (stereo width ${stereoWidth(an).toFixed(2)})` : ' (mono)'}`);
+        const qrBpm = genOpts.bpm ?? (genOpts.timingPoints?.[0]?.beatLength ? 60000 / genOpts.timingPoints[0].beatLength : estimateTempo(an).bpm);
+        const qrProfile = a['fit-ceiling'] ? analyzeAudioProfile(samples, sr, { left: stereo?.[0], right: stereo?.[1], bpm: qrBpm, offset: genOpts.offset ?? 0 }) : undefined;
+        if (qrProfile) {
+          const sc = estimateSongCeiling(qrProfile, qrBpm, keys);
+          console.log(`song ceiling: ${sc.genre} · natural max ≤ ${sc.recommendedMaxSr.toFixed(2)}★ XXY (${sc.recommendedMaxMsd.toFixed(1)} MSD) · ${sc.arcSummary}`);
+        }
         console.log(`searching for ${targetStars} stars...`);
         // best of several seeds by the quality score (--candidates N; 1 = one seed)
-        const r = generateBestOf(an, { ...genOpts, difficulty: a.difficulty ? diff : undefined, targetStars, tolerance: targetTol ?? 0.1 }, num(a, 'candidates', QR_CANDIDATES));
+        const r = generateBestOf(an, { ...genOpts, audioProfile: qrProfile, respectCeiling: !!a['fit-ceiling'], difficulty: a.difficulty ? diff : undefined, targetStars, tolerance: targetTol ?? 0.1 }, num(a, 'candidates', QR_CANDIDATES));
         map = r.map;
         if (!a.difficulty) map.metadata.set('Version', `${keys}K ${r.stars.toFixed(1)}* (auto)`);
-        console.log(`got ${r.stars.toFixed(2)} stars (${r.difficulty}, density ${r.density.toFixed(2)}${r.intensity > 1 ? `, intensity ${r.intensity.toFixed(2)}` : ''}; ${r.tries} tries)`);
+        console.log(`got ${r.stars.toFixed(2)} stars (${r.difficulty}, density ${r.density.toFixed(2)}${r.intensity > 1 ? `, intensity ${r.intensity.toFixed(2)}` : ''}; ${r.tries} tries${r.ceilingTrimmed ? `; anti-overmap trimmed ${r.ceilingTrimmed} notes` : ''})`);
         if (!r.reached) console.log(`  ${r.stars < targetStars ? `this song cannot go higher cleanly at ${keys}K (around ${r.stars.toFixed(1)} stars max); try more keys or a rate change` : 'could not go lower'}`);
       } else if (a['align-rerank']) {
         const an = analysisOf();

@@ -112,6 +112,10 @@ export interface AutoMapOptions {
   contrast?: number;
   /** Reuse & mirror repeated bar motifs and refine non-motif bars with look-ahead beam search (default true). */
   motifSymmetry?: boolean;
+  /** Optional 6-direction audio intelligence profile for per-section difficulty ceilings & anti-overstuffing. */
+  audioProfile?: import('./audiofeatures').AudioProfile;
+  /** Clamp target difficulty and per-section density to the song's natural ceiling (default true when audioProfile is provided). */
+  respectCeiling?: boolean;
   seed?: number;
   metadata?: { title?: string; artist?: string; creator?: string; version?: string; audioFilename?: string };
   onProgress?: (stage: string, p: number) => void;

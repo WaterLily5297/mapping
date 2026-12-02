@@ -9,6 +9,8 @@ import { classifyPatterns } from '../analysis/patterns';
 import { alignLnReleases, applyChartMotifSymmetry } from '../automap/phrasemotif';
 import { limits } from '../automap/sounddriven';
 import { analyzeKinematics } from '../analysis/kinematics';
+import type { AudioProfile } from '../automap/audiofeatures';
+import { enforceSectionCeilings } from '../automap/songceiling';
 
 export interface AiPostOptions {
   keys: number;
@@ -21,6 +23,12 @@ export interface AiPostOptions {
   engine?: 'mapperatorinator' | 'mug';
   /** enable Feel-guarded long-range phrase motif unification (default true for Mapperatorinator, K >= 4) */
   alignMotifs?: boolean;
+  /** Optional 6-direction AudioProfile for per-section anti-overstuffing ("anti-Tera") */
+  audioProfile?: AudioProfile;
+  /** Optional BPM override for per-section ceiling calibration */
+  bpm?: number;
+  /** Enforce natural song & section ceilings when audioProfile is provided (default true) */
+  respectCeiling?: boolean;
 }
 
 export interface StyleCheck {
@@ -42,6 +50,8 @@ export interface AiPostResult {
   fastJacksMoved?: number;
   /** number of repeating bars unified with Feel-guarded long-range motif symmetry */
   motifBarsReused?: number;
+  /** number of quiet/bloated notes trimmed by per-section anti-overstuffing */
+  trimmedOvermapNotes?: number;
 }
 
 const JACK_STYLE_TAGS = new Set(['style/chordjack', 'style/longjack', 'skillset/speedjack', 'skillset/wristjack']);
@@ -62,6 +72,21 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
     const bf = breakFastJacks(map, { maxRowSize: 2 });
     map = bf.map;
     fastJacksMoved = bf.moved;
+  }
+  // Section-aware anti-overstuffing ("anti-Tera"): when audio intelligence is available, trim only
+  // excess quiet-section filler and weak-frame chord bloat while keeping climax drops & accents intact.
+  let trimmedOvermapNotes = 0;
+  if (o.audioProfile && o.engine !== 'mug' && map.notes.length >= 16) {
+    const enforced = enforceSectionCeilings(map, o.audioProfile, {
+      bpm: o.bpm,
+      keys: o.keys,
+      targetStars: o.stars,
+      respectCeiling: o.respectCeiling !== false,
+    });
+    if (enforced.trimmedNotes > 0) {
+      map = enforced.map;
+      trimmedOvermapNotes = enforced.trimmedNotes;
+    }
   }
   // Non-destructive LN release alignment (cleans 12..45 ms same-hand tail staggers without moving any onset)
   const lnReleasesAligned = o.engine !== 'mug' ? alignLnReleases(map.notes, o.keys) : 0;
@@ -124,5 +149,6 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
     lnReleasesAligned,
     fastJacksMoved,
     motifBarsReused,
+    trimmedOvermapNotes,
   };
 }
