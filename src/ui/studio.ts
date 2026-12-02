@@ -146,19 +146,27 @@ export function initStudio(deps: StudioDeps) {
   const diffScaleSel = $<HTMLSelectElement>('st-diff-scale');
   const diffExact = $<HTMLInputElement>('st-diff-exact');
   const diffTolSel = $<HTMLSelectElement>('st-diff-tol');
+  const allowOvermapEl = $<HTMLInputElement>('st-allow-overmap');
+  const isRespectCeiling = () => !(allowOvermapEl?.checked);
   const renderCeilingBar = () => {
     const bar = $('st-ceiling-bar');
     if (!bar) return;
     if (!songCeiling) { bar.hidden = true; return; }
     bar.hidden = false;
+    const allowOver = !isRespectCeiling();
     const over = state.stars - songCeiling.recommendedMaxSr;
-    const isOver = over > 0.25;
+    const isOver = over > 0.25 && !allowOver;
     bar.classList.toggle('warn', isOver);
-    $('st-ceiling-text').textContent = isOver
-      ? `Above ${songCeiling.genre} ceiling (+${over.toFixed(2)}★) — ≤ ${songCeiling.recommendedMaxSr.toFixed(2)}★ (${songCeiling.recommendedMaxMsd.toFixed(1)} MSD)`
-      : `${songCeiling.genre} · Natural ceiling ≤ ${songCeiling.recommendedMaxSr.toFixed(2)}★ (${songCeiling.recommendedMaxMsd.toFixed(1)} MSD)`;
-    $('st-ceiling-sub').textContent = `${songCeiling.recommendedStyle} · ${songCeiling.arcSummary}`;
+    $('st-ceiling-text').textContent = allowOver
+      ? `Overmapping ON — ignoring ${songCeiling.genre} ceiling (≤ ${songCeiling.recommendedMaxSr.toFixed(2)}★)`
+      : isOver
+        ? `Above ${songCeiling.genre} ceiling (+${over.toFixed(2)}★) — ≤ ${songCeiling.recommendedMaxSr.toFixed(2)}★ (${songCeiling.recommendedMaxMsd.toFixed(1)} MSD)`
+        : `${songCeiling.genre} · Natural ceiling ≤ ${songCeiling.recommendedMaxSr.toFixed(2)}★ (${songCeiling.recommendedMaxMsd.toFixed(1)} MSD)`;
+    $('st-ceiling-sub').textContent = allowOver
+      ? `Unrestricted density & chords enabled to push toward ★ ${state.stars.toFixed(2)}.`
+      : `${songCeiling.recommendedStyle} · ${songCeiling.arcSummary}`;
   };
+  allowOvermapEl?.addEventListener('change', renderCeilingBar);
   const refreshSongCeiling = () => {
     if (!audioProfile) { songCeiling = null; renderCeilingBar(); return; }
     songCeiling = estimateSongCeiling(audioProfile, state.tempo?.bpm || 140, state.keys);
@@ -784,7 +792,7 @@ export function initStudio(deps: StudioDeps) {
       keys: state.keys, stars, tolerance: Number(diffTolSel.value) || 0.1, style: state.style, bpm: state.tempo!.bpm, offset: state.tempo!.offset, seed, timing: state.timing ?? undefined,
       lnRatio: Number($<HTMLInputElement>('st-ln').value), pitchFollow: Number($<HTMLInputElement>('st-pitch').value),
       energyChords: $<HTMLInputElement>('st-energy').checked,
-      respectCeiling: $<HTMLInputElement>('st-respect-ceiling')?.checked ?? true,
+      respectCeiling: isRespectCeiling(),
       // music decides and the sliders untouched: the song's own predicted mix is the target, not the key count's average
       ...(() => {
         const music = !!SHAPE_MODEL && mixState.on && $<HTMLInputElement>('st-mix-music').checked;
@@ -837,7 +845,8 @@ export function initStudio(deps: StudioDeps) {
     const d0 = rankedShapeDefault(req.keys, req.stars);
     const mixTags = req.shapeMix && d0 ? mixToAiTags(req.shapeMix, d0.mix, req.keys) : { want: [], avoid: [] };
     const tags = [...new Set([...styleTags, ...tagsOf('want'), ...mixTags.want])];
-    const avoid = [...new Set([...tagsOf('avoid'), ...mixTags.avoid])].filter((t) => !tags.includes(t));
+    const autoAvoid = req.respectCeiling && songCeiling ? songCeiling.avoidAiTags : [];
+    const avoid = [...new Set([...tagsOf('avoid'), ...mixTags.avoid, ...autoAvoid])].filter((t) => !tags.includes(t));
     const r = await fetch('api/ai/jobs', {
       method: 'POST', headers: API_HEADERS,
       body: JSON.stringify({

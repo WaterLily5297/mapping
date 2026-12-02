@@ -966,10 +966,19 @@ async function runAi(input: string, a: Args) {
     const sc = estimateSongCeiling(aiAudioProfile, aiBpm, keys);
     console.log(`song ceiling: ${sc.genre} · natural max ≤ ${sc.recommendedMaxSr.toFixed(2)}★ XXY (${sc.recommendedMaxMsd.toFixed(1)} MSD) · ${sc.recommendedStyle}`);
     console.log(`section arc:  ${sc.arcSummary}`);
-    if (a['fit-ceiling'] && target > sc.recommendedMaxSr) {
+    if (a['fit-ceiling'] && !a['allow-overmap'] && target > sc.recommendedMaxSr) {
       console.log(`  --fit-ceiling: clamping target ${target.toFixed(2)}★ -> ${sc.recommendedMaxSr.toFixed(2)}★ to avoid over-stuffing`);
       target = sc.recommendedMaxSr;
       if (num(a, 'model-stars') === undefined) opts.stars = rebirthToOfficial(target, opts.holdNoteRatio ?? 0.1);
+    }
+    if (a['fit-ceiling'] && !a['allow-overmap'] && sc.avoidAiTags.length) {
+      const reqSet = new Set(opts.descriptors ?? []);
+      const mergedAvoid = [...new Set([...(opts.negativeDescriptors ?? []), ...sc.avoidAiTags.filter((t) => !reqSet.has(t))])];
+      if (mergedAvoid.length) {
+        opts.negativeDescriptors = mergedAvoid;
+        if (!a.cfg) opts.cfgScale = Math.max(opts.cfgScale ?? 1, 1.4);
+        console.log(`  --fit-ceiling anti-dump avoid tags: ${mergedAvoid.join(', ')}`);
+      }
     }
   }
   if (num(a, 'model-stars') === undefined) opts.stars = modelStars(keys, opts.stars!, !!opts.mapperId);
@@ -990,9 +999,9 @@ async function runAi(input: string, a: Args) {
     post: (text) => postprocessAiMap(text, {
       keys, stars: +target.toFixed(1), audioFilename: basename(input), title: opts.title, artist: opts.artist,
       requestedTags: opts.descriptors, alignMotifs: !a['no-align-motifs'],
-      audioProfile: a['no-ceiling-trim'] ? undefined : aiAudioProfile,
+      audioProfile: a['no-ceiling-trim'] || a['allow-overmap'] ? undefined : aiAudioProfile,
       bpm: aiBpm,
-      respectCeiling: !!a['fit-ceiling'],
+      respectCeiling: !a['allow-overmap'] && !!a['fit-ceiling'],
     }),
     log: (l) => { if (/quality|score/.test(l)) console.log(`\n${l}`); }, analyze: () => audioAnalysis(input),
   }).catch((e: Error) => die(e.message));
@@ -1505,14 +1514,15 @@ async function main() {
         const dir = resolveDirection(an, direction);
         console.log(`sound direction: ${dir}${an.pan ? ` (stereo width ${stereoWidth(an).toFixed(2)})` : ' (mono)'}`);
         const qrBpm = genOpts.bpm ?? (genOpts.timingPoints?.[0]?.beatLength ? 60000 / genOpts.timingPoints[0].beatLength : estimateTempo(an).bpm);
-        const qrProfile = a['fit-ceiling'] ? analyzeAudioProfile(samples, sr, { left: stereo?.[0], right: stereo?.[1], bpm: qrBpm, offset: genOpts.offset ?? 0 }) : undefined;
+        const qrFitCeiling = !!a['fit-ceiling'] && !a['allow-overmap'];
+        const qrProfile = qrFitCeiling ? analyzeAudioProfile(samples, sr, { left: stereo?.[0], right: stereo?.[1], bpm: qrBpm, offset: genOpts.offset ?? 0 }) : undefined;
         if (qrProfile) {
           const sc = estimateSongCeiling(qrProfile, qrBpm, keys);
           console.log(`song ceiling: ${sc.genre} · natural max ≤ ${sc.recommendedMaxSr.toFixed(2)}★ XXY (${sc.recommendedMaxMsd.toFixed(1)} MSD) · ${sc.arcSummary}`);
         }
         console.log(`searching for ${targetStars} stars...`);
         // best of several seeds by the quality score (--candidates N; 1 = one seed)
-        const r = generateBestOf(an, { ...genOpts, audioProfile: qrProfile, respectCeiling: !!a['fit-ceiling'], difficulty: a.difficulty ? diff : undefined, targetStars, tolerance: targetTol ?? 0.1 }, num(a, 'candidates', QR_CANDIDATES));
+        const r = generateBestOf(an, { ...genOpts, audioProfile: qrProfile, respectCeiling: qrFitCeiling, difficulty: a.difficulty ? diff : undefined, targetStars, tolerance: targetTol ?? 0.1 }, num(a, 'candidates', QR_CANDIDATES));
         map = r.map;
         if (!a.difficulty) map.metadata.set('Version', `${keys}K ${r.stars.toFixed(1)}* (auto)`);
         console.log(`got ${r.stars.toFixed(2)} stars (${r.difficulty}, density ${r.density.toFixed(2)}${r.intensity > 1 ? `, intensity ${r.intensity.toFixed(2)}` : ''}; ${r.tries} tries${r.ceilingTrimmed ? `; anti-overmap trimmed ${r.ceilingTrimmed} notes` : ''})`);

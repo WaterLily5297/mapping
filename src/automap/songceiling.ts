@@ -735,3 +735,109 @@ export function enforceSectionCeilings(
     sectionStats,
   };
 }
+
+export interface SectionAuditRow {
+  index: number;
+  label: string;
+  mood: SectionMood;
+  t0: number;
+  t1: number;
+  actualNps: number;
+  maxNps: number;
+  actualMaxChord: number;
+  maxChordSize: number;
+  overmapped: boolean;
+  status: 'ok' | 'over-nps' | 'over-chord' | 'flat-contrast';
+}
+
+export interface SectionContrastAudit {
+  ceiling: SongCeilingProfile;
+  rows: SectionAuditRow[];
+  overmappedCount: number;
+  flatContrast: boolean;
+  contrastOk: boolean;
+}
+
+/**
+ * Read-only audit comparing an existing chart's actual per-section NPS & chord sizes against
+ * the song's natural section ceilings and Calm-vs-Climax dynamic contrast.
+ */
+export function auditSectionContrast(
+  map: Beatmap,
+  profile: AudioProfile,
+  opts: { bpm?: number; keys?: number } = {},
+): SectionContrastAudit {
+  const keys = clamp(Math.round(opts.keys ?? getKeys(map)), 1, 18);
+  const firstRed = map.timingPoints.find((p) => p.uninherited && p.beatLength > 0);
+  const bpm = opts.bpm ?? (firstRed ? 60000 / firstRed.beatLength : 140);
+  const ceiling = estimateSongCeiling(profile, bpm, keys);
+
+  const sorted = sortNotes(map.notes);
+  const counts = new Array<number>(ceiling.sections.length).fill(0);
+  const maxChords = new Array<number>(ceiling.sections.length).fill(0);
+  const findSecIdx = (t: number) => {
+    for (let i = 0; i < ceiling.sections.length; i++) {
+      const s = ceiling.sections[i];
+      if (t >= s.t0 && (t < s.t1 || i === ceiling.sections.length - 1)) return i;
+    }
+    return 0;
+  };
+  let curT = -Infinity;
+  let curChord = 0;
+  let curSec = 0;
+  for (const n of sorted) {
+    const si = findSecIdx(n.time);
+    counts[si]++;
+    if (Math.abs(n.time - curT) <= 5) {
+      curChord++;
+    } else {
+      if (curChord > maxChords[curSec]) maxChords[curSec] = curChord;
+      curT = n.time;
+      curChord = 1;
+      curSec = si;
+    }
+  }
+  if (curChord > maxChords[curSec]) maxChords[curSec] = curChord;
+
+  let calmNpsSum = 0, calmCnt = 0;
+  let climaxNpsSum = 0, climaxCnt = 0;
+  const rows: SectionAuditRow[] = ceiling.sections.map((sec, i) => {
+    const durSec = Math.max(0.5, (sec.t1 - sec.t0) / 1000);
+    const actualNps = round2(counts[i] / durSec);
+    const actualMaxChord = maxChords[i];
+    if (sec.mood === 'Calm') { calmNpsSum += actualNps; calmCnt++; }
+    if (sec.mood === 'Climax') { climaxNpsSum += actualNps; climaxCnt++; }
+    const overNps = actualNps > sec.maxNps * (sec.mood === 'Calm' ? 1.15 : 1.28);
+    const overChord = actualMaxChord > sec.maxChordSize + (sec.mood === 'Calm' ? 0 : 1);
+    const status: SectionAuditRow['status'] = overNps ? 'over-nps' : overChord ? 'over-chord' : 'ok';
+    return {
+      index: i,
+      label: sec.label,
+      mood: sec.mood,
+      t0: sec.t0,
+      t1: sec.t1,
+      actualNps,
+      maxNps: sec.maxNps,
+      actualMaxChord,
+      maxChordSize: sec.maxChordSize,
+      overmapped: overNps || overChord,
+      status,
+    };
+  });
+
+  const flatContrast =
+    calmCnt > 0 &&
+    climaxCnt > 0 &&
+    climaxNpsSum / climaxCnt >= 3.0 &&
+    calmNpsSum / calmCnt >= 0.85 * (climaxNpsSum / climaxCnt);
+  if (flatContrast) {
+    for (const r of rows) {
+      if (r.mood === 'Calm' && r.status === 'ok') {
+        r.status = 'flat-contrast';
+        r.overmapped = true;
+      }
+    }
+  }
+  const overmappedCount = rows.filter((r) => r.overmapped).length;
+  return { ceiling, rows, overmappedCount, flatContrast, contrastOk: overmappedCount === 0 && !flatContrast };
+}

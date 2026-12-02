@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { createBeatmap, makeNote, sortNotes, writeOsu } from '../src/core/beatmap';
 import { analyzeAudioProfile, type AudioProfile } from '../src/automap/audiofeatures';
-import { estimateSongCeiling, enforceSectionCeilings, keyCapacityFactor } from '../src/automap/songceiling';
+import { estimateSongCeiling, enforceSectionCeilings, auditSectionContrast, keyCapacityFactor } from '../src/automap/songceiling';
+import { analyze } from '../src/automap/analysis';
+import { generateFromAnalysis } from '../src/automap/generate';
+import { auditChartMod } from '../src/analysis/modcheck';
 import { postprocessAiMap } from '../src/ai/postprocess';
 
 function synthBallad(rate = 22050, sec = 16): Float32Array {
@@ -166,6 +169,17 @@ describe('Song genre ceiling, per-section relationships & anti-overstuffing (1Kâ
     });
     expect(aiPost.trimmedOvermapNotes).toBeGreaterThan(150);
     expect(aiPost.errors).toBe(0);
+
+    // Explicitly allowing overmapping (`respectCeiling: false`) leaves notes completely untrimmed
+    const aiAllowOver = postprocessAiMap(writeOsu(map), {
+      keys: 4,
+      stars: 7.2,
+      audioProfile: profile,
+      bpm: 150,
+      respectCeiling: false,
+    });
+    expect(aiAllowOver.trimmedOvermapNotes).toBe(0);
+    expect(aiAllowOver.map.notes.length).toBe(map.notes.length);
   });
 
   it('works cleanly across multi-K and 4-hand coop key counts (1K, 7K, 10K, 18K)', () => {
@@ -183,5 +197,69 @@ describe('Song genre ceiling, per-section relationships & anti-overstuffing (1Kâ
       expect(res.map.notes.length).toBeGreaterThan(0);
       expect(res.map.notes.every((n) => n.column >= 0 && n.column < K)).toBe(true);
     }
+  });
+
+  it('audits section contrast & flat overmapping, and flips clean after anti-overmap trim', () => {
+    const profile = makeDynamicContrastProfile();
+    const map = createBeatmap({ keys: 4, bpm: 150, offset: 0, title: 'Flat Tera Map' });
+    const notes = [];
+    for (let t = 0; t < 31800; t += 100) {
+      notes.push(makeNote(t, 0), makeNote(t, 1), makeNote(t, 2));
+    }
+    map.notes = sortNotes(notes);
+
+    const before = auditSectionContrast(map, profile, { bpm: 150, keys: 4 });
+    expect(before.contrastOk).toBe(false);
+    expect(before.flatContrast).toBe(true);
+    expect(before.overmappedCount).toBeGreaterThan(0);
+
+    const trimmed = enforceSectionCeilings(map, profile, { bpm: 150, keys: 4, respectCeiling: true });
+    const after = auditSectionContrast(trimmed.map, profile, { bpm: 150, keys: 4 });
+    expect(after.flatContrast).toBe(false);
+    expect(after.overmappedCount).toBeLessThan(before.overmappedCount);
+
+    // Also verify auditChartMod detects section-overmap when real contrasting audio is provided
+    const rate = 22050;
+    const pcm = new Float32Array(rate * 16);
+    for (let i = 0; i < pcm.length; i++) {
+      const t = i / rate;
+      const loud = t >= 8;
+      const b = (t * 2.5) % 1;
+      pcm[i] = (loud ? 0.85 : 0.08) * Math.exp(-b * 24) * Math.sin(2 * Math.PI * (loud ? 180 : 330) * t);
+    }
+    const shortMap = createBeatmap({ keys: 4, bpm: 150, offset: 0 });
+    const sNotes = [];
+    for (let t = 200; t < 15600; t += 80) sNotes.push(makeNote(t, 0), makeNote(t, 1), makeNote(t, 2));
+    shortMap.notes = sortNotes(sNotes);
+    const modRep = auditChartMod(shortMap, { pcm, rate });
+    expect(modRep.counts['section-overmap']).toBeGreaterThan(0);
+  });
+
+  it('natively shapes QuickRules rhythm & chord ceilings by section role when audioProfile is provided', () => {
+    const rate = 22050;
+    const pcm = new Float32Array(rate * 24);
+    for (let i = 0; i < pcm.length; i++) {
+      const t = i / rate;
+      const loud = t >= 8 && t < 16;
+      const b = (t * 2.5) % 1;
+      pcm[i] = (loud ? 0.9 : 0.12) * Math.exp(-b * 22) * Math.sin(2 * Math.PI * 160 * t);
+    }
+    const an = analyze(pcm, rate);
+    const prof = makeDynamicContrastProfile();
+    const map = generateFromAnalysis(an, {
+      keys: 4,
+      bpm: 150,
+      offset: 0,
+      difficulty: 'expert',
+      audioProfile: prof,
+      respectCeiling: true,
+      seed: 7,
+    });
+    // Calm section [0..8000] must never contain 3+ note chords
+    const calmByTime = new Map<number, number>();
+    for (const n of map.notes) {
+      if (n.time >= 0 && n.time < 7800) calmByTime.set(n.time, (calmByTime.get(n.time) ?? 0) + 1);
+    }
+    expect(Math.max(0, ...calmByTime.values())).toBeLessThanOrEqual(1);
   });
 });
