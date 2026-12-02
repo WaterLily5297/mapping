@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Native desktop packages.** A Windows installer (`setup.exe`, per user, with uninstaller) and a Debian/Ubuntu `.deb`, plus portable folders for both, now carry their own Node.js runtime, so no Node.js install is needed. CI builds them on every change, installs them the way a user would, runs a memory and runtime stress check on a 6-minute dense song, and uninstalls them. They are code-signed when signing keys are configured.
+- **Real-audio benchmark in CI** on six open-license recordings (CC BY / public domain, downloaded at a pinned commit and checked by SHA-256). It checks lossless round trip, determinism, runtime and memory for strict audio mode and reports its numbers against a baseline. Listening and playtest sign-off stays a manual checklist.
 - **Strict audio mode holds beating sounds.** A bass or unison whose layers are a few Hz apart swells and fades several times a second. Each fade used to end the hold and start a new note in the same lane. These fades are now recognised by their slow, even shape and the sound is held through them, while a real second strike of the same note still starts a new note. Short metallic attack partials of a struck note no longer appear as a separate note.
 - **Instrument-based charting** in Compose → Generate and `automap --engine sound --instruments`. The Generate screen uses the same analysis when local separation is installed.
 - **Compose Workbench** brings separation, stem listening, instrument analysis, and preview into one panel alongside the chart. The mixer can exclude individual stems from analysis. Preview markers let you listen to dense sections and suspected pitch jumps.

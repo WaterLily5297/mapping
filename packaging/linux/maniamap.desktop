@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=maniamap
+GenericName=osu!mania map generator
+Comment=Generate and edit osu!mania maps (1K-18K)
+Exec=/opt/maniamap/bin/maniamap-desktop
+Icon=maniamap
+Terminal=false
+StartupNotify=false
+Categories=AudioVideo;Audio;Game;

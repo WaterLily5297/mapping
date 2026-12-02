@@ -1,0 +1,12 @@
+{
+  "about": "Budgets for scripts/desktop/stress.mjs (6-minute dense stereo song). wallS = wall seconds of the whole process, rssMb = peak resident memory of the Node.js process (ffmpeg children not counted). Calibrated on 2026-12-02 from a local Linux run (vibe-7k 21 s / 813 MB, vibe-18k-44k 32 s / 690 MB, automap-rules 35 s / 558 MB, editor 82 MB) with about 3x time and 1.5x memory headroom for shared CI runners; Windows gets more time. heapMb caps the V8 heap of every workload, so a leak fails as an out-of-memory crash instead of swapping.",
+  "heapMb": 1536,
+  "version":       { "linux": { "wallS": 10,  "rssMb": 350 },  "windows": { "wallS": 20,  "rssMb": 350 } },
+  "doctor":        { "linux": { "wallS": 20,  "rssMb": 350 },  "windows": { "wallS": 40,  "rssMb": 350 } },
+  "vibe-7k":       { "linux": { "wallS": 90,  "rssMb": 1300 }, "windows": { "wallS": 150, "rssMb": 1300 } },
+  "vibe-18k-44k":  { "linux": { "wallS": 120, "rssMb": 1200 }, "windows": { "wallS": 200, "rssMb": 1200 } },
+  "automap-rules": { "linux": { "wallS": 120, "rssMb": 1000 }, "windows": { "wallS": 200, "rssMb": 1000 } },
+  "feel":          { "linux": { "wallS": 15,  "rssMb": 400 },  "windows": { "wallS": 30,  "rssMb": 400 } },
+  "sr":            { "linux": { "wallS": 15,  "rssMb": 400 },  "windows": { "wallS": 30,  "rssMb": 400 } },
+  "editor":        { "linux": { "wallS": 60,  "rssMb": 400 },  "windows": { "wallS": 90,  "rssMb": 400 } }
+}
