@@ -141,18 +141,21 @@ export function refineStartMs(
 ): { startMs: number; peakMs: number } {
   const shortWin = shortHann.length;
   const invSumW2 = 1 / Math.max(shortSumW * shortSumW, 1e-12);
+  // Top 3 strongest partials (continuous-frequency Hann-windowed DFT magnitude squared), chosen once
+  const top = peaks.length <= 3 ? peaks : [...peaks].sort((a, b) => b.e - a.e).slice(0, 3);
+  const omegas = top.map((p) => (2 * Math.PI * p.hz) / rate);
+  const cSteps = omegas.map(Math.cos);
+  const sSteps = omegas.map(Math.sin);
   const evalPoint = (tMs: number): number => {
     const s0 = Math.round((tMs * rate) / 1000 - shortWin / 2);
     if (!noisy && peaks.length > 0) {
-      // Top 3 strongest partials (continuous-frequency Hann-windowed DFT magnitude squared)
-      const top = peaks.length <= 3 ? peaks : [...peaks].sort((a, b) => b.e - a.e).slice(0, 3);
       let energy = 0;
       const len = L.length;
       const i0 = Math.max(0, -s0);
       const i1 = Math.min(shortWin, len - s0);
       for (let p = 0; p < top.length; p++) {
-        const omega = (2 * Math.PI * top[p].hz) / rate;
-        const cStep = Math.cos(omega), sStep = Math.sin(omega);
+        const omega = omegas[p];
+        const cStep = cSteps[p], sStep = sSteps[p];
         // Compute starting phasor at i0
         let cr = Math.cos(omega * i0), si = Math.sin(omega * i0);
         let reL = 0, imL = 0, reR = 0, imR = 0;

@@ -52,12 +52,9 @@ export function fineEnvelope(
   stepMs = 1,
 ): FineEnvelope {
   const win = Math.max(8, Math.round((winMs * rate) / 1000));
-  const w = new Float64Array(win);
+  const w = hannOf(win);
   let sumW = 0;
-  for (let i = 0; i < win; i++) {
-    w[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * (i + 0.5)) / win);
-    sumW += w[i];
-  }
+  for (let i = 0; i < win; i++) sumW += w[i];
   const inv = 1 / Math.max(1e-12, sumW * sumW);
   const count = Math.max(1, Math.floor((t1 - t0) / stepMs) + 1);
   const t = new Float64Array(count);
@@ -167,6 +164,16 @@ export function riseTimeMs(env: FineEnvelope, nearMs: number, spanMs: number): n
   return cross(0.9) - cross(0.1);
 }
 
+const hannCache = new Map<number, Float64Array>();
+function hannOf(n: number): Float64Array {
+  let w = hannCache.get(n);
+  if (!w) {
+    w = Float64Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * (i + 0.5)) / n));
+    hannCache.set(n, w);
+  }
+  return w;
+}
+
 /** Window used to re-measure a partial's frequency precisely (main lobe ±21.6 Hz, peak to ~0.3 Hz). */
 export const PRECISE_WIN_MS = 92.8;
 
@@ -184,10 +191,11 @@ export function preciseFrequency(mid: Float32Array, rate: number, hz0: number, s
   if (s0 < 0 || s0 + delta + win > mid.length) return hz0;
   const om = (2 * Math.PI * hz0) / rate;
   const cs = Math.cos(om), sn = Math.sin(om);
+  const w = hannOf(win);
   const dft = (start: number): [number, number] => {
     let cr = 1, si = 0, re = 0, im = 0;
     for (let i = 0; i < win; i++) {
-      const v = mid[start + i] * (0.5 - 0.5 * Math.cos((2 * Math.PI * (i + 0.5)) / win));
+      const v = mid[start + i] * w[i];
       re += v * cr;
       im -= v * si;
       const n = cr * cs - si * sn;
