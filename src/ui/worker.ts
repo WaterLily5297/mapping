@@ -4,6 +4,7 @@
  * reports run here so the page stays smooth.
  */
 import { analyze, analyzeStereo, estimateTempo, stereoWidth, type Analysis } from '../automap/analysis';
+import { analyzeAudioProfile } from '../automap/audiofeatures';
 import type { ShapeMix } from '../analysis/shapes';
 import type { KeyLayout } from '../automap/generate';
 import { generateBestOf } from '../automap/target';
@@ -21,6 +22,8 @@ export type { Report } from './report';
 export interface GenRequest {
   keys: number;
   stars: number;
+  /** target difficulty tolerance in XXY SR (default 0.10) */
+  tolerance?: number;
   style: StyleChoice;
   bpm: number;
   offset: number;
@@ -69,15 +72,17 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
       music = null;
       const t = estimateTempo(analysis);
       const beat = 60000 / t.bpm;
+      const offset = ((t.offset % beat) + beat) % beat;
       const lines = TEMPO_CHANGES ? detectTiming(analysis) : [];
-      post({ id: m.id, ok: true, bpm: t.bpm, offset: ((t.offset % beat) + beat) % beat, confidence: t.confidence, stereoWidth: stereoWidth(analysis),
-        timing: lines.length > 1 ? toTimingPoints(lines) : null });
+      const audioProfile = analyzeAudioProfile(m.samples, m.rate, { left: m.left, right: m.right, bpm: t.bpm, offset });
+      post({ id: m.id, ok: true, bpm: t.bpm, offset, confidence: t.confidence, stereoWidth: stereoWidth(analysis),
+        timing: lines.length > 1 ? toTimingPoints(lines) : null, audioProfile });
     } else if (m.type === 'generate') {
       if (!analysis) throw new Error('load a song first');
       const r = m.req;
       // best of several seeds by the quality score (cleaner, closer to the star target)
       const res = generateBestOf(analysis, {
-        keys: r.keys, targetStars: r.stars, style: r.style, bpm: r.bpm, offset: r.offset, seed: r.seed,
+        keys: r.keys, targetStars: r.stars, tolerance: r.tolerance, style: r.style, bpm: r.bpm, offset: r.offset, seed: r.seed,
         lnRatio: r.lnRatio, pitchFollow: r.pitchFollow, energyChords: r.energyChords, shapeMix: r.shapeMix, autoShapes: r.autoShapes, layout: r.layout, direction: r.direction, metadata: r.metadata, timingPoints: r.timing,
       });
       if (r.metadata.version) res.map.metadata.set('Version', r.metadata.version);

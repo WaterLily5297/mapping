@@ -27,6 +27,11 @@ import { MANIA_DESCRIPTORS } from '../ai/descriptors';
 import { Editor, defaultLayout, fmtTime } from './editor';
 import { classifyPatterns, notesOfType, summarize, describeTags, PATTERN_INFO, type PatternType } from '../analysis/patterns';
 import { feelSummary, feelColor, HOTSPOT_LABEL } from '../analysis/feelsummary';
+import { evaluateTourneyAlignment } from '../analysis/tourneyalign';
+import { computeMsd } from '../analysis/msd';
+import { auditChartMod, applySurgicalModFix, applySafeModFixes, type ModAuditReport } from '../analysis/modcheck';
+import { analyzeAudioProfile, type AudioProfile } from '../automap/audiofeatures';
+import { bindAudioDashboardSeek, drawAudioDashboard, renderAudioChips, renderAudioSections } from './audiopanel';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const $$ = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)];
@@ -942,7 +947,11 @@ function renderCheck() {
     `notes ${s.notes}   rice ${s.rice}   LN ${s.lns} (${s.lnPercent.toFixed(1)}%)`,
     `length ${fmtTime(s.lastTime)}   drain ${s.drainSeconds.toFixed(0)}s`,
     `NPS avg ${s.avgNps.toFixed(2)}   peak ${s.peakNps}`,
-    ...(s.notes ? [(() => { const st = starRating(editor.map).stars; return `stars ${st.toFixed(2)} (Rebirth)  ~ ${rebirthToOfficial(st, s.lnPercent / 100).toFixed(2)} osu!`; })()] : []),
+    ...(s.notes ? [(() => {
+      const msd = computeMsd(editor.map);
+      const topSkills = (Object.entries(msd.skillsets) as [string, number][]).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k} ${v.toFixed(1)}`).join(' · ');
+      return `stars ${msd.xxySr.toFixed(2)} (XXY SR)  ~ ${rebirthToOfficial(msd.xxySr, s.lnPercent / 100).toFixed(2)} osu!  ·  ${msd.overall.toFixed(1)} MSD (${topSkills})`;
+    })()] : []),
     `jacks ${s.jacks}`,
     `per column  ${s.columnCounts.join(' · ')}`,
     `chords      ${s.chordSizes.map((c, i) => (c ? `${i + 1}:${c}` : '')).filter(Boolean).join('  ')}`,
@@ -962,7 +971,105 @@ function renderCheck() {
     list.append(d);
   }
 }
-$('check-run').addEventListener('click', renderCheck);
+$('check-run').addEventListener('click', () => { renderCheck(); runModCheck(); });
+
+let lastModReport: ModAuditReport | null = null;
+function runModCheck() {
+  const rep = auditChartMod(
+    editor.map,
+    audio.samples ? { pcm: audio.samples, rate: AudioPlayer.ANALYSIS_RATE } : null,
+  );
+  lastModReport = rep;
+  const parts = [
+    `Mod score ${rep.modScore.toFixed(1)}/100`,
+    rep.syncScore !== null ? `Beat-sync ${rep.syncScore.toFixed(1)}/100` : 'open audio for ghost-note & missed-accent checks',
+    `${rep.issues.length} item${rep.issues.length === 1 ? '' : 's'} (${rep.fixableCount} surgically fixable)`,
+  ];
+  $('mod-summary').textContent = parts.join(' · ');
+  const fixAll = $('mod-fix-all');
+  const safeCount = rep.issues.filter((i) => i.fix && i.fix.action !== 'add-note').length;
+  fixAll.hidden = safeCount === 0;
+  fixAll.textContent = `Fix safe issues (${safeCount})`;
+  const box = $('mod-issues');
+  box.replaceChildren();
+  if (!rep.issues.length) {
+    box.innerHTML = '<div class="muted">No modding or beat-sync issues found.</div>';
+    return;
+  }
+  for (const it of rep.issues.slice(0, 120)) {
+    const row = document.createElement('div');
+    row.className = `item mod-item ${it.severity}`;
+    const t = document.createElement('span'); t.textContent = fmtTime(it.timeMs);
+    const msg = document.createElement('span'); msg.className = 'grow'; msg.textContent = it.message;
+    row.append(t, msg);
+    row.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('button')) return;
+      editor.seek(it.timeMs);
+    });
+    if (it.fix) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mod-fix-btn';
+      btn.textContent = it.fix.action === 'add-note' ? '+ Add' : it.fix.action === 'delete-note' ? 'Delete' : 'Fix';
+      btn.title = 'Apply surgical single-note edit (Ctrl+Z undoes)';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const fixed = applySurgicalModFix(editor.map, it);
+        editor.commit(fixed, `Mod fix (${it.kind}) at ${fmtTime(it.timeMs)}`);
+        runModCheck();
+      });
+      row.append(btn);
+    }
+    box.append(row);
+  }
+}
+$('mod-run').addEventListener('click', runModCheck);
+$('mod-fix-all').addEventListener('click', () => {
+  if (!lastModReport) return;
+  const { map: fixed, applied } = applySafeModFixes(editor.map, lastModReport.issues);
+  if (!applied) { status('No safe surgical fixes to apply.'); return; }
+  editor.commit(fixed, `Applied ${applied} surgical mod fixes`);
+  runModCheck();
+});
+
+// ------------------------------------------------------------------ editor multi-directional audio intelligence
+let edAudioProfile: { key: string; profile: AudioProfile } | null = null;
+function refreshEditorAudioIntel() {
+  const box = $('ed-audio-intel');
+  const empty = $('ed-audio-empty');
+  if (!audio.samples) {
+    box.hidden = true;
+    empty.hidden = false;
+    edAudioProfile = null;
+    return;
+  }
+  const key = audioKey();
+  if (!edAudioProfile || edAudioProfile.key !== key) {
+    const red = editor.map.timingPoints.find((tp) => tp.uninherited && tp.beatLength > 0);
+    const profile = analyzeAudioProfile(audio.samples, AudioPlayer.ANALYSIS_RATE, {
+      left: audio.stereo?.[0],
+      right: audio.stereo?.[1],
+      bpm: red ? 60000 / red.beatLength : undefined,
+      offset: red ? red.time : undefined,
+    });
+    edAudioProfile = { key, profile };
+    renderAudioChips($('ed-audio-chips'), profile);
+    renderAudioSections($('ed-audio-secs'), profile, (ms) => editor.seek(ms));
+    const cv = $<HTMLCanvasElement>('ed-audio-canvas');
+    bindAudioDashboardSeek(cv, () => audio.durationMs || profile.durationMs, (ms) => editor.seek(ms));
+  }
+  box.hidden = false;
+  empty.hidden = true;
+  drawAudioDashboard($<HTMLCanvasElement>('ed-audio-canvas'), edAudioProfile.profile, audio.now());
+}
+// Keep editor audio intelligence playhead synced smoothly while Sources panel is visible
+setInterval(() => {
+  if (!editor.active || !edAudioProfile) return;
+  const sec = $('ed-audio-intel').closest('section');
+  if (sec && !sec.hidden) {
+    drawAudioDashboard($<HTMLCanvasElement>('ed-audio-canvas'), edAudioProfile.profile, audio.now());
+  }
+}, 120);
 
 // ------------------------------------------------------------------ patterns panel
 
@@ -1047,10 +1154,15 @@ function renderEditorFeel() {
   editor.feel = f;
   const score = $('feel-ed-score');
   if (!f) {
+    editor.kinematics = null;
     score.textContent = '';
     $('feel-ed-strip').replaceChildren();
     $('feel-ed-subs').innerHTML = '';
     $('feel-ed-spots').replaceChildren();
+    $('align-ed-row').textContent = 'Ranked / Tourney alignment';
+    $('align-ed-dims').innerHTML = '';
+    $('kin-ed-row').textContent = 'Hand kinematics & flow';
+    $('kin-ed-spots').replaceChildren();
     return;
   }
   score.textContent = `${f.score.toFixed(1)} / 100 · ${f.band}`;
@@ -1074,6 +1186,31 @@ function renderEditorFeel() {
     b.append(dot, t, d);
     b.title = 'Jump to this spot';
     b.addEventListener('click', () => editor.seek(h.timeMs));
+    return b;
+  }));
+  const al = evaluateTourneyAlignment(editor.map);
+  const ad = al.dimensions;
+  $('align-ed-row').textContent = `Ranked / Tourney: ${al.alignmentScore.toFixed(1)} / 100 · ${al.band} (dist sim ${al.rankedSimilarity.toFixed(0)}%)`;
+  $('align-ed-dims').innerHTML = ([['motif', ad.motifConsistency], ['readability', ad.visualReadability], ['contrast', ad.dynamicContrast], ['grammar', ad.patternGrammar]] as const)
+    .map(([k, v]) => `<span class="chip">${k} ${v.toFixed(0)}</span>`).join('');
+  const kin = al.kinematics, gf = kin.geometricFlows, rs = kin.regimeShare;
+  editor.kinematics = kin;
+  $('kin-ed-row').textContent = `Kinematics: ${kin.kinematicsScore.toFixed(1)} / 100 · ${Math.round(rs.chord * 100)}/${Math.round(rs.slur * 100)}/${Math.round(rs.split * 100)}% · L${gf.linearCount}/P${gf.parabolicCount}/G${gf.logarithmicCount}/∥${gf.parallelCount} · anchors ${kin.hiddenAnchors.length}`;
+  $('kin-ed-spots').replaceChildren(...kin.strainSpots.slice(0, 12).map((s) => {
+    const b = document.createElement('button');
+    const dot = document.createElement('i');
+    dot.style.background = s.kind === 'hidden-anchor' ? '#f59e0b' : '#ff5f7e';
+    const t = document.createElement('b'); t.textContent = fmtTime(s.timeMs);
+    const d = document.createElement('span'); d.textContent = s.detail;
+    b.append(dot, t, d);
+    b.title = 'Jump to spot and highlight on lanes';
+    b.addEventListener('click', () => {
+      if (!editor.showKinematics) {
+        editor.showKinematics = true;
+        $<HTMLInputElement>('kin-ed-show').checked = true;
+      }
+      editor.seek(s.timeMs);
+    });
     return b;
   }));
 }
@@ -1110,6 +1247,7 @@ $('pat-min').addEventListener('input', renderPatternList);
 $('pat-filter').addEventListener('change', renderPatternList);
 $<HTMLInputElement>('pat-lane').addEventListener('change', (e) => { editor.showPatterns = (e.target as HTMLInputElement).checked; });
 $<HTMLInputElement>('feel-ed-show').addEventListener('change', (e) => { editor.showFeel = (e.target as HTMLInputElement).checked; });
+$<HTMLInputElement>('kin-ed-show').addEventListener('change', (e) => { editor.showKinematics = (e.target as HTMLInputElement).checked; });
 $('pat-select').addEventListener('click', () => {
   const r = editor.patterns ?? classifyPatterns(editor.map);
   const t = $<HTMLSelectElement>('pat-type').value as PatternType;
@@ -1177,6 +1315,7 @@ function refreshUI() {
   renderProposal();
   phrasesPanel.refresh();
   sourcesPanel.refresh();
+  refreshEditorAudioIntel();
   compose.refresh();
   timingDesign.refresh();
   renderRange();

@@ -100,6 +100,12 @@ export interface AiOptions {
   /** fraction of each window at its end that is not kept (inference default 0.4); the window
    *  advances by (1 - lookback - lookahead) of 16.4 s */
   lookahead?: number;
+  /** sampling temperature for V32 decoding (default AI_DECODING.temperature = 0.78; V32 stock is 0.9) */
+  temperature?: number;
+  /** nucleus sampling top_p for V32 decoding (default AI_DECODING.topP = 0.85; V32 stock is 0.9) */
+  topP?: number;
+  /** logit bias on timeshift tokens (negative = denser, positive = sparser; default 0) */
+  timeshiftBias?: number;
 }
 
 export type AiModel = 'v32' | 'v32-mini';
@@ -112,6 +118,13 @@ export type AiModel = 'v32' | 'v32-mini';
  * about the same (0.933 -> 0.925) and it is faster.
  */
 export const AI_WINDOW = { lookback: 0.2, lookahead: 0.7 };
+/**
+ * Calibrated V32 decoding defaults (V32 uses types_first=False so mania_column_temperature is
+ * ignored by Mapperatorinator's logit warper; temperature + top_p are the active controls).
+ * Lowering from stock 0.90/0.90 to 0.78/0.85 cuts stray fast jacks and improves Feel & Alignment
+ * across 4K/7K/10K while preserving rhythm diversity.
+ */
+export const AI_DECODING = { temperature: 0.78, topP: 0.85 };
 export const AI_MODELS: Record<AiModel, { label: string; repo: string }> = {
   v32: { label: 'V32 (best quality)', repo: 'OliBomby/Mapperatorinator-v32' },
   'v32-mini': { label: 'V32-mini (4x smaller, faster)', repo: 'OliBomby/Mapperatorinator-v32-mini' },
@@ -145,7 +158,13 @@ export function buildArgs(o: AiOptions, outDir: string, refPath?: string): strin
     'export_osz=false',
     'hitsounded=false',
   ];
-  a.push(`lookback=${o.lookback ?? AI_WINDOW.lookback}`, `lookahead=${o.lookahead ?? AI_WINDOW.lookahead}`);
+  a.push(
+    `lookback=${o.lookback ?? AI_WINDOW.lookback}`,
+    `lookahead=${o.lookahead ?? AI_WINDOW.lookahead}`,
+    `temperature=${o.temperature ?? AI_DECODING.temperature}`,
+    `top_p=${o.topP ?? AI_DECODING.topP}`,
+  );
+  if (o.timeshiftBias !== undefined && o.timeshiftBias !== 0) a.push(`timeshift_bias=${o.timeshiftBias}`);
   if (o.seed !== undefined) a.push(`seed=${o.seed}`);
   if (o.descriptors?.length) a.push(`descriptors=[${toModelDescriptors(o.descriptors).map(hq).join(',')}]`);
   if (o.negativeDescriptors?.length) a.push(`negative_descriptors=[${toModelDescriptors(o.negativeDescriptors).map(hq).join(',')}]`);

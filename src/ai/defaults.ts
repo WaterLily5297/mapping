@@ -26,6 +26,19 @@ const FALLBACK: AiDefault = {
 };
 
 export const AI_DEFAULTS: Record<number, AiDefault> = {
+  // 1K and 2K have almost no ranked maps in V32's training set (22 / 5 total), so raw V32
+  // massively overshoots star rating (+1.5..+1.8★) with 550-770 fast jacks/1k; lowering the
+  // input difficulty by 1.0★ and disabling reference mapper conditioning keeps them playable.
+  1: {
+    model: 'v32', mapper: 'none',
+    starBoost: -1.0,
+    basis: '1K GPU audit on open-license audio: raw V32 overshot 3.0★ -> 4.86★ (772 fast jacks/1k) with sparse 1K training coverage',
+  },
+  2: {
+    model: 'v32', mapper: 'none',
+    starBoost: -1.0,
+    basis: '2K GPU audit on open-license audio: raw V32 overshot 3.5★ -> 5.06★ (552 fast jacks/1k) with sparse 2K training coverage',
+  },
   // 7K, 6 held-out songs at 6.9-10.3 stars (none in the 7K LoRA's training data): plain V32 is best
   // (rhythm F1 0.89, skill-mix distance 0.08, 11 fast jacks); a reference mapper makes it worse
   // (0.83, 0.14, 30) and the mania-7k LoRA with a mapper does not recover that (0.88, 0.13, 21).

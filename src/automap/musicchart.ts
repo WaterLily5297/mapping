@@ -27,7 +27,7 @@ import { limits, LIMIT_SHARE, SYNC_LEAD_MS, type PriorityMark } from './sounddri
 import type { MusicMap, Part, PartSound, Role, RoleWindow, Instrument, DrumHit } from './musicmap';
 import { tensionAt, windowAt } from './musicmap';
 import type { MelodyNote } from './melody';
-import { arrangeLanes, hasLaneModel, type LaneLink, type LaneRule } from './learnedlanes';
+import { arrangeLanes, applyMusicChartMotifs, hasLaneModel, type LaneLink, type LaneRule } from './learnedlanes';
 import { timbreChange } from './timbre';
 
 export interface MusicChartOptions {
@@ -192,6 +192,18 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
   const notes: Note[] = [];
   const laneLast = new Array(K).fill(-Infinity), laneFree = new Array(K).fill(-Infinity);
   const lastLane = new Map<Part, { note: Note; event: MusicEvent }>();
+  // Anatomical hand tracker (2 hands for 1K..10K; 4 hands = 2-player coop for 11K..18K)
+  const nHands = K > 10 ? 4 : 2;
+  const ergoHand = (c: number): number => {
+    if (K <= 1) return 0;
+    if (K <= 10) return c < Math.floor(K / 2) ? 0 : 1;
+    const pSplit = Math.floor(K / 2);
+    if (c < pSplit) return c < Math.floor(pSplit / 2) ? 0 : 1;
+    return (c - pSplit) < Math.floor((K - pSplit) / 2) ? 2 : 3;
+  };
+  const handUse = new Array<number>(nHands).fill(0);
+  const handLastCol = new Array<number>(nHands).fill(-1);
+  const handLastT = new Array<number>(nHands).fill(-Infinity);
   const modeledKeys = limitBursts && o.learnedLanes !== false && hasLaneModel(K) ? K : undefined;
   const rules: LaneRule[] = [], links: LaneLink[] = [];
   let moved = 0, dropped = 0, chords = 0, holds = 0, steps = 0, kept = 0, leaps = 0, jumped = 0;
@@ -204,7 +216,11 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
     while (oldest < notes.length && notes[oldest].time <= t - 1000) oldest++;
     const noteSlots = peakNotes - (notes.length - oldest);
     if (!noteSlots) { dropped++; continue; }
-    if (t - rowT > 8) { if (rowCount > 1) chords++; rowT = t; rowCount = 0; rowLanes = []; }
+    if (t - rowT > 8) {
+      if (rowCount > 1) chords++;
+      for (let h = 0; h < nHands; h++) handUse[h] *= 0.94;
+      rowT = t; rowCount = 0; rowLanes = [];
+    }
     const w = windowAt(m, e.t);
     const roles = w?.active.map((inst) => musicRole(w, inst)) ?? [];
     if (!roles.includes(e.role)) roles.push(e.role);
@@ -235,14 +251,50 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
     const free = (x: number) => !rowLanes.includes(x) && t - laneLast[x] >= lim.jackMs && laneFree[x] <= t;
     const inBand = (x: number) => x >= band.lo && x <= band.hi;
     const available = Array.from({ length: K }, (_, k) => k).filter(free);
-    const primary = available.filter((x) => delta === null || Math.sign(x - prev!.note.column) === Math.sign(delta))
-      .sort((a, b) => Number(!inBand(a)) - Number(!inBand(b)) || Math.abs(a - lane) - Math.abs(b - lane));
+    const handCountIn = (arr: number[], h: number) => arr.reduce((s0, c) => s0 + (ergoHand(c) === h ? 1 : 0), 0);
+    const totHandUse = handUse.reduce((s0, v) => s0 + v, 0) + 1;
+    const scoreCand = (x: number, ref: number, currentRow: number[], keepBandStrict: boolean, isLeap: boolean, isMelodicPrimary: boolean) => {
+      const h = ergoHand(x);
+      const hc = handCountIn(currentRow, h);
+      let cost = Math.abs(x - ref) * (isMelodicPrimary ? 2.2 : 1.0);
+      if (!inBand(x)) cost += keepBandStrict ? 100 : 2.0;
+      if (isLeap && prev && Math.abs(x - prev.note.column) < 2) cost += 8;
+      // Avoid 3+ simultaneous notes on one anatomical hand
+      if (K >= 4 && hc >= 2) cost += 35;
+      else if (!isMelodicPrimary && K >= 4 && hc >= 1 && currentRow.length > 0) cost += 5;
+      // Hand balance across all hands (gentle on pitch-contour primary notes so leaps retain room inside their band)
+      const balW = isMelodicPrimary ? 0.6 : (e.inst === 'bass' ? 0.8 : 4.5);
+      cost += (handUse[h] / totHandUse - 1 / nHands) * balW;
+      // Smooth finger locality on multi-K: reward adjacent rolls, avoid fast wide same-hand finger skips (never punish deliberate leaps)
+      if (!isLeap && K >= 5 && handLastCol[h] >= 0) {
+        const dtH = t - handLastT[h];
+        const df = Math.abs(x - handLastCol[h]);
+        const locScale = isMelodicPrimary ? 0.45 : 1.0;
+        if (df === 1 && dtH >= 45 && dtH <= 260) cost -= 0.9 * locScale;
+        else if (df >= 2 && dtH < 190 && K >= 6) cost += (df - 1) * ((190 - dtH) / 140) * 2.2 * locScale;
+      }
+      return cost;
+    };
+    const melodicPrimary = e.midi !== null && !e.drum;
+    const primary = available
+      .filter((x) => delta === null || Math.sign(x - prev!.note.column) === Math.sign(delta))
+      .sort((a, b) => scoreCand(a, lane, rowLanes, true, leap, melodicPrimary) - scoreCand(b, lane, rowLanes, true, leap, melodicPrimary));
     if (e.inst === 'bass' && K > 3 && primary.length && primary[0] > Math.max(Math.ceil(K / 3) - 1, band.hi)) primary.length = 0;
     if (!primary.length || rowLanes.length >= lim.maxChord) { dropped++; continue; }
     const head = primary[0];
     if (head !== lane) moved++;
-    const extra = available.filter((x) => x !== head && inBand(x)).sort((a, b) => Math.abs(a - head) - Math.abs(b - head));
-    const placed = [head, ...extra.slice(0, Math.min(e.poly - 1, lim.maxChord - rowLanes.length - 1, noteSlots - 1))];
+    const extraNeed = Math.min(e.poly - 1, lim.maxChord - rowLanes.length - 1, noteSlots - 1);
+    const placed = [head];
+    const rowWithPlaced = [...rowLanes, head];
+    const handCap = K <= 3 ? K : Math.max(2, Math.ceil((rowLanes.length + 1 + extraNeed) / nHands));
+    for (let k = 0; k < extraNeed; k++) {
+      const cands = available
+        .filter((x) => !placed.includes(x) && handCountIn(rowWithPlaced, ergoHand(x)) < handCap)
+        .sort((a, b) => scoreCand(a, K - 1 - head, rowWithPlaced, false, false, false) - scoreCand(b, K - 1 - head, rowWithPlaced, false, false, false));
+      if (!cands.length) break;
+      placed.push(cands[0]);
+      rowWithPlaced.push(cands[0]);
+    }
     if (e.midi !== null && delta) {
       steps++; kept++;
       if (leap) { leaps++; if (Math.abs(head - prev!.note.column) >= 2 || bw < 3) jumped++; }
@@ -267,6 +319,10 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
       laneFree[c] = note.endTime !== undefined ? note.endTime + lim.jackMs * 0.5 : t;
       rowLanes.push(c);
       rowCount++;
+      const eh = ergoHand(c);
+      handUse[eh] += 1;
+      handLastCol[eh] = c;
+      handLastT[eh] = t;
     }
     byRole[e.role] = (byRole[e.role] ?? 0) + 1;
     byInst[e.inst] = (byInst[e.inst] ?? 0) + 1;
@@ -275,6 +331,10 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
   const map = createBeatmap({ keys: K, ...o.metadata, bpm: 120, offset: 0 });
   if (o.timing?.length) map.timingPoints = o.timing.map((l) => ({ time: Math.round(l.time), beatLength: l.beatLength, meter: l.meter ?? 4, sampleSet: 0, sampleIndex: 0, volume: 70, uninherited: true, effects: 0 }));
   const laneArrangement = modeledKeys ? arrangeLanes(rules, links, modeledKeys, lim.jackMs) : undefined;
+  if (modeledKeys && o.timing?.length && o.timing[0].beatLength > 0) {
+    const tp = o.timing[0];
+    applyMusicChartMotifs(rules, links, modeledKeys, lim.jackMs, tp.beatLength * Math.max(1, Math.round(tp.meter ?? 4)), tp.time);
+  }
   map.notes = sortNotes(notes);
   return { map, report: { events: ev.length, chosen: chosen.length, notes: notes.length, chords, holds, moved, dropped, byRole, byInstrument: byInst, melodySteps: steps, melodyDirectionKept: kept, leaps, leapsJumped: jumped, laneArrangement } };
 }

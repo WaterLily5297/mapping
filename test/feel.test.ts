@@ -257,4 +257,31 @@ describe('Standalone Mathematical Feel-Scoring module', () => {
     expect(Number.isFinite(rl.score)).toBe(true);
     expect(rl.features.jackStrain).toBeGreaterThan(0);
   });
+
+  it('1K..18K full coverage & 11K..18K 4-hand coop ergonomics: clean charts beat corrupted across all key bands', () => {
+    // Low keys (1K, 2K, 3K), standard/mid (4K, 7K, 10K), and 2-player coop (11K, 12K, 14K, 18K)
+    for (const K of [1, 2, 3, 4, 7, 10, 11, 12, 14, 18]) {
+      // 1K at 90 BPM (~6 NPS playable single-key rhythm); 2K..18K at 175 BPM
+      const clean = makeCleanChart(K, K === 1 ? 90 : 175, 96, false);
+      const cleanRes = scoreFeel(clean);
+      expect(Number.isFinite(cleanRes.score), `${K}K finite`).toBe(true);
+      expect(cleanRes.keys).toBe(K);
+
+      const micro = corruptChartForContrast(clean, 'micro-jack-inject', 77);
+      const microRes = scoreFeel(micro);
+      expect(cleanRes.score, `${K}K clean (${cleanRes.score}) > micro-jack (${microRes.score})`).toBeGreaterThan(microRes.score);
+
+      if (K >= 2) {
+        const broken = corruptChartForContrast(clean, 'broken-alternation', 77);
+        const brokenRes = scoreFeel(broken);
+        expect(cleanRes.score, `${K}K clean (${cleanRes.score}) > broken-alternation (${brokenRes.score})`).toBeGreaterThan(brokenRes.score);
+      }
+      if (K >= 11) {
+        // 4-hand coop (11K..18K): balanced 2-player coop roll must keep handBalance high and beat stretch corruption
+        expect(cleanRes.subScores.handBalance, `${K}K 4-hand coop balance`).toBeGreaterThanOrEqual(75);
+        const stretch = corruptChartForContrast(clean, 'awkward-stretch', 77);
+        expect(cleanRes.score, `${K}K clean > awkward-stretch`).toBeGreaterThan(scoreFeel(stretch).score);
+      }
+    }
+  });
 });

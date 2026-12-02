@@ -27,6 +27,9 @@ import type { PartInput } from '../automap/musicmap';
 import { INSTRUMENT_PARTS, instrumentName } from '../automap/instrumentparts';
 import { separateSong, separationStatus } from './separationclient';
 import { feelColor, HOTSPOT_LABEL } from '../analysis/feelsummary';
+import { rebirthToMsd, msdToRebirth, type DifficultyScale } from '../analysis/msd';
+import type { AudioProfile } from '../automap/audiofeatures';
+import { bindAudioDashboardSeek, drawAudioDashboard, renderAudioChips, renderAudioSections } from './audiopanel';
 
 export interface StudioDeps {
   audio: AudioPlayer;
@@ -136,14 +139,41 @@ export function initStudio(deps: StudioDeps) {
     el.style.background = starColor(s);
     el.style.color = starTextColor(s);
   };
+  let audioProfile: AudioProfile | null = null;
+  let diffScale: DifficultyScale = 'xxy';
+  const diffScaleSel = $<HTMLSelectElement>('st-diff-scale');
+  const diffExact = $<HTMLInputElement>('st-diff-exact');
+  const diffTolSel = $<HTMLSelectElement>('st-diff-tol');
   const renderStars = () => {
     state.stars = Number(slider.value);
+    const msdVal = rebirthToMsd(state.stars);
     badge($('st-star-badge'), state.stars);
     slider.style.setProperty('--thumb', starColor(state.stars));
-    $('st-stars-hint').textContent = `${tierName(state.stars)} · Star Rating Rebirth · ≈ ${rebirthToOfficial(state.stars).toFixed(1)}★ in osu! today`;
+    if (document.activeElement !== diffExact) {
+      diffExact.value = diffScale === 'msd' ? msdVal.toFixed(2) : state.stars.toFixed(2);
+    }
+    const tolSr = Number(diffTolSel.value) || 0.1;
+    const tolLabel = diffScale === 'msd' ? `±${(tolSr * 4.6).toFixed(1)} MSD` : `±${tolSr.toFixed(2)}★`;
+    $('st-stars-hint').textContent = `${tierName(state.stars)} · XXY SR ${state.stars.toFixed(2)} (${tolLabel}) · ≈ ${rebirthToOfficial(state.stars).toFixed(1)}★ osu! · ≈ ${msdVal.toFixed(1)} MSD`;
     tiers.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.textContent === tierName(state.stars)));
   };
   slider.addEventListener('input', renderStars);
+  diffScaleSel.addEventListener('change', () => {
+    diffScale = diffScaleSel.value === 'msd' ? 'msd' : 'xxy';
+    diffExact.min = diffScale === 'msd' ? '2.5' : '0.5';
+    diffExact.max = diffScale === 'msd' ? '60' : '12.5';
+    diffExact.step = diffScale === 'msd' ? '0.25' : '0.05';
+    renderStars();
+  });
+  diffExact.addEventListener('change', () => {
+    const v = Number(diffExact.value);
+    if (!Number.isFinite(v) || v <= 0) return;
+    const sr = diffScale === 'msd' ? msdToRebirth(v) : v;
+    slider.value = String(Math.max(0.5, Math.min(12.5, Math.round(sr * 20) / 20)));
+    renderStars();
+    updateCta();
+  });
+  diffTolSel.addEventListener('change', renderStars);
 
   // ------------------------------------------------------------ styles (cards with a live mini pattern)
   const styleBox = $('st-styles');
@@ -563,11 +593,21 @@ export function initStudio(deps: StudioDeps) {
       await audio.load(bytes, name);
       if (!audio.samples) throw new Error('your browser could not decode this audio file');
       $('st-dur').textContent = fmt(audio.durationMs);
-      const r = await call<{ bpm: number; offset: number; confidence: number; stereoWidth: number; timing: TimingPoint[] | null }>({
+      const r = await call<{ bpm: number; offset: number; confidence: number; stereoWidth: number; timing: TimingPoint[] | null; audioProfile?: AudioProfile }>({
         type: 'analyze', samples: audio.samples.slice(), rate: 22050,
         ...(audio.stereo ? { left: audio.stereo[0].slice(), right: audio.stereo[1].slice() } : {}),
       });
       state.stereoWidth = r.stereoWidth ?? 0;
+      audioProfile = r.audioProfile ?? null;
+      const aiCard = $('st-audio-intel');
+      if (aiCard) aiCard.hidden = !audioProfile;
+      if (audioProfile) {
+        renderAudioChips($('st-audio-chips'), audioProfile);
+        renderAudioSections($('st-audio-secs'), audioProfile, (ms) => audio.seek(ms));
+        const ac = $<HTMLCanvasElement>('st-audio-canvas');
+        bindAudioDashboardSeek(ac, () => audio.durationMs || audioProfile!.durationMs, (ms) => audio.seek(ms));
+        drawAudioDashboard(ac, audioProfile, audio.now());
+      }
       renderDirectionHint();
       // an .osz brings its own timing; otherwise detected tempo changes, if any
       const detected = !timing && r.timing && r.timing.length > 1 ? r.timing : null;
@@ -685,6 +725,23 @@ export function initStudio(deps: StudioDeps) {
       b.addEventListener('click', () => audio.seek(h.timeMs));
       return b;
     }));
+    const al = rep.alignment;
+    const alignCard = $('r-align-card');
+    if (alignCard) alignCard.hidden = !al;
+    if (al) {
+      $('r-align-sub').textContent = `Ranked / Tourney: ${al.alignmentScore.toFixed(1)} / 100 · ${al.band} · Kinematics ${al.kinematicsScore.toFixed(1)}`;
+      const ad = al.dimensions;
+      $('r-align').innerHTML = [
+        cell('Motif', ad.motifConsistency),
+        cell('Readability', ad.visualReadability),
+        cell('Contrast', ad.dynamicContrast),
+        cell('Grammar', ad.patternGrammar),
+        cell('Ranked sim', al.rankedSimilarity),
+        cell('Kinematics', al.kinematicsScore),
+      ].join('');
+      const rs = al.regimeShare, fl = al.flows;
+      $('r-kin-line').textContent = `Hand regimes chord/slur/split ${Math.round(rs.chord * 100)}/${Math.round(rs.slur * 100)}/${Math.round(rs.split * 100)}% · 2K cyclic flows L${fl.linearCount}/P${fl.parabolicCount}/G${fl.logarithmicCount}/∥${fl.parallelCount} · hidden anchors ${al.hiddenAnchorCount}`;
+    }
   };
 
   // ------------------------------------------------------------ generate
@@ -693,7 +750,7 @@ export function initStudio(deps: StudioDeps) {
     const title = $<HTMLInputElement>('st-title').value.trim() || 'Untitled';
     const artist = $<HTMLInputElement>('st-artist').value.trim() || 'Unknown';
     return {
-      keys: state.keys, stars, style: state.style, bpm: state.tempo!.bpm, offset: state.tempo!.offset, seed, timing: state.timing ?? undefined,
+      keys: state.keys, stars, tolerance: Number(diffTolSel.value) || 0.1, style: state.style, bpm: state.tempo!.bpm, offset: state.tempo!.offset, seed, timing: state.timing ?? undefined,
       lnRatio: Number($<HTMLInputElement>('st-ln').value), pitchFollow: Number($<HTMLInputElement>('st-pitch').value),
       energyChords: $<HTMLInputElement>('st-energy').checked,
       // music decides and the sliders untouched: the song's own predicted mix is the target, not the key count's average
@@ -816,7 +873,8 @@ export function initStudio(deps: StudioDeps) {
     const eng = $('r-engine');
     eng.textContent = res.engine;
     eng.className = `r-engine ${res.ai ? 'ai' : 'rules'}`;
-    $('r-sub').textContent = `${res.req.metadata.artist} — ${res.req.metadata.title} · ≈ ${rep.osuStars.toFixed(2)}★ in osu!`
+    const msdInfo = rep.msd ? ` · ${rep.msd.overall.toFixed(1)} MSD (${rep.msd.dominant} ${rep.msd.skillsets[rep.msd.dominant].toFixed(1)})` : '';
+    $('r-sub').textContent = `${res.req.metadata.artist} — ${res.req.metadata.title} · XXY ${rep.stars.toFixed(2)}★ (≈ ${rep.osuStars.toFixed(2)}★ osu!${msdInfo})`
       + (rep.stages ? ` · co-op: player 1 ${rep.stages[0].stars.toFixed(2)}★, player 2 ${rep.stages[1].stars.toFixed(2)}★ (${rep.stages[0].keys}K each; the rating above is both together)` : '')
       + (rep.layout === 'scratch' ? ' · N+1 (scratch lane in column 1)' : '');
     const stat = (v: string, l: string) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
@@ -1092,7 +1150,12 @@ export function initStudio(deps: StudioDeps) {
     }
     const idleTick = tNow - lastIdle >= 250;
     if (idleTick) lastIdle = tNow;
-    if (!$('st-song').hidden && (playing || idleTick)) drawWave();
+    if (!$('st-song').hidden && (playing || idleTick)) {
+      drawWave();
+      if (audioProfile && !$('st-audio-intel').hidden) {
+        drawAudioDashboard($<HTMLCanvasElement>('st-audio-canvas'), audioProfile, audio.now());
+      }
+    }
     if (state.result && !$('st-result').hidden) {
       const now = audio.now(), speed = $<HTMLInputElement>('r-speed').value;
       if (playing || now !== lastPreview.now || speed !== lastPreview.speed || state.result !== lastPreview.result) {

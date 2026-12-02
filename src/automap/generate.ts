@@ -11,6 +11,7 @@ import { type Beatmap, type Note, type TimingPoint, createBeatmap, makeNote, sor
 import { snapTime, redLineAt } from '../core/timing';
 import { rng } from '../core/rng';
 import { type Style, type StyleDef, type Family, STYLES, placeColumns, type PlannedRow } from './patternize';
+import { applyMotifSymmetry, alignLnReleases } from './phrasemotif';
 import { songContext, measureFeatures, predictStyle } from './stylefeatures';
 import { STYLE_MODEL, styleModelFor } from './stylemodel';
 import { gridTicksFor, gridDivisors, rhythmContext, tickFeatures, rhythmScore } from './rhythm';
@@ -109,6 +110,8 @@ export interface AutoMapOptions {
    * defaultContrast(stars). Ranked maps follow loudness more than onsets (scripts/bench/contour.ts).
    */
   contrast?: number;
+  /** Reuse & mirror repeated bar motifs and refine non-motif bars with look-ahead beam search (default true). */
+  motifSymmetry?: boolean;
   seed?: number;
   metadata?: { title?: string; artist?: string; creator?: string; version?: string; audioFilename?: string };
   onProgress?: (stage: string, p: number) => void;
@@ -399,6 +402,17 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
     minJackGap: jackLimit,
     lean: dir === 'stereo' ? 1 : 0,
   });
+  // Ranked/Tourney-aligned motif reuse, alternating mirror symmetry, and bar-window beam refinement
+  if (opts.motifSymmetry !== false && keys >= 2 && beatLen > 0) {
+    applyMotifSymmetry(plan, placed, {
+      keys,
+      barMs: beatLen * 4,
+      offset,
+      jackLimit,
+      stereo: dir === 'stereo',
+      beamRefine: !mixW && !shapeRows && dir !== 'stereo',
+    });
+  }
   // the pattern engine keeps the hands balanced, which overrides the stereo lean; mirror whole
   // measures (pattern shapes stay intact) so the hand on the sound's side plays it
   if (dir === 'stereo') mirrorToDirection(plan, placed, keys, beatLen * 4, offset, jackLimit);
@@ -410,15 +424,25 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   const lnRatio = opts.lnRatio ?? P.lnRatio;
   // long notes: the learned model (trained on ranked LN maps) when present, the loudness rule otherwise
   if (lnRatio > 0 && !style.ln) {
-    // 6K: fewer but longer holds at the same setting (ranked 6K rice maps hold few notes, for longer).
-    // Held-out 6K: rhythm F1 0.765 -> 0.779 (20 songs better, 6 worse) at the same pattern mix
-    // (14 better, 11 worse); in 4K and 7K the learned placement as it is matched the ranked maps best.
-    if (LN_MODEL) { map.notes = sortNotes(notes); const calm = LN_CALM > 0 ? (t: number) => -LN_CALM * energyAt(t) : undefined; if (keys === 6) placeLongNotes(map, a, lnRatio * 0.4, undefined, 1, calm); else placeLongNotes(map, a, lnRatio, undefined, undefined, calm); }
+    // 6K and wide keys (8K..18K): real osu!mania Ranked/Loved wide-key charts carry fewer long notes than 4K/7K
+    // (measured across 577 real Ranked/Loved charts: 8K 2.7%, 10K 11.2%, 12K 2.4%, 16K 3.4% vs 7K 20.7%).
+    if (LN_MODEL) {
+      map.notes = sortNotes(notes);
+      const calm = LN_CALM > 0 ? (t: number) => -LN_CALM * energyAt(t) : undefined;
+      if (keys === 6) placeLongNotes(map, a, lnRatio * 0.4, undefined, 1, calm);
+      else if (opts.lnRatio === undefined && keys >= 8) {
+        const wideScale = keys <= 10 ? 0.5 : 0.35;
+        placeLongNotes(map, a, lnRatio * wideScale, undefined, undefined, calm);
+      } else placeLongNotes(map, a, lnRatio, undefined, undefined, calm);
+    }
     else addLongNotes(map, notes, a, beatLen, divisor, lnRatio, rand);
   }
 
   map.notes = sortNotes(notes);
   if (style.ln) map.notes = lnConvert(map, { preset: style.ln, seed: opts.seed ?? 12345 }).notes;
+  if (opts.motifSymmetry !== false && keys >= 2) {
+    alignLnReleases(map.notes, keys, { minHoldMs: Math.max(80, Math.round(beatLen / 4)), minReleaseGapMs: Math.max(40, Math.round(beatLen / 8)) });
+  }
   progress('done', 1);
   return map;
 }
@@ -725,7 +749,7 @@ export function autoStyles(a: Analysis, offset: number, beatLen: number, keys: n
   const probs: number[][] = ms.map(({ t0, len }) => predictStyle(styleModelFor(keys), measureFeatures(ctx, t0, t0 + len, 4, 240000 / len, stars, keys)));
   const cj = STYLE_MODEL.classes.indexOf('chordjack');
   const js = STYLE_MODEL.classes.indexOf('jumpstream');
-  return probs.map((_, m) => {
+  const smoothed = probs.map((_, m) => {
     // smooth over -2..+2 measures
     const p = STYLE_MODEL.classes.map((_, c) => {
       let s = 0, w = 0;
@@ -742,7 +766,18 @@ export function autoStyles(a: Analysis, offset: number, beatLen: number, keys: n
     }
     const st = STYLE_MODEL.classes.indexOf('stream');
     if (speedBias > 0) { if (js >= 0) p[js] += speedBias * 0.3; if (st >= 0) p[st] += speedBias * 0.3; const c = STYLE_MODEL.classes.indexOf('chordjack'); if (c >= 0) p[c] -= speedBias * 0.3; }
-    return STYLES[STYLE_MODEL.classes[p.indexOf(Math.max(...p))]];
+    return p;
+  });
+  // 4-bar phrase grammar coherence: nudge near-tied adjacent measures toward their 4-bar phrase consensus
+  return smoothed.map((p, m) => {
+    const p0 = Math.floor(m / 4) * 4;
+    const p1 = Math.min(smoothed.length, p0 + 4);
+    const merged = p.map((v, c) => {
+      let phSum = 0;
+      for (let j = p0; j < p1; j++) phSum += smoothed[j][c];
+      return v + 0.14 * (phSum / Math.max(1, p1 - p0));
+    });
+    return STYLES[STYLE_MODEL.classes[merged.indexOf(Math.max(...merged))]];
   });
 }
 

@@ -70,26 +70,45 @@ const CORRUPTIONS: CorruptionKind[] = [
 ];
 
 /**
- * Built-in clean biomechanical reference structures across 4K, 5K, 6K, 7K, 8K, 10K
- * (streams, rolls, trills, jumpstreams, handstreams, clean LN phrases, and mixed rhythms)
+ * Built-in clean biomechanical reference structures across ALL 18 key counts (1K .. 18K)
+ * (single-key paced rhythm for 1K; alternation/rolls/trills/jumpstreams/handstreams/clean LNs
+ * for 2K..10K; balanced 2-player 4-hand coop patterns for 11K..18K)
  * so training is 100% reproducible from scratch even without external copyrighted beatmaps.
  * Each chart gets its own distinct song/mapper `groupId` for strict held-out validation.
  */
 function buildCleanMultiKReferences(): CleanSample[] {
   const out: CleanSample[] = [];
-  const keyCounts = [4, 5, 6, 7, 8, 10];
+  const keyCounts = Array.from({ length: 18 }, (_, i) => i + 1);
   const bpms = [130, 155, 175, 195, 215];
   const archetypes = ['alt-stream', 'roll-stream', 'jumpstream', 'clean-ln', 'handstream', 'mixed-phrase'] as const;
 
   let idx = 0;
   for (const K of keyCounts) {
-    const half = Math.floor(K / 2);
-    const leftCols = Array.from({ length: half }, (_, i) => i);
-    const rightCols = Array.from({ length: K - half }, (_, i) => half + i);
+    const half = Math.max(1, Math.floor(K / 2));
+    const leftCols = K === 1 ? [0] : Array.from({ length: half }, (_, i) => i);
+    const rightCols = K === 1 ? [0] : Array.from({ length: K - half }, (_, i) => half + i);
+    // For 11K..18K (4-hand coop): group columns into the 4 anatomical hands (P1-L, P1-R, P2-L, P2-R)
+    const hands: number[][] =
+      K <= 1
+        ? [[0]]
+        : K <= 10
+          ? [leftCols, rightCols]
+          : (() => {
+              const p1L = Math.floor(half / 2);
+              const k2 = K - half;
+              const p2L = Math.floor(k2 / 2);
+              return [
+                Array.from({ length: p1L }, (_, i) => i),
+                Array.from({ length: half - p1L }, (_, i) => p1L + i),
+                Array.from({ length: p2L }, (_, i) => half + i),
+                Array.from({ length: k2 - p2L }, (_, i) => half + p2L + i),
+              ];
+            })();
 
     for (let bi = 0; bi < bpms.length; bi++) {
       const bpm = bpms[bi];
-      const stepMs = 60000 / bpm / 4; // 1/4 beat
+      // 1K uses half-beat / beat pacing so clean references are physically playable on one finger
+      const stepMs = K === 1 ? 60000 / bpm / 2 : 60000 / bpm / 4;
       for (const arch of archetypes) {
         idx++;
         const rand = rng(1000 + idx * 31);
@@ -106,13 +125,25 @@ function buildCleanMultiKReferences(): CleanSample[] {
           t += dt;
           const time = Math.round(t);
 
+          if (K === 1) {
+            // 1K: clean paced single-key taps and non-overlapping rhythmic holds
+            if (arch === 'clean-ln' && r % 4 === 0) {
+              notes.push({ time, column: 0, endTime: Math.round(t + stepMs * 1.6) });
+            } else if (arch !== 'clean-ln' || r % 4 >= 2) {
+              if (r % 2 === 0 || arch === 'alt-stream' || arch === 'roll-stream') {
+                notes.push({ time, column: 0 });
+              }
+            }
+            continue;
+          }
+
           if (arch === 'alt-stream') {
-            const hand = r % 2 === 0 ? leftCols : rightCols;
-            const c = hand[Math.floor(r / 2) % hand.length];
+            const hand = hands[r % hands.length];
+            const c = hand[Math.floor(r / hands.length) % hand.length];
             notes.push({ time, column: c });
             lastCol = c;
           } else if (arch === 'roll-stream') {
-            // Smooth inward/outward staircases across the full keyboard
+            // Smooth inward/outward staircases within playable hand spans
             const c = rollPos;
             notes.push({ time, column: c });
             rollPos += rollDir;
@@ -120,14 +151,17 @@ function buildCleanMultiKReferences(): CleanSample[] {
             else if (rollPos <= 0) { rollPos = 0; rollDir = 1; }
             lastCol = c;
           } else if (arch === 'jumpstream') {
-            // Clean 1/4 stream with balanced 2-note cross-hand jumps on downbeats
+            // Clean stream with balanced cross-hand jumps on downbeats
             if (r % 4 === 0) {
-              const lc = leftCols[(r / 4) % leftCols.length];
-              const rc = rightCols[(r / 4) % rightCols.length];
-              notes.push({ time, column: lc }, { time, column: rc });
+              const hA = hands[(r / 4) % hands.length];
+              const hB = hands[(r / 4 + 1) % hands.length];
+              const lc = hA[(r / 4) % hA.length];
+              const rc = hB[(r / 4) % hB.length];
+              notes.push({ time, column: lc });
+              if (rc !== lc) notes.push({ time, column: rc });
               lastCol = rc;
             } else {
-              const hand = r % 2 === 0 ? leftCols : rightCols;
+              const hand = hands[r % hands.length];
               const candidates = hand.filter((c) => c !== lastCol);
               const c = candidates[(r + Math.floor(rand() * candidates.length)) % candidates.length] ?? hand[0];
               notes.push({ time, column: c });
@@ -135,21 +169,23 @@ function buildCleanMultiKReferences(): CleanSample[] {
             }
           } else if (arch === 'clean-ln') {
             // Clean LNs held on one hand while the OPPOSITE hand plays light taps, releasing cleanly on-row
-            const holdLeft = Math.floor(r / 8) % 2 === 0;
+            const holdHandIdx = Math.floor(r / 8) % hands.length;
+            const tapHandIdx = (holdHandIdx + 1) % hands.length;
+            const holdHand = hands[holdHandIdx];
+            const tapHand = hands[tapHandIdx];
             if (r % 8 === 0) {
-              const hc = holdLeft ? leftCols[0] : rightCols[rightCols.length - 1];
+              const hc = holdHand[holdHandIdx % 2 === 0 ? 0 : holdHand.length - 1];
               const end = Math.round(t + stepMs * 5);
               notes.push({ time, column: hc, endTime: end });
             } else if (r % 2 === 0) {
-              const tapHand = holdLeft ? rightCols : leftCols;
               const c = tapHand[(r / 2) % tapHand.length];
               notes.push({ time, column: c });
             }
           } else if (arch === 'handstream') {
-            const chordSize = r % 4 === 0 ? Math.min(K >= 7 ? 3 : 2, K) : r % 2 === 0 ? 2 : 1;
+            const chordSize = r % 4 === 0 ? Math.min(K >= 11 ? 4 : K >= 7 ? 3 : 2, K) : r % 2 === 0 ? 2 : 1;
             const chosen: number[] = [];
             for (let k = 0; k < chordSize; k++) {
-              const hand = (r + k) % 2 === 0 ? leftCols : rightCols;
+              const hand = hands[(r + k) % hands.length];
               const avail = hand.filter((c) => !chosen.includes(c) && c !== lastCol);
               const pick = avail[Math.floor(rand() * avail.length)] ?? hand.find((c) => !chosen.includes(c));
               if (pick !== undefined) chosen.push(pick);
@@ -163,13 +199,17 @@ function buildCleanMultiKReferences(): CleanSample[] {
               const a = leftCols[leftCols.length - 1], b = rightCols[0];
               notes.push({ time, column: r % 2 === 0 ? a : b });
             } else if (section === 1) {
-              const c = r % K;
+              const hand = hands[Math.floor(r / 4) % hands.length];
+              const c = hand[r % hand.length];
               notes.push({ time, column: c });
             } else {
               if (r % 2 === 0) {
-                const lc = leftCols[Math.floor(r / 2) % leftCols.length];
-                const rc = rightCols[Math.floor(r / 2) % rightCols.length];
-                notes.push({ time, column: lc }, { time, column: rc });
+                const hA = hands[Math.floor(r / 2) % hands.length];
+                const hB = hands[(Math.floor(r / 2) + 1) % hands.length];
+                const lc = hA[Math.floor(r / 2) % hA.length];
+                const rc = hB[Math.floor(r / 2) % hB.length];
+                notes.push({ time, column: lc });
+                if (rc !== lc) notes.push({ time, column: rc });
               }
             }
           }
@@ -396,8 +436,12 @@ function main() {
     const posF = extractFeelFeatures(s.map).features.values;
     for (let ci = 0; ci < CORRUPTIONS.length; ci++) {
       const kind = CORRUPTIONS[ci];
+      // Skip corruptions that are structurally undefined at very low key counts (e.g. 2-hand stretches on 1K/2K)
+      if (s.keys === 1 && kind !== 'micro-jack-inject') continue;
+      if (s.keys === 2 && (kind === 'awkward-stretch' || kind === 'staggered-ln')) continue;
       const negMap = corruptChartForContrast(s.map, kind, seed * 997 + si * 31 + ci * 7);
       const negF = extractFeelFeatures(negMap).features.values;
+      if (posF.every((v, k) => Math.abs(v - negF[k]) < 1e-6)) continue;
       pairs.push({ groupId: s.groupId, keys: s.keys, kind, pos: posF, neg: negF });
     }
   }

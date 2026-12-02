@@ -2,7 +2,7 @@
  * maniamap CLI — batch tools + auto-mapper for osu!mania (1K..18K).
  * Audio decoding uses ffmpeg (Debian: `sudo apt install ffmpeg`; Windows: `winget install Gyan.FFmpeg`).
  */
-import { readFileSync, writeFileSync, existsSync, statSync, mkdtempSync, rmSync, mkdirSync, createWriteStream } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, statSync, readdirSync, mkdtempSync, rmSync, mkdirSync, createWriteStream } from 'node:fs';
 import { tmpdir } from 'node:os';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer, get as httpGet } from 'node:http';
@@ -18,6 +18,10 @@ import { generateFromAnalysis, resolveDirection, loudnessForMap, type Difficulty
 import { generateForStars, generateBestOf, QR_CANDIDATES } from './automap/target';
 import { starRating } from './analysis/difficulty';
 import { scoreFeel } from './analysis/feel';
+import { evaluateTourneyAlignment, rerankForTourneyAlignment } from './analysis/tourneyalign';
+import { analyzeKinematics } from './analysis/kinematics';
+import { computeMsd, msdToRebirth } from './analysis/msd';
+import { auditChartMod } from './analysis/modcheck';
 import { feelSummary, feelLine } from './analysis/feelsummary';
 import { parseOsr } from './tools/osr';
 import { judge } from './tools/judge';
@@ -44,6 +48,8 @@ import { IS_WINDOWS, scriptCommand, openUrl, killTree, installerCommand, RELEASE
 import { runChecks, formatChecks } from './doctor';
 import { saveConfig } from './config';
 import { defaultAiDir } from './ai/mapperatorinator';
+
+process.stdout.on('error', (err: NodeJS.ErrnoException) => { if (err.code === 'EPIPE') process.exit(0); });
 import { defaultMugDir } from './ai/mug';
 import { detectAttacks } from './automap/attacks';
 import { generateSoundDriven } from './automap/sounddriven';
@@ -145,6 +151,8 @@ AI mapper (Mapperatorinator; set it up with: maniamap setup ai, or in the app):
                                     best fit for the keys and stars among ranked mania mappers)
            [--lookback 0.2 --lookahead 0.7]  inference window (Mapperatorinator's own default,
                                     0.5 / 0.4, leaves seconds without notes on dense charts)
+           [--temp 0.78 --top-p 0.85 --timeshift-bias 0]  V32 decoding sampling controls
+           [--no-align-motifs]      disable kinematics-guarded long-range phrase motif unification
   ai-mappers [--keys N --stars X]   reference mappers the AI knows (for --mapper)
 
 MuG Diffusion (osu!mania 4K; set it up with: maniamap setup mug;
@@ -592,6 +600,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
           : typeof body.lora === 'string' && body.lora ? resolveLora(body.lora) : undefined,
         mapperId: Number.isFinite(Number(body.mapperId)) && Number(body.mapperId) > 0 ? Number(body.mapperId) : undefined,
         model: body.model === 'v32-mini' ? 'v32-mini' : 'v32',
+        temperature: body.temperature !== undefined ? Number(body.temperature) : undefined,
+        topP: body.topP !== undefined ? Number(body.topP) : undefined,
+        timeshiftBias: body.timeshiftBias !== undefined ? Number(body.timeshiftBias) : undefined,
       };
       opts.stars = modelStars(keys, opts.stars!, !!opts.mapperId);
       const sj: ServerJob = { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now() };
@@ -891,18 +902,21 @@ async function runAi(input: string, a: Args) {
   const install = findAiInstall((a['ai-dir'] as string) || undefined);
   if (!install.available) die(install.problem!);
   const list = (k: string) => (typeof a[k] === 'string' ? (a[k] as string).split(',').map((x) => x.trim()).filter(Boolean) : undefined);
+  const msdStar = num(a, 'msd') !== undefined ? msdToRebirth(num(a, 'msd')!) : undefined;
+  const reqRebirth = msdStar ?? num(a, 'stars', 3.5)!;
   const opts: AiOptions = {
     audioPath: input, keys,
-    stars: num(a, 'model-stars') ?? rebirthToOfficial(num(a, 'stars', 3.5)!, num(a, 'ln', 0.1)), holdNoteRatio: num(a, 'ln', 0.1), scrollSpeedRatio: num(a, 'sv', 0),
+    stars: num(a, 'model-stars') ?? rebirthToOfficial(reqRebirth, num(a, 'ln', 0.1)), holdNoteRatio: num(a, 'ln', 0.1), scrollSpeedRatio: num(a, 'sv', 0),
     descriptors: list('tags'), negativeDescriptors: list('avoid'), year: num(a, 'year', 2023),
     cfgScale: num(a, 'cfg', list('tags')?.length ? 1.5 : 1), seed: num(a, 'seed'),
     startTime: num(a, 'start'), endTime: num(a, 'end'), device: (a.device as string) ?? 'auto',
     loraPath: a.lora === 'none' ? undefined : typeof a.lora === 'string' ? resolveLora(a.lora)
       : (() => { const d = defaultLora(keys, listLoras().map((l) => l.name)); return d ? resolveLora(d) : undefined; })(),
     model: a.model === 'mini' || a.model === 'v32-mini' ? 'v32-mini' : a.model === 'v32' ? 'v32' : aiDefaultsFor(keys).model,
-    mapperId: resolveMapperArg(a.mapper === 'none' ? undefined : a.mapper ?? (aiDefaultsFor(keys).mapper === 'auto' ? 'auto' : undefined), keys, num(a, 'model-stars') ?? rebirthToOfficial(num(a, 'stars', 3.5)!, num(a, 'ln', 0.1))),
+    mapperId: resolveMapperArg(a.mapper === 'none' ? undefined : a.mapper ?? (aiDefaultsFor(keys).mapper === 'auto' ? 'auto' : undefined), keys, num(a, 'model-stars') ?? rebirthToOfficial(reqRebirth, num(a, 'ln', 0.1))),
     title: (a.title as string) ?? basename(input, extname(input)), artist: a.artist as string,
     lookback: num(a, 'lookback'), lookahead: num(a, 'lookahead'),
+    temperature: num(a, 'temp'), topP: num(a, 'top-p'), timeshiftBias: num(a, 'timeshift-bias'),
   };
   if (typeof a.timing === 'string') {
     // only the red lines of that map, in a complete file (the AI rejects files with missing fields)
@@ -925,7 +939,7 @@ async function runAi(input: string, a: Args) {
     } else console.log(`detected ${bpm} BPM, offset ${Math.round(offset)} ms (use --timing map.osu or --ai-timing to change)`);
     opts.timingOsuText = writeOsu(tm);
   }
-  const target = num(a, 'model-stars') !== undefined ? officialToRebirth(opts.stars!, opts.holdNoteRatio ?? 0.1) : num(a, 'stars', 3.5)!;
+  const target = num(a, 'model-stars') !== undefined ? officialToRebirth(opts.stars!, opts.holdNoteRatio ?? 0.1) : reqRebirth;
   if (num(a, 'model-stars') === undefined) opts.stars = modelStars(keys, opts.stars!, !!opts.mapperId);
   console.log(`running Mapperatorinator ${opts.model === 'v32-mini' ? 'V32-mini' : 'V32'} mania model (${keys}K, target ${target.toFixed(2)} stars = model difficulty ${opts.stars!.toFixed(2)} osu!${opts.mapperId ? `, style of mapper ${mapperName(opts.mapperId)}` : ''}${opts.loraPath ? `, LoRA ${basename(opts.loraPath)}` : ''}${opts.descriptors ? `, ${opts.descriptors.join(', ')}` : ''})... the first run downloads the model (~0.9 GB)`);
   let last = 0;
@@ -941,12 +955,21 @@ async function runAi(input: string, a: Args) {
   if (candidates > 1) console.log(`best of ${candidates}: the model runs ${candidates} times and the chart with the best quality score is kept`);
   const { best: post, scores, picked } = await aiBestOf(candidates, opts, target, {
     start: (o) => { job = runMapperatorinator(o, onLine, install); return job; },
-    post: (text) => postprocessAiMap(text, { keys, stars: +target.toFixed(1), audioFilename: basename(input), title: opts.title, artist: opts.artist, requestedTags: opts.descriptors }),
-    log: (l) => { if (/quality/.test(l)) console.log(`\n${l}`); }, analyze: () => audioAnalysis(input),
+    post: (text) => postprocessAiMap(text, {
+      keys, stars: +target.toFixed(1), audioFilename: basename(input), title: opts.title, artist: opts.artist,
+      requestedTags: opts.descriptors, alignMotifs: !a['no-align-motifs'],
+    }),
+    log: (l) => { if (/quality|score/.test(l)) console.log(`\n${l}`); }, analyze: () => audioAnalysis(input),
   }).catch((e: Error) => die(e.message));
   console.log('');
-  if (scores.length) console.log(`kept candidate ${picked + 1} of ${scores.length} (quality ${scores.map((q) => q.toFixed(2)).join(', ')})`);
+  if (scores.length) console.log(`kept candidate ${picked + 1} of ${scores.length} (score ${scores.map((q) => q.toFixed(2)).join(', ')})`);
   if (post.removedOverlaps) console.log(`removed ${post.removedOverlaps} overlapping notes`);
+  const postNotes = [
+    post.fastJacksMoved ? `${post.fastJacksMoved} stream jacks re-homed` : '',
+    post.lnReleasesAligned ? `${post.lnReleasesAligned} LN tail staggers aligned` : '',
+    post.motifBarsReused ? `${post.motifBarsReused} repeating bars motif-unified` : '',
+  ].filter(Boolean);
+  if (postNotes.length) console.log(`post-process: ${postNotes.join(' · ')}`);
   const got = starRating(post.map).stars;
   console.log(`AI result: ${got.toFixed(2)} stars (target ${target.toFixed(2)})`);
   if (a.fit && Math.abs(got - target) > 0.1) {
@@ -1125,20 +1148,40 @@ async function main() {
       return;
     }
     case 'feel': {
-      if (!input) die('usage: maniamap feel <map.osu|.osz> [--from ms --to ms] [--osr replay.osr] [--json]');
+      if (!input) die('usage: maniamap feel <map.osu|.osz|dir> [--from ms --to ms] [--osr replay.osr] [--align] [--kinematics] [--msd] [--mod] [--audio song] [--batch-csv out.csv] [--json]');
       const maps: [string, Beatmap][] = [];
-      if (input.endsWith('.osz')) {
-        for (const [name, data] of Object.entries(unzipSync(readFileSync(input)))) {
-          if (!name.endsWith('.osu')) continue;
-          try { maps.push([name, parseOsu(strFromU8(data))]); } catch (e) { console.log(`skipped ${name}: ${(e as Error).message}`); }
+      const addOsuTarget = (p: string) => {
+        if (statSync(p).isDirectory()) {
+          for (const e of readdirSync(p)) {
+            const full = join(p, e);
+            if (statSync(full).isDirectory()) addOsuTarget(full);
+            else if (e.endsWith('.osu') || e.endsWith('.osz')) addOsuTarget(full);
+          }
+        } else if (p.endsWith('.osz')) {
+          for (const [name, data] of Object.entries(unzipSync(readFileSync(p)))) {
+            if (!name.endsWith('.osu')) continue;
+            try { maps.push([`${basename(p)}:${name}`, parseOsu(strFromU8(data))]); } catch (e) { console.log(`skipped ${name}: ${(e as Error).message}`); }
+          }
+        } else if (p.endsWith('.osu')) {
+          maps.push([p, loadMap(p)]);
         }
-      } else maps.push([input, loadMap(input)]);
+      };
+      addOsuTarget(input);
       const lo = num(a, 'from', -Infinity)!;
       const hi = num(a, 'to', Infinity)!;
+      const withAlign = !!a.align || typeof a['batch-csv'] === 'string';
+      const withKin = !!a.kinematics || typeof a['batch-csv'] === 'string';
+      const withMsd = !!a.msd || typeof a['batch-csv'] === 'string';
+      const withMod = !!a.mod || typeof a['batch-csv'] === 'string';
+      const audioArg = typeof a.audio === 'string' && existsSync(a.audio) ? { pcm: decodeWithFfmpeg(a.audio, 22050), rate: 22050 } : null;
       const osrPath = typeof a.osr === 'string' ? a.osr : undefined;
       const osrBytes = osrPath ? new Uint8Array(readFileSync(osrPath)) : undefined;
       const rows = maps.map(([name, m]) => {
         const f = scoreFeel(m, { lo, hi });
+        const alignment = withAlign ? evaluateTourneyAlignment(m) : undefined;
+        const kinematics = !withAlign && withKin ? analyzeKinematics(m) : undefined;
+        const msd = withMsd ? computeMsd(m) : undefined;
+        const mod = withMod ? auditChartMod(m, audioArg) : undefined;
         let replay: { player: string; accuracy: number; misses: number; meanAbsErrorMs: number } | undefined;
         if (osrBytes) {
           try {
@@ -1149,13 +1192,47 @@ async function main() {
             replay = { player: rep.player, accuracy: +(j.accuracy * 100).toFixed(2), misses: j.counts.miss, meanAbsErrorMs: +meanAbs.toFixed(1) };
           } catch (e) { console.error(`replay not used for ${name}: ${(e as Error).message}`); }
         }
-        return { name, version: m.metadata.get('Version') ?? '', ...f, ...(replay ? { replay } : {}) };
+        return { name, version: m.metadata.get('Version') ?? '', ...f, ...(alignment ? { alignment } : {}), ...(kinematics ? { kinematics } : {}), ...(msd ? { msd } : {}), ...(mod ? { mod } : {}), ...(replay ? { replay } : {}) };
       });
+      if (typeof a['batch-csv'] === 'string') {
+        const header = 'file,keys,notes,xxy_sr,msd,dominant_skillset,feel,align,band,kinematics,flow,mod_score,sync_score,ranked_sim';
+        const csvLines = [header, ...rows.map((x) => {
+          const kin = x.alignment?.kinematics ?? x.kinematics;
+          return [
+            JSON.stringify(x.name), x.keys, x.notes,
+            x.msd ? x.msd.xxySr.toFixed(2) : '', x.msd ? x.msd.overall.toFixed(2) : '', x.msd?.dominant ?? '',
+            x.score.toFixed(1), x.alignment ? x.alignment.alignmentScore.toFixed(1) : '', x.alignment?.band ?? '',
+            kin ? kin.kinematicsScore.toFixed(1) : '', kin ? kin.flowScore.toFixed(1) : '',
+            x.mod ? x.mod.modScore.toFixed(1) : '', x.mod?.syncScore !== null && x.mod?.syncScore !== undefined ? x.mod.syncScore.toFixed(1) : '',
+            x.alignment ? x.alignment.rankedSimilarity.toFixed(1) : '',
+          ].join(',');
+        })];
+        writeFileSync(a['batch-csv'], csvLines.join('\n') + '\n');
+        console.log(`wrote multi-dimensional batch CSV (${rows.length} charts) to ${a['batch-csv']}`);
+      }
       if (a.json) { console.log(JSON.stringify(rows, null, 2)); return; }
       for (const x of rows) {
         console.log(`${x.version || x.name} (${x.keys}K, ${x.notes} notes, ${x.holds} holds)`);
+        if (x.msd) {
+          const sk = x.msd.skillsets;
+          console.log(`  difficulty: XXY ${x.msd.xxySr.toFixed(2)}★ | MSD ${x.msd.overall.toFixed(1)} [${x.msd.dominant}] (str ${sk.stream.toFixed(1)} | js ${sk.jumpstream.toFixed(1)} | hs ${sk.handstream.toFixed(1)} | cj ${sk.chordjack.toFixed(1)} | tech ${sk.technical.toFixed(1)})`);
+        }
         console.log(`  feel score: ${x.score.toFixed(1)} / 100  (logit ${x.logit.toFixed(2)}, 4K tightness κ=${x.keyTightness.toFixed(2)})`);
         console.log(`  sub-scores: flow ${x.subScores.flow} | jack comfort ${x.subScores.jackComfort} | hand balance ${x.subScores.handBalance} | LN indep ${x.subScores.lnIndependence} | rhythm ${x.subScores.rhythmicCoherence} | peak ${x.subScores.peakComfort}`);
+        if (x.alignment) {
+          const d = x.alignment.dimensions;
+          console.log(`  tourney/ranked alignment: ${x.alignment.alignmentScore.toFixed(1)} / 100 [${x.alignment.band}]  (ranked dist sim ${x.alignment.rankedSimilarity.toFixed(1)}% | motif ${d.motifConsistency} | readability ${d.visualReadability} | contrast ${d.dynamicContrast} | grammar ${d.patternGrammar})`);
+        }
+        const kin = x.alignment?.kinematics ?? x.kinematics;
+        if (kin) {
+          const gf = kin.geometricFlows;
+          const rs = kin.regimeShare;
+          console.log(`  hand kinematics: ${kin.kinematicsScore.toFixed(1)} / 100  (flow ${kin.flowScore} | chord/slur/split ${Math.round(rs.chord * 100)}/${Math.round(rs.slur * 100)}/${Math.round(rs.split * 100)}% | hidden anchors ${kin.hiddenAnchors.length} | asym strain ${kin.asymmetricStrain.toFixed(2)})`);
+          console.log(`  2K cyclic flows: linear ${gf.linearCount} (wrap ${gf.cyclicWrapLinearCount}) | parabolic ${gf.parabolicCount} | log ${gf.logarithmicCount} | parallel ${gf.parallelCount} (split-edge ${gf.splitEdgeParallelCount}) | coverage ${Math.round(gf.flowCoverage * 100)}%`);
+        }
+        if (x.mod) {
+          console.log(`  osu! mod self-check: ${x.mod.modScore.toFixed(1)} / 100${x.mod.syncScore !== null ? ` (beat-sync ${x.mod.syncScore.toFixed(1)})` : ''} | issues ${x.mod.issues.length} (${x.mod.fixableCount} fixable)`);
+        }
         if (x.windows.length) {
           console.log(`  ${sparkline(Float32Array.from(x.windows.map((w) => w.score)), 60)}  feel over time`);
         }
@@ -1348,7 +1425,8 @@ async function main() {
       const analysisOf = () => (stereo ? analyzeStereo(stereo[0], stereo[1], sr) : analyze(samples, sr));
       const audioFilename = basename(input);
       let lastStage = '';
-      const targetStars = num(a, 'stars');
+      const targetStars = num(a, 'msd') !== undefined ? msdToRebirth(num(a, 'msd')!) : num(a, 'stars');
+      const targetTol = num(a, 'tol') ?? num(a, 'tolerance');
       const timingPoints = typeof a.timing === 'string' ? loadMap(a.timing).timingPoints.filter((p) => p.uninherited) : undefined;
       if (timingPoints) console.log(`using the timing of ${a.timing} (${timingPoints.length} red line${timingPoints.length === 1 ? '' : 's'})`);
       const genOpts = {
@@ -1377,11 +1455,18 @@ async function main() {
         console.log(`sound direction: ${dir}${an.pan ? ` (stereo width ${stereoWidth(an).toFixed(2)})` : ' (mono)'}`);
         console.log(`searching for ${targetStars} stars...`);
         // best of several seeds by the quality score (--candidates N; 1 = one seed)
-        const r = generateBestOf(an, { ...genOpts, difficulty: a.difficulty ? diff : undefined, targetStars, tolerance: num(a, 'tolerance', 0.1) }, num(a, 'candidates', QR_CANDIDATES));
+        const r = generateBestOf(an, { ...genOpts, difficulty: a.difficulty ? diff : undefined, targetStars, tolerance: targetTol ?? 0.1 }, num(a, 'candidates', QR_CANDIDATES));
         map = r.map;
         if (!a.difficulty) map.metadata.set('Version', `${keys}K ${r.stars.toFixed(1)}* (auto)`);
         console.log(`got ${r.stars.toFixed(2)} stars (${r.difficulty}, density ${r.density.toFixed(2)}${r.intensity > 1 ? `, intensity ${r.intensity.toFixed(2)}` : ''}; ${r.tries} tries)`);
         if (!r.reached) console.log(`  ${r.stars < targetStars ? `this song cannot go higher cleanly at ${keys}K (around ${r.stars.toFixed(1)} stars max); try more keys or a rate change` : 'could not go lower'}`);
+      } else if (a['align-rerank']) {
+        const an = analysisOf();
+        const baseSeed = genOpts.seed ?? 12345;
+        const cands = [0, 101, 202].map((off) => ({ map: generateFromAnalysis(an, { ...genOpts, seed: baseSeed + off }) }));
+        const picked = rerankForTourneyAlignment(cands);
+        map = picked.best.map;
+        console.log(`align-rerank: picked candidate #${picked.index + 1}/3 (${picked.report.alignmentScore.toFixed(1)} / 100 · ${picked.report.band}; scores [${picked.scores.map((s) => s.toFixed(1)).join(', ')}])`);
       } else map = generateFromAnalysis(analysisOf(), genOpts);
       printInfo(map);
       printFeel(map);
