@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.10.0 — 2026-12-02
 
 - **Quality-gated LoRA datasets.** `maniamap lora-dataset` takes `--min-feel`, `--min-align`, `--min-kinematics`, `--min-flow`, `--min-mod`, `--min-sync`, `--min-ranked-sim`, `--min-msd` and `--max-msd`, and keeps only the charts whose multi-metric scores meet them. The scores are the same as `maniamap feel --batch-csv` (`src/analysis/qualitygate.ts`). `--scores feel.csv` reuses a batch run instead of rescoring. Converted and LN copies are made only from charts that passed, and unmeasured scores fail closed. Every decision and its reasons go to `quality-report.csv`. `--dry-run` gates without the AI install. `feel --batch-csv` output is byte-identical to before.
 - **Song genre classification, per-section difficulty ceilings, inter-section relationship modeling & anti-overstuffing ("anti-Tera") across 1K–18K.**
