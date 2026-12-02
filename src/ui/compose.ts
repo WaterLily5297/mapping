@@ -21,7 +21,7 @@ import { SYNC_LEAD_MS } from '../automap/sounddriven';
 import { songSections, suggestPriority, type SongSection } from '../automap/songmap';
 import { feelOf } from '../analysis/feel';
 import { PATTERN_INFO } from '../analysis/patterns';
-import { parseOsu, getKeys, type Note, type Beatmap } from '../core/beatmap';
+import { parseOsu, getKeys, writeOsu, cloneBeatmap, osuFileName, type Note, type Beatmap } from '../core/beatmap';
 import { redLines } from '../core/timing';
 import { mergeRange } from '../tools/timingedit';
 import type { SongTrack } from './sourcespanel';
@@ -30,6 +30,8 @@ import { musicRole } from '../automap/musicchart';
 import { hasLaneModel } from '../automap/learnedlanes';
 import type { ComposeOptions } from './composeworker';
 import { drawPreviewTimeline } from './previewtimeline';
+import { setupWorkbench } from './workbench';
+import { forkPlayableDraft, playabilityIssues, type DraftResult } from '../analysis/playabledraft';
 import type { VibeResult, VibeSound } from '../automap/vibemapping';
 import type { CentreRule, VibeInput, VibeTrace } from '../vibe';
 
@@ -451,6 +453,8 @@ export function initCompose(d: ComposeDeps) {
     vibe2?: { trace: VibeTrace };
     /** True for strict Vibe Mapping modes (never mutated by normal-mode auto-fixes/sync lead) */
     strict?: boolean;
+    /** Playable draft forked from a Strict v2 preview (NOT strict; Strict v2 stays as generated) */
+    draft?: DraftResult & { from: VibeTrace };
   };
   type Generated = GenResult & { notes: Note[]; keys: number; targetStars: number; music: MusicMap | null; lead: number };
 
@@ -517,7 +521,9 @@ export function initCompose(d: ComposeDeps) {
 
   const timeline = $('gen-timeline');
   let preview: { notes: Note[]; sc: { lo: number; hi: number }; instruments: boolean; lead: number; strict?: boolean; trace?: VibeTrace } | null = null;
-  let compareSlot: { v2?: Generated; v1?: Generated; ranked?: Generated; active: 'v2' | 'v1' | 'ranked' } = { active: 'v2' };
+  type CompareKey = 'v2' | 'v1' | 'ranked' | 'draft';
+  let compareSlot: { v2?: Generated; v1?: Generated; ranked?: Generated; draft?: Generated; active: CompareKey } = { active: 'v2' };
+  const workbench = setupWorkbench({ audio: d.audio, seek: (ms) => ed.seek(ms), fmtTime: d.fmtTime, status: d.status });
   let previewRequest = 0;
 
   const clearPreview = () => {
@@ -530,6 +536,12 @@ export function initCompose(d: ComposeDeps) {
     timeline.style.setProperty('--preview-cursor-visible', 'hidden');
     const ds = $('vibe-diff-summary'); if (ds) ds.hidden = true;
     const dl = $('vibe-diff-list'); if (dl) { dl.hidden = true; dl.replaceChildren(); }
+    workbench.clear();
+    $('vibe-cmp-draft').hidden = true;
+    $('draft-save').hidden = true;
+    $('draft-note').textContent = '';
+    $('draft-log').hidden = true;
+    $('draft-log').replaceChildren();
   };
 
   const describeVibe2 = (tr: VibeTrace) => {
@@ -540,7 +552,13 @@ export function initCompose(d: ComposeDeps) {
       + `${s.centred} centred (${pctC}%, ${s.trueCentred} true-center, ${s.lowConfidencePan} low-conf) → ${centre}${s.mono ? ' [MONO]' : ''}; `
       + `${s.blocked ? `${s.blocked} collision${s.blocked === 1 ? '' : 's'} logged` : 'no collisions'}`;
   };
-  const describe = (x: GenResult) => x.vibe2 ? describeVibe2(x.vibe2.trace) : x.vibe ? describeVibe(x.vibe.report, x.notes?.length ?? 0, x.stars) : `${x.notes?.length ?? 0} notes (★ ${x.stars.toFixed(2)} for these notes alone), direction kept ${x.report.directionSteps ? Math.round((x.report.directionKept / x.report.directionSteps) * 100) : 100}%`;
+  const describeDraft = (x: NonNullable<GenResult['draft']>) => {
+    const s = x.stats;
+    return `Playable draft (NOT strict; forked from Strict v2, which stays as generated): ${s.draftNotes} notes from ${s.strictNotes} Strict notes; `
+      + `${s['jack-moved']} jacks moved, ${s['jack-dropped']} left out, ${s['release-shortened']} holds shortened, ${s['hold-to-tap']} holds to taps`
+      + `${s['blocked-rehomed'] + s['blocked-skipped'] ? `, ${s['blocked-rehomed']} collided sounds placed (${s['blocked-skipped']} without a free lane)` : ''}`;
+  };
+  const describe = (x: GenResult) => x.draft ? describeDraft(x.draft) : x.vibe2 ? describeVibe2(x.vibe2.trace) : x.vibe ? describeVibe(x.vibe.report, x.notes?.length ?? 0, x.stars) : `${x.notes?.length ?? 0} notes (★ ${x.stars.toFixed(2)} for these notes alone), direction kept ${x.report.directionSteps ? Math.round((x.report.directionKept / x.report.directionSteps) * 100) : 100}%`;
   const describeVibe = (s: VibeResult['report'], notes: number, stars: number) => {
     const K = s.perLane.length;
     const centre = K % 2 ? `lane ${(K + 1) / 2}` : `lane ${K / 2}, left of the centre (no middle lane in ${K}K)`;
@@ -557,11 +575,14 @@ export function initCompose(d: ComposeDeps) {
     const rows: { t: number; text: string }[] = [];
     const usedB = new Set<number>();
     for (const na of a.notes) {
-      let best = -1, bestDt = 25;
+      // nearest start within 25 ms; at equal distance the same lane wins, so unchanged chords match themselves
+      let best = -1, bestCost = Infinity;
       for (let j = 0; j < b.notes.length; j++) {
         if (usedB.has(j)) continue;
         const dt = Math.abs(b.notes[j].time - na.time);
-        if (dt <= bestDt) { bestDt = dt; best = j; }
+        if (dt > 25) continue;
+        const cost = dt * 2 + (b.notes[j].column === na.column ? 0 : 1);
+        if (cost < bestCost) { bestCost = cost; best = j; }
       }
       if (best < 0) continue;
       usedB.add(best);
@@ -592,17 +613,19 @@ export function initCompose(d: ComposeDeps) {
   };
 
   const updateCompareButtons = () => {
-    for (const [id, k] of [['vibe-cmp-v2', 'v2'], ['vibe-cmp-v1', 'v1'], ['vibe-cmp-ranked', 'ranked']] as const) {
+    for (const [id, k] of [['vibe-cmp-v2', 'v2'], ['vibe-cmp-v1', 'v1'], ['vibe-cmp-ranked', 'ranked'], ['vibe-cmp-draft', 'draft']] as const) {
       const el = $(id);
       if (el) el.classList.toggle('on', compareSlot.active === k);
     }
   };
 
   const showPreview = (r: Generated, sc: { lo: number; hi: number }) => {
-    preview = { notes: r.notes, sc, instruments: r.instruments, lead: r.lead, strict: r.strict, trace: r.vibe2?.trace };
+    const trace = r.vibe2?.trace ?? r.draft?.from;
+    preview = { notes: r.notes, sc, instruments: r.instruments, lead: r.lead, strict: r.strict, trace };
     scope = sc;
     ed.ghostNotes = r.notes;
-    if (r.vibe2) { compareSlot.v2 = r; compareSlot.active = 'v2'; }
+    if (r.draft) { compareSlot.draft = r; compareSlot.active = 'draft'; }
+    else if (r.vibe2) { compareSlot.v2 = r; compareSlot.active = 'v2'; }
     else if (r.vibe) { compareSlot.v1 = r; compareSlot.active = 'v1'; }
     else { compareSlot.ranked = r; compareSlot.active = 'ranked'; }
     updateCompareButtons();
@@ -610,7 +633,10 @@ export function initCompose(d: ComposeDeps) {
     drawPreviewTimeline(timeline, sc, r.notes, r.keys, r.targetStars, r.music, d.fmtTime, (time) => {
       ed.seek(Math.max(0, time));
       if (!d.audio.playing) void d.audio.toggle().catch((err: Error) => d.status(err.message));
-    }, r.vibe?.sounds, r.vibe2?.trace);
+    }, r.vibe?.sounds, trace, (ev) => workbench.selectEvent(ev));
+    workbench.setPreview(sc, trace ?? null, r.keys);
+    $('vibe-cmp-draft').hidden = !compareSlot.draft;
+    $('draft-save').hidden = !compareSlot.draft;
     const j325 = $('vibe-jump-325'), j346 = $('vibe-jump-346'), expBtn = $('vibe-export-json');
     if (j325) j325.hidden = (d.audio.durationMs || 0) < 205170;
     if (j346) j346.hidden = (d.audio.durationMs || 0) < 226000;
@@ -618,12 +644,13 @@ export function initCompose(d: ComposeDeps) {
     drawBar();
   };
 
-  const switchCompare = async (target: 'v2' | 'v1' | 'ranked') => {
+  const switchCompare = async (target: CompareKey) => {
     const sc = preview?.sc ?? scopeFor($<HTMLSelectElement>('gen-scope').value);
     if (!sc || !d.audio.samples) return;
     const base = compareSlot.v2 ?? compareSlot.v1 ?? compareSlot.ranked;
     try {
       let chosen = compareSlot[target];
+      if (!chosen && target === 'draft') return;
       if (!chosen) {
         const keys = getKeys(ed.map);
         if (target === 'v2') chosen = buildVibeV2Generated(await runVibeV2(sc), keys, sc);
@@ -648,6 +675,68 @@ export function initCompose(d: ComposeDeps) {
   $('vibe-cmp-v2')?.addEventListener('click', () => { void switchCompare('v2'); });
   $('vibe-cmp-v1')?.addEventListener('click', () => { void switchCompare('v1'); });
   $('vibe-cmp-ranked')?.addEventListener('click', () => { void switchCompare('ranked'); });
+  $('vibe-cmp-draft').addEventListener('click', () => { void switchCompare('draft'); });
+
+  // ------------------------------------------------------------------ Strict-to-Playable draft fork
+  // A separate copy: Strict v2's notes and trace are read, never changed, and stay the reference.
+  const draftOptions = () => ({
+    minJackMs: Math.max(0, Number($<HTMLInputElement>('draft-jack').value) || 0),
+    minReleaseGapMs: Math.max(0, Number($<HTMLInputElement>('draft-gap').value) || 0),
+    maxLaneShift: Math.max(0, Math.round(Number($<HTMLInputElement>('draft-shift').value) || 0)),
+    rehomeBlocked: $<HTMLInputElement>('draft-rehome').checked,
+  });
+  const renderDraftLog = (x: NonNullable<GenResult['draft']>) => {
+    const log = $('draft-log');
+    const shown = x.changes.slice(0, 400);
+    log.replaceChildren(...shown.map((c) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = `${d.fmtTime(c.timeMs)} · ${c.kind} · lane ${c.fromLane + 1}${c.toLane !== undefined ? ` → ${c.toLane + 1}` : ''} · ${c.detail}`;
+      b.addEventListener('click', () => ed.seek(Math.max(0, c.timeMs - 200)));
+      return b;
+    }));
+    if (x.changes.length > shown.length) { const more = document.createElement('span'); more.textContent = `… ${x.changes.length - shown.length} more`; log.append(more); }
+    log.hidden = !x.changes.length;
+  };
+  $('draft-fork').addEventListener('click', () => {
+    const strict = compareSlot.v2;
+    const tr = strict?.vibe2?.trace;
+    const sc = preview?.sc;
+    if (!strict || !tr || !sc) { $('draft-note').textContent = 'Preview with Strict v2 first: the draft is forked from it.'; return; }
+    const opts = draftOptions();
+    const blocked = tr.events
+      .filter((e) => e.status === 'blocked' && e.startMs >= sc.lo && e.startMs <= sc.hi)
+      .map((e) => ({ id: e.id, timeMs: e.startMs, endMs: e.endMs, lane: e.lane, pan: e.stereo.pan }));
+    const res = forkPlayableDraft(strict.notes, strict.keys, opts, blocked, tr.settings.holdFromMs);
+    const draft: Generated = {
+      ...strict, name: 'Playable draft', strict: true, vibe2: undefined, osu: '',
+      notes: res.notes, draft: { ...res, from: tr },
+      report: { ...strict.report, chosen: res.notes.length, dropped: res.stats['jack-dropped'] },
+    };
+    compareSlot.draft = draft;
+    const before = playabilityIssues(strict.notes, strict.keys, opts.minJackMs, opts.minReleaseGapMs);
+    const after = playabilityIssues(res.notes, strict.keys, opts.minJackMs, opts.minReleaseGapMs);
+    showPreview(draft, sc);
+    renderCompareDiff(strict, draft);
+    renderDraftLog(draft.draft!);
+    $('draft-note').textContent = `${res.changes.length} change${res.changes.length === 1 ? '' : 's'} from Strict v2. Same-lane jacks under ${opts.minJackMs} ms: ${before.jacks} → ${after.jacks}; tight releases: ${before.tightReleases} → ${after.tightReleases}; overlaps: ${before.overlaps} → ${after.overlaps}. Strict v2 is unchanged (switch back with "Strict v2").`;
+  });
+  $('draft-save').addEventListener('click', () => {
+    const x = compareSlot.draft, sc = preview?.sc;
+    if (!x || !sc) return;
+    const wholeSong = sc.lo <= 1 && sc.hi >= (d.audio.durationMs || sc.hi) - 5;
+    const base = cloneBeatmap(ed.map);
+    const map = wholeSong ? { ...base, notes: x.notes.map((n) => ({ ...n })) } : mergeRange(base, { ...base, notes: x.notes } as Beatmap, Math.round(sc.lo), Math.round(sc.hi), 4, { exactHolds: true }).map;
+    map.metadata = new Map(map.metadata);
+    map.metadata.set('Version', `${map.metadata.get('Version') || `${x.keys}K`} (Playable draft)`);
+    map.metadata.set('BeatmapID', '0');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([writeOsu(map)], { type: 'text/plain' }));
+    a.download = osuFileName(map);
+    a.click();
+    URL.revokeObjectURL(a.href);
+    d.status(`Saved the playable draft as a new difficulty (${map.metadata.get('Version')}). The open chart is unchanged.`);
+  });
   $('vibe-jump-325')?.addEventListener('click', () => { ed.seek(205170); });
   $('vibe-jump-346')?.addEventListener('click', () => { ed.seek(226000); });
   $('vibe-export-json')?.addEventListener('click', () => {
@@ -676,7 +765,8 @@ export function initCompose(d: ComposeDeps) {
     try {
       const result = preview ?? (await generate(sc))?.[0];
       if (!result?.notes) return;
-      apply(result.notes, sc, `Regenerated ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, result.instruments, result.lead, !!result.strict);
+      const label = `Regenerated ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}${preview && compareSlot.active === 'draft' ? ' (playable draft, not strict)' : ''}`;
+      apply(result.notes, sc, label, result.instruments, result.lead, !!result.strict);
       clearPreview(); drawBar();
     } catch (e) { d.status(`Generation failed: ${(e as Error).message}`); }
   });
@@ -922,6 +1012,7 @@ export function initCompose(d: ComposeDeps) {
       const inside = t >= lo && t < hi;
       timeline.style.setProperty('--preview-cursor-visible', inside ? 'visible' : 'hidden');
       if (inside) timeline.style.setProperty('--preview-cursor', `${(t - lo) * 100 / Math.max(1, hi - lo)}%`);
+      if (!d.audio.playing) workbench.repaint();
     }
   }, 250);
   let startMode: EditorMode = 'compose';

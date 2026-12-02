@@ -8,6 +8,11 @@
  * - The preview lists every sound, displays collisions, opens the per-event inspector on click,
  *   renders Stage-3 musical analysis segments, plays sounds & collisions on click, supports
  *   synced A/B comparison with Previous Vibe v1, and exports the full JSON trace.
+ * - Workbench: the synced spectrogram + stereo-pan strip render the song and every sound in view;
+ *   collision auditioning plays the blocked sound, the blocking note, both, and the mix in context,
+ *   records a verdict and exports it; the Strict-to-Playable draft fork (every key count) leaves no
+ *   same-lane problems, saves as a separate difficulty, and leaves Strict v2 byte-identical (its
+ *   exported trace before and after match, and the applied chart still equals the generator).
  */
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -16,6 +21,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { createBeatmap, getKeys, parseOsu, writeOsu } from '../../src/core/beatmap';
+import { playabilityIssues } from '../../src/analysis/playabledraft';
 import { findSounds, placeVibe } from '../../src/vibe';
 import { vibeTestSong, SR } from '../bench/vibe-song';
 
@@ -45,6 +51,12 @@ const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PAT
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 const errors: string[] = [];
 page.on('pageerror', (error) => errors.push(error.message));
+const download = async (selector: string) => {
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click(selector)]);
+  const chunks: Buffer[] = [];
+  for await (const chunk of await dl.createReadStream()) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks).toString();
+};
 const playing = async () => {
   await page.waitForFunction(() => document.querySelector('#play')!.textContent === '❚❚');
   await page.click('#play');
@@ -99,6 +111,9 @@ try {
       assert.match((await clashes.last().getAttribute('aria-label'))!, /lane 1 .*taken by a hold/);
       await clashes.last().click();
       await playing();
+      // picking a collision on the timeline selects it for auditioning
+      assert(await page.locator('#vibe-audition').isVisible(), 'audition panel opens on a collision marker');
+      assert.match((await page.textContent('#aud-title'))!, new RegExp(`^Collision ${want.trace.summary.blocked}/${want.trace.summary.blocked} at .*lane 1`));
       await page.click('#gen-sounds > summary');
 
       // Verify JSON trace export download
@@ -109,12 +124,64 @@ try {
       assert.equal(parsedTrace.engine, 'vibe2');
       assert.equal(parsedTrace.events.length, want.trace.events.length);
 
+      // Synced spectrogram + stereo-pan overlay
+      assert(await page.locator('#vibe-spectro').isVisible(), 'spectrogram shows for a Strict v2 preview');
+      const spec = await page.evaluate(() => {
+        const c = document.querySelector<HTMLCanvasElement>('#spec-canvas')!, g = c.getContext('2d')!;
+        const px = g.getImageData(0, 0, c.width, c.height).data;
+        let lit = 0;
+        for (let i = 0; i < px.length; i += 4) if (px[i] + px[i + 1] + px[i + 2] > 60) lit++;
+        return { cols: Number(c.dataset.cols), lit: lit / (px.length / 4), events: Number(document.querySelector<HTMLCanvasElement>('#spec-pan-strip')!.dataset.events) };
+      });
+      assert(spec.cols >= 200, `spectrogram columns ${spec.cols}`);
+      assert(spec.lit > 0.02, `spectrogram shows energy (${(spec.lit * 100).toFixed(1)}% lit)`);
+      assert.equal(spec.events, want.trace.events.filter((e) => e.status !== 'out-of-range').length, 'pan strip shows every sound in the scope');
+      await page.selectOption('#spec-mode', 'follow');
+      await page.click('#spec-canvas', { position: { x: 40, y: 40 } });
+      assert.match((await page.getAttribute('#spec-canvas', 'data-view'))!, /^\d+-\d+$/);
+      await page.selectOption('#spec-mode', 'scope');
+
+      // Collision auditioning
+      await page.click('#aud-next');
+      assert.match((await page.textContent('#aud-title'))!, /^Collision 1\//);
+      for (const [id, re] of [['#aud-blocked', /Auditioning blocked sound .*band-isolated/], ['#aud-blocker', /Auditioning blocking note/], ['#aud-ab', /blocking note, then blocked sound/], ['#aud-context', /the mix around both/]] as const) {
+        await page.click(id);
+        await page.locator('#aud-status').filter({ hasText: re }).waitFor({ timeout: 10000 });
+      }
+      await page.click('#aud-stop');
+      await page.click('[data-verdict="artifact"]');
+      assert(await page.locator('[data-verdict="artifact"].on').isVisible(), 'verdict marked');
+      const audit = JSON.parse(await download('#aud-export'));
+      assert.equal(audit.kind, 'maniamap-collision-audit');
+      assert.equal(audit.collisions.length, want.trace.summary.blocked);
+      assert.deepEqual(audit.collisions.filter((c: { verdict: string | null }) => c.verdict).map((c: { verdict: string }) => c.verdict), ['artifact']);
+
       // Verify A/B comparison with Previous Vibe v1 & diff summary, then switch back to v2
       await page.click('#vibe-cmp-v1');
       await page.locator('#vibe-diff-summary').waitFor({ state: 'visible', timeout: 60000 });
       assert.match((await page.textContent('#vibe-diff-summary'))!, /Diff \(Strict Vibe v2 vs Previous Vibe v1\)/);
       await page.click('#vibe-cmp-v2');
     }
+
+    // Strict-to-Playable draft fork: a separate copy; Strict v2 stays byte-identical
+    const traceBefore = await download('#vibe-export-json');
+    await page.click('#draft-fork');
+    await page.locator('#vibe-cmp-draft').waitFor({ state: 'visible' });
+    const draftNote = (await page.textContent('#draft-note'))!;
+    assert.match(draftNote, /overlaps: \d+ → 0\. Strict v2 is unchanged/, `${keys}K draft note: ${draftNote}`);
+    assert.match(draftNote, /jacks under 70 ms: \d+ → 0; tight releases: \d+ → 0/);
+    const draftDiff = (await page.textContent('#vibe-diff-summary'))!;
+    assert.match(draftDiff, /Diff \(Strict Vibe v2 vs Playable draft\)/);
+    if (/^0 changes/.test(draftNote)) assert.match(draftDiff, /lane diffs 0 · LN end diffs \(>=40ms\) 0$/, `${keys}K unchanged draft diffs as identical: ${draftDiff}`);
+    assert.match((await page.textContent('#gen-note'))!, /Playable draft \(NOT strict/);
+    if (keys === 4 || keys === 7 || keys === 18) {
+      const draftOsu = parseOsu(await download('#draft-save'));
+      assert.match(draftOsu.metadata.get('Version')!, /\(Playable draft\)$/);
+      assert.equal(getKeys(draftOsu), keys);
+      assert.deepEqual(playabilityIssues(draftOsu.notes, keys, 70, 40), { overlaps: 0, jacks: 0, tightReleases: 0 });
+    }
+    await page.click('#vibe-cmp-v2');
+    assert.equal(await download('#vibe-export-json'), traceBefore, `${keys}K Strict v2 trace unchanged by the draft fork`);
 
     await page.click('#gen-apply');
     await page.waitForFunction(() => /^Regenerated|^Generation failed/.test(document.querySelector('#status')!.textContent!), null, { timeout: 60000 });
