@@ -96,6 +96,18 @@ export function forkPlayableDraft(
   const out: Note[] = [];
   const last: (Note | null)[] = Array.from({ length: K }, () => null);
   const centre = (K - 1) / 2;
+  // Anatomical hand tracker (2 hands for 1K..10K; 4 hands = 2-player coop for 11K..18K)
+  const nHands = K > 10 ? 4 : 2;
+  const ergoHand = (c: number): number => {
+    if (K <= 1) return 0;
+    if (K <= 10) return c < Math.floor(K / 2) ? 0 : 1;
+    const pSplit = Math.floor(K / 2);
+    if (c < pSplit) return c < Math.floor(pSplit / 2) ? 0 : 1;
+    return (c - pSplit) < Math.floor((K - pSplit) / 2) ? 2 : 3;
+  };
+  const handUse = new Array<number>(nHands).fill(0);
+  let rowT = -Infinity;
+  let rowLanes: number[] = [];
 
   /** can `n` start in lane c at all; and if a hold there is in the way, can it be fixed by shortening */
   const fits = (c: number, t: number, allowFix: boolean): 'free' | 'fix-shorten' | 'fix-tap' | 'no' => {
@@ -119,25 +131,76 @@ export function forkPlayableDraft(
       changes.push({ kind: 'hold-to-tap', timeMs: p.time, fromLane: c, detail: `hold to ${was} ms became a tap (the next note at ${t} ms leaves no room for a ${o.minHoldMs} ms hold)` });
     }
   };
-  /** lanes by distance from c; ties go to the side the sound leans (pan), else towards the centre */
-  const neighbours = (c: number, pan?: number): number[] => {
+  const sameHandCountAtRow = (h: number) => rowLanes.reduce((s, col) => s + (ergoHand(col) === h ? 1 : 0), 0);
+  const hasActiveHoldOnHand = (h: number, t: number, skipCol: number) =>
+    last.some((p, col) => col !== skipCol && p !== null && p.endTime !== undefined && p.endTime > t + 4 && ergoHand(col) === h);
+  /** lanes by distance from c; blocked sounds with clear pan honour pan side first, otherwise prefer
+   *  the less-loaded hand without an active same-hand LN hold or 3-note same-hand overload */
+  const neighbours = (c: number, t: number, pan?: number): number[] => {
     const res: number[] = [];
     for (let d = 1; d <= o.maxLaneShift; d++) {
-      const lean = pan !== undefined && Math.abs(pan) > 1e-6 ? Math.sign(pan) : c < centre ? 1 : c > centre ? -1 : -1;
-      for (const s of [lean, -lean]) { const l = c + s * d; if (l >= 0 && l < K) res.push(l); }
+      const pair: number[] = [];
+      if (pan !== undefined && Math.abs(pan) > 1e-6) {
+        const lean = Math.sign(pan);
+        for (const s of [lean, -lean]) { const l = c + s * d; if (l >= 0 && l < K) pair.push(l); }
+      } else {
+        const lean = c < centre ? 1 : c > centre ? -1 : -1;
+        for (const s of [lean, -lean]) { const l = c + s * d; if (l >= 0 && l < K) pair.push(l); }
+        pair.sort((a, b) => {
+          const ha = ergoHand(a), hb = ergoHand(b);
+          const ovA = sameHandCountAtRow(ha) >= 2 ? 1 : 0, ovB = sameHandCountAtRow(hb) >= 2 ? 1 : 0;
+          if (ovA !== ovB) return ovA - ovB;
+          const holdA = hasActiveHoldOnHand(ha, t, a) ? 1 : 0, holdB = hasActiveHoldOnHand(hb, t, b) ? 1 : 0;
+          if (holdA !== holdB) return holdA - holdB;
+          if (Math.abs(handUse[ha] - handUse[hb]) > 0.25) return handUse[ha] - handUse[hb];
+          return 0;
+        });
+      }
+      res.push(...pair);
     }
     return res;
   };
 
   for (const w of work) {
     const n = w.note, c = n.column;
+    if (n.time - rowT > 2) {
+      for (let h = 0; h < nHands; h++) handUse[h] *= 0.94;
+      rowT = n.time;
+      rowLanes = [];
+    }
     // a note never shares an instant with another note in its lane; a hold's own end must fit before the next
     let lane = -1;
+    let moveReason = '';
     const own = fits(c, n.time, true);
-    if (own === 'free') lane = c;
+    const ownHand = ergoHand(c);
+    const ownOverload = K >= 4 && !w.blocked && sameHandCountAtRow(ownHand) >= 2;
+    const evenCentreSkew =
+      K >= 4 && K % 2 === 0 && !w.blocked && o.maxLaneShift >= 1 &&
+      c === Math.floor(K / 2) - 1 &&
+      handUse[ownHand] > handUse[ergoHand(c + 1)] + 2.0 &&
+      sameHandCountAtRow(ergoHand(c + 1)) < 2 &&
+      !hasActiveHoldOnHand(ergoHand(c + 1), n.time, c + 1) &&
+      fits(c + 1, n.time, false) === 'free';
+
+    if (evenCentreSkew) {
+      lane = c + 1;
+      moveReason = `even-K centre hand balance → lane ${lane + 1}`;
+    } else if (ownOverload && o.maxLaneShift >= 1) {
+      for (const l of neighbours(c, n.time, w.blocked?.pan)) {
+        if (ergoHand(l) !== ownHand && sameHandCountAtRow(ergoHand(l)) < 2 && fits(l, n.time, false) === 'free') {
+          lane = l;
+          moveReason = `3+ simultaneous notes on one hand → lane ${lane + 1}`;
+          break;
+        }
+      }
+      if (lane < 0) {
+        if (own === 'free') lane = c;
+        else if (own !== 'no') { applyFix(c, n.time, own); lane = c; }
+      }
+    } else if (own === 'free') lane = c;
     else if (own !== 'no' && !w.blocked) { applyFix(c, n.time, own); lane = c; }
     else {
-      for (const l of neighbours(c, w.blocked?.pan)) {
+      for (const l of neighbours(c, n.time, w.blocked?.pan)) {
         // moving a note must not shorten another one: only fully free lanes
         if (fits(l, n.time, false) === 'free') { lane = l; break; }
       }
@@ -150,12 +213,15 @@ export function forkPlayableDraft(
       changes.push({ kind: 'jack-dropped', timeMs: n.time, fromLane: c, detail: `${n.time - p.time} ms after the note at ${p.time} ms in lane ${c + 1}; no free lane within ${o.maxLaneShift}` });
       continue;
     } else if (lane !== c) {
-      const p = last[c]!;
-      changes.push({ kind: 'jack-moved', timeMs: n.time, fromLane: c, toLane: lane, detail: `${n.time - p.time} ms after the note at ${p.time} ms in lane ${c + 1} → lane ${lane + 1}` });
+      const p = last[c];
+      const detail = moveReason || `${n.time - (p?.time ?? n.time)} ms after the note at ${p?.time ?? n.time} ms in lane ${c + 1} → lane ${lane + 1}`;
+      changes.push({ kind: 'jack-moved', timeMs: n.time, fromLane: c, toLane: lane, detail });
     }
     n.column = lane;
     out.push(n);
     last[lane] = n;
+    rowLanes.push(lane);
+    handUse[ergoHand(lane)] += 1;
   }
 
   out.sort((a, b) => a.time - b.time || a.column - b.column);

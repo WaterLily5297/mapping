@@ -14,33 +14,33 @@
     "rhythmicCoherence",
     "peakFatigueSpike"
   ],
-  "bias": -0.8816,
+  "bias": -0.7511,
   "weights": [
-    -1.4634,
-    -0.0638,
-    -0.0822,
-    0.9313,
-    1.6882,
-    -0.5796,
-    -1.3019,
-    -1.2068,
-    -0.8958,
-    0.1293,
-    0.7406,
-    -0.2786
+    -1.3954,
+    -0.093,
+    -0.0225,
+    0.8411,
+    1.4492,
+    -0.6748,
+    -1.5419,
+    -1.1523,
+    -0.9795,
+    0.6519,
+    0.7508,
+    -0.3351
   ],
-  "scoreScale": 1.1545,
+  "scoreScale": 0.9986,
   "provenance": {
     "method": "self-supervised-pairwise-contrastive-random-init",
     "seed": 42,
     "epochs": 500,
     "learningRate": 0.6,
     "l2Reg": 0.015,
-    "trainPairs": 720,
-    "valPairs": 180,
+    "trainPairs": 2016,
+    "valPairs": 504,
     "trainGroups": 24,
     "valGroups": 6,
-    "valPairwiseAccuracy": 0.9833,
-    "valAuc": 0.9647
+    "valPairwiseAccuracy": 0.9722,
+    "valAuc": 0.9253
   }
 }

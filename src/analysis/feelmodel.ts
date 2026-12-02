@@ -158,33 +158,54 @@ interface Row {
 }
 
 /**
- * Assign each column to hand (0 = left, 1 = right) and anatomical finger index (0 = index/inner .. outer).
- * For odd key counts, the middle lane is a shared thumb assigned dynamically to the fresher hand.
+ * Static hand index for a column (0..1 for 1K..10K; 0..3 for 11K..18K 2-player / 4-hand coop).
+ */
+function staticHandOf(col: number, keys: number): number {
+  if (keys <= 1) return 0;
+  if (keys <= 10) return col < Math.floor(keys / 2) ? 0 : 1;
+  // 11K..18K: two players side-by-side (P1: 0..pSplit-1, P2: pSplit..keys-1), two hands each
+  const pSplit = Math.floor(keys / 2);
+  if (col < pSplit) {
+    const k1 = pSplit;
+    return col < Math.floor(k1 / 2) ? 0 : 1;
+  }
+  const c2 = col - pSplit;
+  const k2 = keys - pSplit;
+  return c2 < Math.floor(k2 / 2) ? 2 : 3;
+}
+
+/**
+ * Assign each column to hand (0..1 for 1K..10K; 0..3 for 11K..18K 4-hand coop) and anatomical
+ * finger index (0 = index/inner .. outer). For odd key counts (or odd player halves), the shared
+ * center thumb is assigned dynamically to the fresher hand of that player.
  */
 function assignHandAndFinger(
   col: number,
   keys: number,
-  handFatigue: [number, number],
-  activeHoldHands: [number, number],
-): { hand: 0 | 1; finger: number; isThumb: boolean } {
+  handFatigue: number[],
+  activeHoldHands: number[],
+): { hand: number; finger: number; isThumb: boolean } {
   if (keys <= 1) return { hand: 0, finger: 0, isThumb: false };
-  const half = Math.floor(keys / 2);
-  const odd = keys % 2 === 1;
-  if (odd && col === half) {
-    // Prefer the hand with lower combined fatigue + active LN hold burden
-    const loadL = handFatigue[0] + 0.6 * activeHoldHands[0];
-    const loadR = handFatigue[1] + 0.6 * activeHoldHands[1];
-    return { hand: loadL <= loadR ? 0 : 1, finger: 0, isThumb: true };
-  }
-  if (col < half) {
-    // Left hand: inner column (half - 1) is index (finger 0 or 1 if thumb present)
+  const assignTwoHand = (c: number, k: number, hBase: number): { hand: number; finger: number; isThumb: boolean } => {
+    const half = Math.floor(k / 2);
+    const odd = k % 2 === 1;
+    if (odd && c === half) {
+      const loadL = handFatigue[hBase] + 0.6 * activeHoldHands[hBase];
+      const loadR = handFatigue[hBase + 1] + 0.6 * activeHoldHands[hBase + 1];
+      return { hand: loadL <= loadR ? hBase : hBase + 1, finger: 0, isThumb: true };
+    }
+    if (c < half) {
+      const offset = odd ? 1 : 0;
+      return { hand: hBase, finger: offset + (half - 1 - c), isThumb: false };
+    }
+    const rStart = odd ? half + 1 : half;
     const offset = odd ? 1 : 0;
-    return { hand: 0, finger: offset + (half - 1 - col), isThumb: false };
-  }
-  // Right hand: inner column is index
-  const rStart = odd ? half + 1 : half;
-  const offset = odd ? 1 : 0;
-  return { hand: 1, finger: offset + (col - rStart), isThumb: false };
+    return { hand: hBase + 1, finger: offset + (c - rStart), isThumb: false };
+  };
+  if (keys <= 10) return assignTwoHand(col, keys, 0);
+  const pSplit = Math.floor(keys / 2);
+  if (col < pSplit) return assignTwoHand(col, pSplit, 0);
+  return assignTwoHand(col - pSplit, keys - pSplit, 2);
 }
 
 function buildRows(notes: Note[]): Row[] {
@@ -249,14 +270,16 @@ export function extractFeelFeatures(
     };
   }
 
-  // Biomechanical state trackers
+  // Biomechanical state trackers (2 hands for 1K..10K; 4 hands = 2-player coop for 11K..18K)
+  const nHands = K > 10 ? 4 : 2;
+  const handLabel = (h: number) => (nHands === 2 ? (h === 0 ? 'L' : 'R') : ['P1-L', 'P1-R', 'P2-L', 'P2-R'][h] ?? 'R');
   const colLastHit = new Float64Array(K).fill(-1e9);
   const colFatigue = new Float64Array(K);
   const colHoldEnd = new Float64Array(K).fill(-1e9);
-  const handFatigue: [number, number] = [0, 0];
-  const handLastHit: [number, number] = [-1e9, -1e9];
-  const handLastFinger: [number, number] = [-1, -1];
-  const handLastDir: [number, number] = [0, 0];
+  const handFatigue = new Array<number>(nHands).fill(0);
+  const handLastHit = new Array<number>(nHands).fill(-1e9);
+  const handLastFinger = new Array<number>(nHands).fill(-1);
+  const handLastDir = new Array<number>(nHands).fill(0);
 
   const TAU_FINGER_MS = 240;
   const TAU_HAND_MS = 320;
@@ -323,24 +346,22 @@ export function extractFeelFeatures(
         colFatigue[c] *= Math.exp(-dtRow / TAU_FINGER_MS);
       }
     }
-    handFatigue[0] *= Math.exp(-dtRow / TAU_HAND_MS);
-    handFatigue[1] *= Math.exp(-dtRow / TAU_HAND_MS);
+    for (let h = 0; h < nHands; h++) handFatigue[h] *= Math.exp(-dtRow / TAU_HAND_MS);
 
     // Count currently active holds per hand BEFORE processing this row's new notes
-    const activeHoldCols: [number[], number[]] = [[], []];
+    const activeHoldCols: number[][] = Array.from({ length: nHands }, () => []);
     for (let c = 0; c < K; c++) {
       if (colHoldEnd[c] > r.t + 4) {
-        const half = Math.floor(K / 2);
-        const h: 0 | 1 = c < half ? 0 : 1;
+        const h = staticHandOf(c, K);
         activeHoldCols[h].push(c);
       }
     }
-    const activeHoldCounts: [number, number] = [activeHoldCols[0].length, activeHoldCols[1].length];
-    winHeld[wi] += activeHoldCounts[0] + activeHoldCounts[1];
+    const activeHoldCounts = activeHoldCols.map((a) => a.length);
+    winHeld[wi] += activeHoldCounts.reduce((s, v) => s + v, 0);
 
     // Assign each note in the row to hand & finger
-    const rowHands: (0 | 1)[] = [];
-    const rowFingersByHand: [number[], number[]] = [[], []];
+    const rowHands: number[] = [];
+    const rowFingersByHand: number[][] = Array.from({ length: nHands }, () => []);
     let rowHandsMask = 0;
     let rowJackStrain = 0;
     let rowLnStrain = 0;
@@ -355,7 +376,8 @@ export function extractFeelFeatures(
       rowHands.push(hand);
       rowFingersByHand[hand].push(finger);
       rowHandsMask |= 1 << hand;
-      if (hand === 0) {
+      // Left-side vs right-side balance (for 4-hand coop: P1-L+P2-L vs P1-R+P2-R)
+      if (hand % 2 === 0) {
         winLeft[wi] += 1;
         totalLeft += 1;
       } else {
@@ -414,7 +436,7 @@ export function extractFeelFeatures(
             timeMs: Math.round(r.t),
             severity: +Math.min(1, holdPen / 3.5).toFixed(2),
             kind: 'ln-independence',
-            detail: `hand ${hand === 0 ? 'L' : 'R'} tap while holding ${heldSameHand} LN(s) (Δt=${Math.round(dtHand)} ms)`,
+            detail: `hand ${handLabel(hand)} tap while holding ${heldSameHand} LN(s) (Δt=${Math.round(dtHand)} ms)`,
           });
         }
       }
@@ -423,8 +445,7 @@ export function extractFeelFeatures(
       for (let k = relPtr; k < releaseEvents.length && releaseEvents[k].t <= r.t + 80; k++) {
         const rel = releaseEvents[k];
         if (rel.col === c) continue;
-        const relHalf = Math.floor(K / 2);
-        const relHand: 0 | 1 = rel.col < relHalf ? 0 : 1;
+        const relHand = staticHandOf(rel.col, K);
         if (relHand !== hand) continue;
         const gap = Math.abs(rel.t - r.t);
         if (gap >= 12 && gap <= 75) {
@@ -446,15 +467,14 @@ export function extractFeelFeatures(
     // 4. Cross-hand alternation, adjacent roll/trill fluidity, and multi-K stretches
     if (i > 0 && dtRow <= 500) {
       const speedW = clamp(180 / Math.max(45, dtRow), 0.25, 2.0);
-      // Clean hand alternation: previous row was strictly one hand, current is strictly the opposite hand
-      const cleanAlt =
-        (prevHandsMask === 1 && rowHandsMask === 2) || (prevHandsMask === 2 && rowHandsMask === 1);
-      if (cleanAlt && r.cols.length <= 2) {
+      // Clean hand alternation: previous row and current row use disjoint active hand sets
+      const cleanAlt = prevHandsMask !== 0 && rowHandsMask !== 0 && (prevHandsMask & rowHandsMask) === 0;
+      if (cleanAlt && r.cols.length <= (nHands === 4 ? 4 : 2)) {
         altFlowAcc += w * Math.min(1.5, speedW);
       }
 
       // Per-hand finger transitions (rolls vs awkward stretches)
-      for (const h of [0, 1] as const) {
+      for (let h = 0; h < nHands; h++) {
         const fs = rowFingersByHand[h];
         if (!fs.length) continue;
         const dtHand = Math.max(25, r.t - handLastHit[h]);
@@ -468,7 +488,7 @@ export function extractFeelFeatures(
               timeMs: Math.round(r.t),
               severity: +Math.min(1, clump / 3).toFixed(2),
               kind: 'hand-overload',
-              detail: `${fs.length} simultaneous notes on ${h === 0 ? 'L' : 'R'} hand`,
+              detail: `${fs.length} simultaneous notes on ${handLabel(h)} hand`,
             });
           }
         }
@@ -492,7 +512,7 @@ export function extractFeelFeatures(
                 timeMs: Math.round(r.t),
                 severity: +Math.min(1, str / 2.5).toFixed(2),
                 kind: 'awkward-stretch',
-                detail: `${h === 0 ? 'L' : 'R'} hand finger skip (Δf=${adf}) in ${Math.round(dtHand)} ms`,
+                detail: `${handLabel(h)} hand finger skip (Δf=${adf}) in ${Math.round(dtHand)} ms`,
               });
             }
             handLastDir[h] = Math.sign(df);
@@ -505,7 +525,7 @@ export function extractFeelFeatures(
         handLastFinger[h] = fs[fs.length - 1];
       }
     } else {
-      for (const h of [0, 1] as const) {
+      for (let h = 0; h < nHands; h++) {
         const fs = rowFingersByHand[h];
         if (fs.length) {
           handLastHit[h] = r.t;
@@ -685,9 +705,28 @@ export type CorruptionKind =
 export function corruptChartForContrast(map: Beatmap, kind: CorruptionKind, seed = 1): Beatmap {
   const out = cloneBeatmap(map);
   const K = Math.max(1, getKeys(out));
-  if (K < 2 || out.notes.length < 4) return out;
+  if (out.notes.length < 4) return out;
   const rand = rng(seed);
   const notes = sortNotes(out.notes);
+  if (K === 1) {
+    // 1K single-lane corruption: compress adjacent notes into pathological 45-65 ms micro-jacks
+    if (kind === 'micro-jack-inject' || kind === 'broken-alternation' || kind === 'column-shuffle') {
+      for (let i = 1; i < notes.length; i += 2) {
+        const dt = notes[i].time - notes[i - 1].time;
+        if (dt > 85) {
+          const prevEnd = notes[i - 1].endTime ?? notes[i - 1].time;
+          const t = Math.max(prevEnd + 15, notes[i - 1].time + 50 + Math.floor(rand() * 15));
+          if (t < notes[i].time) {
+            const len = notes[i].endTime !== undefined ? notes[i].endTime! - notes[i].time : 0;
+            notes[i].time = t;
+            if (len > 0) notes[i].endTime = t + len;
+          }
+        }
+      }
+    }
+    out.notes = sortNotes(notes);
+    return out;
+  }
   const half = Math.floor(K / 2);
 
   // Group into rows
@@ -721,11 +760,10 @@ export function corruptChartForContrast(map: Beatmap, kind: CorruptionKind, seed
       }
     }
   } else if (kind === 'broken-alternation') {
-    // Force ~88% of notes onto one hand to destroy alternation and create severe hand imbalance
+    // Force ~88% of notes onto same-side hands (all left hands or all right hands) to destroy
+    // alternation and create severe L/R hand imbalance across both 2-hand (2K..10K) and 4-hand (11K..18K)
     const heavyRight = rand() < 0.5;
-    const handCols = heavyRight
-      ? Array.from({ length: K - half }, (_, i) => half + i)
-      : Array.from({ length: Math.max(1, half) }, (_, i) => i);
+    const handCols = Array.from({ length: K }, (_, i) => i).filter((c) => (staticHandOf(c, K) % 2 === 1) === heavyRight);
     for (let i = 0; i < rows.length; i++) {
       if (rand() < 0.88) {
         const used = new Set<number>();
@@ -745,11 +783,11 @@ export function corruptChartForContrast(map: Beatmap, kind: CorruptionKind, seed
       for (const n of rows[i]) {
         const nextT = nextInCol.get(n.column) ?? (n.time + 1000);
         // Find a same-hand tap 120..500 ms later and terminate LN 35 ms off from it
-        const h = n.column < half ? 0 : 1;
+        const h = staticHandOf(n.column, K);
         for (let j = i + 1; j < Math.min(rows.length, i + 6); j++) {
           const dt = rows[j][0].time - n.time;
           if (dt < 120 || dt > 500) continue;
-          const sameHandTap = rows[j].some((m) => m.column !== n.column && (m.column < half ? 0 : 1) === h);
+          const sameHandTap = rows[j].some((m) => m.column !== n.column && staticHandOf(m.column, K) === h);
           if (sameHandTap) {
             const end = Math.round(rows[j][0].time + 35);
             if (end < nextT - 25 && end > n.time + 80) {
@@ -763,11 +801,11 @@ export function corruptChartForContrast(map: Beatmap, kind: CorruptionKind, seed
     }
   } else if (kind === 'awkward-stretch') {
     // Force outer-to-inner same-hand stretches (e.g., pinky-to-index skips) and same-hand clumps
-    const leftCols = Array.from({ length: Math.max(1, half) }, (_, i) => i);
-    const rightCols = Array.from({ length: Math.max(1, K - half) }, (_, i) => half + i);
+    const nH = K > 10 ? 4 : 2;
+    const pools = Array.from({ length: nH }, (_, h) => Array.from({ length: K }, (_, c) => c).filter((c) => staticHandOf(c, K) === h));
     for (let i = 0; i < rows.length; i++) {
-      const useLeft = Math.floor(i / 4) % 2 === 0;
-      const pool = useLeft ? leftCols : rightCols;
+      const pool = pools[Math.floor(i / 4) % pools.length];
+      if (!pool.length) continue;
       const a = pool[0], b = pool[pool.length - 1];
       const used = new Set<number>();
       for (let j = 0; j < rows[i].length; j++) {

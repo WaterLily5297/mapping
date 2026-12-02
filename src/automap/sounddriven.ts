@@ -205,6 +205,18 @@ export function _build(atk: Attack[], weights: number[], pos: number[], threshol
   /** the hold sounding in each lane (a new attack may end it early: the new sound matters more than the old one's tail) */
   const laneHold: (Note | null)[] = new Array(K).fill(null);
   const lastOf = new Map<string, { lane: number; pos: number; pitch: number; time: number }>();
+  // Anatomical hand model (2 hands for 1K..10K; 4 hands = 2-player coop for 11K..18K)
+  const nHands = K > 10 ? 4 : 2;
+  const ergoHand = (c: number): number => {
+    if (K <= 1) return 0;
+    if (K <= 10) return c < Math.floor(K / 2) ? 0 : 1;
+    const pSplit = Math.floor(K / 2);
+    if (c < pSplit) return c < Math.floor(pSplit / 2) ? 0 : 1;
+    return (c - pSplit) < Math.floor((K - pSplit) / 2) ? 2 : 3;
+  };
+  const handUse = new Array<number>(nHands).fill(0);
+  const handLastCol = new Array<number>(nHands).fill(-1);
+  const handLastT = new Array<number>(nHands).fill(-Infinity);
   let moved = 0, dropped = 0, trimmed = 0, chords = 0, holds = 0, dirKept = 0, dirSteps = 0, snapped = 0, wraps = 0, cut = 0;
   const snapper = makeSnapper(o);
   for (const i of taken) {
@@ -234,27 +246,66 @@ export function _build(atk: Attack[], weights: number[], pos: number[], threshol
     // accent (0..1, from the search): the strongest sounds get one more note, then the strong ones
     const extra = (weights[i] > 0.92 ? 1 : 0) + (accent > 0 && weights[i] > 1 - 0.45 * accent ? 1 : 0) + (accent > 0.66 && weights[i] > 0.8 ? 1 : 0);
     const size = Math.max(1, Math.min(lim.maxChord, layered + extra - (weights[i] < 0.5 ? 1 : 0)));
-    // lanes: the sound's lane first, then outwards; low bands to the left of it, high to the right
+    // Build chord targets: anchor on `lane` for Sound Direction, then balance remaining voices across hands
+    const handCap = K <= 3 ? K : Math.max(2, Math.ceil(size / nHands));
     const want: number[] = [lane];
-    for (let d = 1; want.length < size && d < K; d++) {
-      const lowFirst = a.band >= 2;
-      for (const c of lowFirst ? [lane - d, lane + d] : [lane + d, lane - d]) if (c >= 0 && c < K && want.length < size) want.push(c);
+    const handCountIn = (arr: number[], h: number) => arr.reduce((s0, c) => s0 + (ergoHand(c) === h ? 1 : 0), 0);
+    const lowFirst = a.band >= 2;
+    const mirror = K - 1 - lane;
+    while (want.length < size) {
+      let bestC = -1;
+      let bestCost = Infinity;
+      for (let c = 0; c < K; c++) {
+        if (want.includes(c)) continue;
+        const h = ergoHand(c);
+        const hc = handCountIn(want, h);
+        const capPen = hc >= handCap ? 50 : 0;
+        // Prefer opposite/lighter hand for 2nd+ chord voice so chords split cleanly across hands
+        const sameHandPen = hc * 6 + handUse[h] * 1.5;
+        const prefAnchor = hc === 0 ? mirror : lane;
+        const dist = Math.abs(c - prefAnchor) / Math.max(1, K - 1);
+        const sideBias = (lowFirst ? c < lane : c > lane) ? -0.15 : 0;
+        const cost = capPen + sameHandPen + dist * 2 + sideBias;
+        if (cost < bestCost) { bestCost = cost; bestC = c; }
+      }
+      if (bestC < 0) break;
+      want.push(bestC);
     }
     // playability: a lane is free if no hold covers t and its last note is jackMs ago (a repeat of the same sound may be a little closer)
     const placed: number[] = [];
+    const ergoCost = (x: number, ref: number) => {
+      const h = ergoHand(x);
+      const hc = handCountIn(placed, h);
+      let cost = Math.abs(x - ref);
+      if (K >= 4 && hc >= handCap) cost += 40;
+      else if (K >= 4 && hc >= 2 && size <= nHands * 2) cost += 12;
+      // Hand balance & LN hold-tap comfort
+      const totH = handUse.reduce((s0, v) => s0 + v, 0) + 1;
+      cost += (handUse[h] / totH - 1 / nHands) * 4;
+      const heldSameHand = laneHold.some((lh, col) => lh && lh.endTime !== undefined && lh.endTime > t + 4 && col !== x && ergoHand(col) === h);
+      if (heldSameHand) cost += 3;
+      // Finger locality on multi-K
+      if (K >= 5 && handLastCol[h] >= 0) {
+        const dtH = t - handLastT[h];
+        const df = Math.abs(x - handLastCol[h]);
+        if (df === 1 && dtH >= 45 && dtH <= 260) cost -= 0.8;
+        else if (df >= 2 && dtH < 190 && K >= 6) cost += (df - 1) * ((190 - dtH) / 140) * 2.0;
+      }
+      return cost;
+    };
     for (const c0 of want) {
       let c = c0;
       const cutGap = Math.max(40, lim.jackMs * 0.5);
       /** free, or held by a hold that can end cutGap before t and still be a hold */
       const free = (x: number) => !placed.includes(x) && t - laneLast[x] >= lim.jackMs && (laneFree[x] <= t || (!!laneHold[x] && t - cutGap - laneHold[x]!.time >= 120));
-      if (!free(c)) {
-        // the nearest free lane on the same side of the previous note (keeps the direction); else the nearest free lane
+      if (!free(c) || (K >= 4 && placed.length > 0 && handCountIn(placed, ergoHand(c)) >= handCap)) {
+        // the best free lane on the same side of the previous note (keeps the direction); else any free lane
         const all = Array.from({ length: K }, (_, x) => x).filter(free);
         const same = all.filter((x) => !prev || dir === 0 || placed.length > 0 || (dir > 0 ? x > prev.lane : x < prev.lane));
-        const cands = (same.length ? same : all).sort((x, y) => Math.abs(x - c0) - Math.abs(y - c0));
+        const cands = (same.length ? same : all).sort((x, y) => ergoCost(x, c0) - ergoCost(y, c0));
         if (!cands.length) { if (placed.length) trimmed++; else if (c0 === want[want.length - 1]) dropped++; continue; }
         c = cands[0];
-        moved++;
+        if (c !== c0) moved++;
       }
       // a hold still sounding in that lane ends just before the new sound
       const h = laneHold[c];
@@ -269,6 +320,7 @@ export function _build(atk: Attack[], weights: number[], pos: number[], threshol
     const sustain = a.sustainMs;
     // the shortest sound that becomes a hold: 1.25 s at holds 0, 725 ms at 0.5, 200 ms at 1
     const holdMin = 1250 - 1050 * holdsAmt;
+    for (let h = 0; h < nHands; h++) handUse[h] *= 0.94;
     for (const c of placed) {
       const note: Note = { time: t, column: c } as Note;
       if (c === placed[0] && sustain >= holdMin && a.flatness < 0.45) {
@@ -279,6 +331,10 @@ export function _build(atk: Attack[], weights: number[], pos: number[], threshol
       laneLast[c] = t;
       laneFree[c] = note.endTime !== undefined ? note.endTime + lim.jackMs * 0.5 : t;
       laneHold[c] = note.endTime !== undefined ? note : null;
+      const eh = ergoHand(c);
+      handUse[eh] += 1;
+      handLastCol[eh] = c;
+      handLastT[eh] = t;
     }
     lastOf.set(stream, { lane: placed[0], pos: pos[i], pitch: a.pitch, time: t });
   }

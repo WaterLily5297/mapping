@@ -183,9 +183,21 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
   const midCol = K % 2 === 1 ? (K - 1) / 2 : -1;
   // stereo direction mode (o.lean) was built around the old rule: lanes follow the sound there, and
   // locality or the one-hand limit would pull against it
-  const streamPref = STREAM_OVERRIDE ?? ((o.lean ?? 0) > 0 ? undefined : STREAM_PREFERENCE[K]) ?? { hand: 40, local: 0, run: 0 };
+  const multiPref = K >= 11 ? { hand: 100, local: 75, run: 2 } : K >= 7 ? { hand: 100, local: 60, run: 2 } : undefined;
+  const streamPref = STREAM_OVERRIDE ?? ((o.lean ?? 0) > 0 ? undefined : (STREAM_PREFERENCE[K] ?? multiPref)) ?? { hand: 40, local: 0, run: 0 };
   const STREAM_HAND_MS = streamPref.hand, STREAM_LOCAL_MS = streamPref.local, STREAM_RUN = streamPref.run;
   const handOfK = (c: number): -1 | 0 | 1 => (c === midCol && o.middleHand !== undefined ? o.middleHand : handOf(c, K));
+  // Anatomical hand (0..1 for 1K..10K; 0..3 for 11K..18K 2-player 4-hand coop) for ergonomic chord/stretch guards
+  const nErgoHands = K > 10 ? 4 : 2;
+  const ergoHandOf = (c: number): number => {
+    if (K <= 1) return 0;
+    if (K <= 10) return c < Math.floor(K / 2) ? 0 : 1;
+    const pSplit = Math.floor(K / 2);
+    if (c < pSplit) return c < Math.floor(pSplit / 2) ? 0 : 1;
+    return (c - pSplit) < Math.floor((K - pSplit) / 2) ? 2 : 3;
+  };
+  const handLastCol = new Array<number>(nErgoHands).fill(-1);
+  const handLastT = new Array<number>(nErgoHands).fill(-Infinity);
   const { beatLen, rand, style } = o;
   // never a fast jack (<= 1/4 beat or 90 ms) ...
   // (with tempo changes every beat-based length follows the local beat: `lb`, set per beat group)
@@ -230,6 +242,17 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
       const sameHand = picked.filter((p) => handOfK(p) === h).length;
       if (sameHand >= Math.ceil(row.size / 2)) s -= 3 * (1 - lean); // split chords over both hands
     }
+    const eh = ergoHandOf(c);
+    const sameErgo = picked.filter((p) => ergoHandOf(p) === eh).length;
+    // Strongly avoid 3+ simultaneous notes on one anatomical hand when the chord fits cleanly across hands
+    if (K >= 4 && sameErgo >= 2 && row.size <= nErgoHands * 2) s -= 6 * (1 - 0.7 * lean);
+    // Smooth finger locality on multi-K: reward adjacent rolls, penalize fast wide same-hand finger skips
+    if (K >= 5 && handLastCol[eh] >= 0) {
+      const dtH = row.t - handLastT[eh];
+      const df = Math.abs(c - handLastCol[eh]);
+      if (df === 1 && dtH >= 45 && dtH <= 260) s += 0.9 * (1 - 0.5 * lean);
+      else if (df >= 2 && dtH < 190 && K >= 6) s -= (df - 1) * ((190 - dtH) / 140) * 1.4 * (1 - 0.5 * lean);
+    }
     if (prev.includes(c)) s -= jackCost; // moving is nicer than repeating
     s -= (o.pitchFollow + 3 * lean) * Math.abs(c - row.centroid * (K - 1)) / Math.max(1, K - 1) * 1.5;
     if (picked.some((p) => Math.abs(p - c) === 1) && K > 5) s -= 0.4; // spread chords on many keys
@@ -239,8 +262,11 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
 
   const pick = (row: PlannedRow, preferred: number[], jackOk: boolean, avoid: number[] = [], perHand = Infinity): number[] => {
     const picked: number[] = [];
+    const lean = leanOf(row);
+    // Balanced anatomical per-hand chord cap (disabled under strong stereo lean so left/right measures keep their side)
+    const ergoCap = K <= 3 || lean >= 0.5 ? K : Math.max(2, Math.ceil(row.size / nErgoHands));
     // a clear lean: the pattern's columns on the other hand give way to the score
-    if (leanOf(row) >= 0.5) {
+    if (lean >= 0.5) {
       const side = row.centroid < 0.5 ? 0 : 1;
       preferred = preferred.filter((c) => handOfK(c) !== 1 - side);
     }
@@ -248,17 +274,24 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
       if (picked.length >= row.size) break;
       if (c < 0 || c >= K || picked.includes(c) || !allowed(c, row.t, jackOk)) continue;
       if (handOfK(c) !== -1 && picked.filter((p) => handOfK(p) === handOfK(c)).length >= perHand) continue;
+      if (picked.filter((p) => ergoHandOf(p) === ergoHandOf(c)).length >= ergoCap) continue;
       picked.push(c);
     }
     while (picked.length < row.size) {
       let best = -1, bs = -Infinity;
+      let fallback = -1, fs = -Infinity;
       for (let c = 0; c < K; c++) {
         if (picked.includes(c) || avoid.includes(c) || !allowed(c, row.t, false)) continue;
         const s = score(c, row, picked);
-        if (s > bs) { bs = s; best = c; }
+        const underCap =
+          (handOfK(c) === -1 || picked.filter((p) => handOfK(p) === handOfK(c)).length < perHand) &&
+          picked.filter((p) => ergoHandOf(p) === ergoHandOf(c)).length < ergoCap;
+        if (underCap && s > bs) { bs = s; best = c; }
+        if (s > fs) { fs = s; fallback = c; }
       }
-      if (best < 0) break;
-      picked.push(best);
+      const chosen = best >= 0 ? best : fallback;
+      if (chosen < 0) break;
+      picked.push(chosen);
     }
     return picked.sort((a, b) => a - b);
   };
@@ -429,6 +462,9 @@ export function placeColumns(rows: PlannedRow[], o: PlaceOptions): number[][] {
         useCount[c]++;
         const h = handOfK(c);
         if (h !== -1) handRecent[h]++;
+        const eh = ergoHandOf(c);
+        handLastCol[eh] = c;
+        handLastT[eh] = row.t;
       }
       // forget old hand history slowly
       handRecent[0] *= 0.97; handRecent[1] *= 0.97;
