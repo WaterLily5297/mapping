@@ -10,6 +10,7 @@ import { arrangeLanes, hasLaneModel, laneWeightsFor, type LaneLink, type LaneRul
 import type { PlannedRow } from '../src/automap/patternize';
 import {
   aggregateDistributions,
+  buildPairwisePreference,
   compareDistributions,
   evaluateTourneyAlignment,
   fitTourneyPreferenceWeights,
@@ -272,5 +273,19 @@ describe('Tournament / Ranked alignment evaluator, distribution matching & pairw
       expect(notes.map((n) => n.time), `${K}K exact timing preserved`).toEqual(origTimes);
       expect(notes.every((n) => n.column >= 0 && n.column < K), `${K}K lanes in range`).toBe(true);
     }
+  });
+
+  it('buildPairwisePreference creates valid items that feed directly into fitTourneyPreferenceWeights', () => {
+    const notesA = sortNotes(Array.from({ length: 32 }, (_, i) => makeNote(500 + i * 200, (i % 4) < 2 ? i % 2 : 3 - (i % 2))));
+    const notesB = sortNotes(Array.from({ length: 32 }, (_, i) => makeNote(500 + i * 200, (i * 3) % 4)));
+    const item = buildPairwisePreference('seg-1', notesA, notesB, 4, [{ time: 500, beatLength: 400, meter: 4, sampleSet: 0, sampleIndex: 0, volume: 70, uninherited: true, effects: 0 }], 'A', ['motif']);
+    expect(item.keys).toBe(4);
+    expect(item.dimsA.length).toBe(5);
+    expect(item.dimsB.length).toBe(5);
+    expect(item.winner).toBe('A');
+    expect(item.tags).toEqual(['motif']);
+    const fit = fitTourneyPreferenceWeights([item, { ...item, id: 'seg-2' }], { seed: 42 });
+    expect(fit.pairsUsed).toBe(2);
+    expect(fit.trainAccuracy).toBeGreaterThanOrEqual(0.5);
   });
 });

@@ -4,7 +4,7 @@
  *
  * Strictly read-only and completely independent of Strict Vibe Mapping v2 (`src/vibe/*`).
  */
-import { type Beatmap, type Note, getKeys, sortNotes } from '../core/beatmap';
+import { type Beatmap, type Note, type TimingPoint, createBeatmap, getKeys, sortNotes } from '../core/beatmap';
 import { scoreFeel } from './feelmodel';
 import { rng } from '../core/rng';
 
@@ -659,4 +659,35 @@ export function rerankForTourneyAlignment<T extends { map: Beatmap }>(
     }
   }
   return { best: candidates[bestIdx], report: bestRep, index: bestIdx, scores };
+}
+
+/**
+ * Build a labeled 2-choice A/B preference item from two scoped note lists (e.g. Editor current segment vs preview),
+ * directly compatible with `fitTourneyPreferenceWeights()` and `scripts/bench/tourney-align.ts --fit-prefs`.
+ */
+export function buildPairwisePreference(
+  id: string,
+  notesA: readonly Note[],
+  notesB: readonly Note[],
+  keys: number,
+  timingPoints: readonly TimingPoint[],
+  winner: 'A' | 'B',
+  tags: readonly string[] = [],
+): PairwisePreferenceItem {
+  const mk = (ns: readonly Note[]) => {
+    const m = createBeatmap({ keys, bpm: 120, offset: 0 });
+    if (timingPoints.length) m.timingPoints = timingPoints.map((tp) => ({ ...tp }));
+    m.notes = sortNotes(ns.map((n) => ({ ...n })));
+    return evaluateTourneyAlignment(m).dimensions;
+  };
+  const a = mk(notesA);
+  const b = mk(notesB);
+  return {
+    id,
+    keys,
+    dimsA: [a.ergonomicFeel, a.motifConsistency, a.visualReadability, a.dynamicContrast, a.patternGrammar],
+    dimsB: [b.ergonomicFeel, b.motifConsistency, b.visualReadability, b.dynamicContrast, b.patternGrammar],
+    winner,
+    ...(tags.length ? { tags: [...tags] } : {}),
+  };
 }

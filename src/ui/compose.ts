@@ -32,6 +32,7 @@ import type { ComposeOptions } from './composeworker';
 import { drawPreviewTimeline } from './previewtimeline';
 import { setupWorkbench } from './workbench';
 import { forkPlayableDraft, playabilityIssues, type DraftResult } from '../analysis/playabledraft';
+import { buildPairwisePreference, type PairwisePreferenceItem } from '../analysis/tourneyalign';
 import type { VibeResult, VibeSound } from '../automap/vibemapping';
 import type { CentreRule, VibeInput, VibeTrace } from '../vibe';
 
@@ -542,6 +543,7 @@ export function initCompose(d: ComposeDeps) {
     $('draft-note').textContent = '';
     $('draft-log').hidden = true;
     $('draft-log').replaceChildren();
+    const pb = $('gen-pair-box'); if (pb) pb.hidden = true;
   };
 
   const describeVibe2 = (tr: VibeTrace) => {
@@ -640,6 +642,9 @@ export function initCompose(d: ComposeDeps) {
     const j325 = $('vibe-jump-325'), j346 = $('vibe-jump-346'), expBtn = $('vibe-export-json');
     if (j325) j325.hidden = (d.audio.durationMs || 0) < 205170;
     if (j346) j346.hidden = (d.audio.durationMs || 0) < 226000;
+    // Lightweight A/B preference review is strictly for non-strict playable previews (never Strict Vibe v2)
+    const pb = $('gen-pair-box');
+    if (pb) pb.hidden = !!r.strict;
     if (expBtn) expBtn.hidden = !r.vibe2?.trace;
     drawBar();
   };
@@ -771,6 +776,44 @@ export function initCompose(d: ComposeDeps) {
     } catch (e) { d.status(`Generation failed: ${(e as Error).message}`); }
   });
   $('gen-cancel').addEventListener('click', () => { clearPreview(); drawBar(); });
+  // Lightweight in-editor 2-choice A/B preference collection (exports JSON for scripts/bench/tourney-align.ts --fit-prefs)
+  const recordedPairs: PairwisePreferenceItem[] = [];
+  const pairExportBtn = $('gen-pair-export');
+  const recordPairVote = (winner: 'A' | 'B') => {
+    if (!preview || preview.strict) return;
+    const { lo, hi } = preview.sc;
+    const currentSeg = ed.map.notes.filter((n) => n.time >= lo - 2 && n.time <= hi + 2);
+    const previewSeg = preview.notes.filter((n) => n.time >= lo - 2 && n.time <= hi + 2);
+    if (!currentSeg.length && !previewSeg.length) return;
+    const tagSel = $<HTMLSelectElement>('gen-pair-tag');
+    const tags = tagSel?.value ? [tagSel.value] : [];
+    const item = buildPairwisePreference(
+      `ed-pair-${recordedPairs.length + 1}`,
+      currentSeg,
+      previewSeg,
+      getKeys(ed.map),
+      ed.map.timingPoints,
+      winner,
+      tags,
+    );
+    recordedPairs.push(item);
+    if (pairExportBtn) {
+      pairExportBtn.hidden = false;
+      pairExportBtn.textContent = `Export pairs (${recordedPairs.length})`;
+    }
+    d.status(`Recorded A/B preference #${recordedPairs.length} (winner: ${winner === 'A' ? 'Current' : 'Preview'}${tags.length ? `, tag: ${tags[0]}` : ''}).`);
+  };
+  $('gen-pair-a')?.addEventListener('click', () => recordPairVote('A'));
+  $('gen-pair-b')?.addEventListener('click', () => recordPairVote('B'));
+  pairExportBtn?.addEventListener('click', () => {
+    if (!recordedPairs.length) return;
+    const blob = new Blob([JSON.stringify(recordedPairs, null, 2) + '\n'], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `tourney-pairwise-prefs-${recordedPairs.length}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
   for (const control of [$('gen-scope'), learnedLanes, $('gen-vibe-hold'), $('gen-vibe-from'), $('gen-vibe-engine'), $('gen-vibe-centre')].filter(Boolean)) {
     control.addEventListener('change', () => { clearPreview(); $('ps-list').innerHTML = ''; drawBar(); });
   }

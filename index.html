@@ -715,6 +715,13 @@
         </div>
         <div class="row wrap"><button id="gen-preview">Preview</button><button id="gen-apply" class="primary">Regenerate</button><button id="gen-cancel">Clear</button></div>
         <p id="gen-note" class="muted small">Notes at the song's own sounds (to the millisecond), lanes following the sound's direction. Notes outside the scope and holds crossing its edges stay.</p>
+        <div id="gen-pair-box" class="row wrap" hidden>
+          <span class="muted small">A/B review:</span>
+          <button id="gen-pair-a" title="Record preference for the current chart segment (A)">Prefer Current (A)</button>
+          <button id="gen-pair-b" title="Record preference for this generated preview (B)">Prefer Preview (B)</button>
+          <select id="gen-pair-tag" title="Optional reason tag for preference calibration"><option value="">tag (optional)</option><option value="hand-flow">hand-flow</option><option value="readability">readability</option><option value="motif">motif</option><option value="ln-feel">ln-feel</option><option value="pacing">pacing</option></select>
+          <button id="gen-pair-export" hidden title="Export recorded A/B pairs JSON for scripts/bench/tourney-align.ts --fit-prefs">Export pairs (0)</button>
+        </div>
         <section id="gen-timeline" aria-label="Preview timeline" hidden>
           <h4>Preview timeline</h4>
           <div class="preview-tracks">
@@ -810,7 +817,7 @@
         </details>
         <details class="workbench-details">
           <summary>Generation settings</summary>
-          <label id="gen-learned-wrap" class="chk" hidden><input id="gen-learned-lanes" type="checkbox" checked /> Ranked lane placement (4K and 7K)</label>
+          <label id="gen-learned-wrap" class="chk" hidden><input id="gen-learned-lanes" type="checkbox" checked /> Ranked lane placement (2K–18K)</label>
           <div class="slider-row"><span title="w_A: how hard a sound hits and how much it stands out">w<sub>A</sub> attack</span><input id="gen-wa" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wa-v">1.0</span></div>
           <div class="slider-row"><span title="w_T: a change of the kind of sound">w<sub>T</sub> timbre</span><input id="gen-wt" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wt-v">1.0</span></div>
           <div class="slider-row"><span title="w_V: pitched sounds, and sounds where the voice sings (Sources)">w<sub>V</sub> voice</span><input id="gen-wv" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wv-v">1.0</span></div>
