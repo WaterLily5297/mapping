@@ -168,15 +168,6 @@ export function generateForStars(
     _setChordByEnergy(true);
     try { const r = gen(best.difficulty, best.density, best.intensity); map = r.map; stars = r.stars; } finally { _setChordByEnergy(false); }
   }
-  if (opts.fit !== false && Math.abs(stars - target) > tol && searchGuard.state().stoppedBy !== 'timeout' && searchGuard.state().stoppedBy !== 'memory') {
-    const f = fitDifficulty(map, target, { tolerance: tol, seed: opts.seed, loudness: loudnessForMap(a, map) });
-    if (Math.abs(f.stars - target) < Math.abs(stars - target)) { map = f.map; stars = f.stars; }
-  }
-  // auto style that cannot reach a high target cleanly: let loud sections become chordjack
-  if (opts.style === 'auto' && !opts.jackBias && !opts.speedBias && stars < target - tol && depth < maxDepth && !searchGuard.state().stoppedBy) {
-    const again = generateForStars(a, { ...opts, jackBias: 1, _depth: depth + 1 });
-    if (Math.abs(again.stars - target) < Math.abs(stars - target)) return { ...again, tries: again.tries + tries };
-  }
   let ceilingTrimmed: number | undefined;
   if (depth === 0 && opts.audioProfile && map.notes.length > 0) {
     const enforced = enforceSectionCeilings(map, opts.audioProfile, {
@@ -190,6 +181,15 @@ export function generateForStars(
       stars = starRating(map).stars;
       ceilingTrimmed = enforced.trimmedNotes;
     }
+  }
+  if (opts.fit !== false && Math.abs(stars - target) > tol && searchGuard.state().stoppedBy !== 'timeout' && searchGuard.state().stoppedBy !== 'memory') {
+    const f = fitDifficulty(map, target, { tolerance: tol, seed: opts.seed, loudness: loudnessForMap(a, map) });
+    if (Math.abs(f.stars - target) < Math.abs(stars - target)) { map = f.map; stars = f.stars; }
+  }
+  // auto style that cannot reach a high target cleanly: let loud sections become chordjack
+  if (opts.style === 'auto' && !opts.jackBias && !opts.speedBias && stars < target - tol && depth < maxDepth && !searchGuard.state().stoppedBy) {
+    const again = generateForStars(a, { ...opts, jackBias: 1, _depth: depth + 1 });
+    if (Math.abs(again.stars - target) < Math.abs(stars - target)) return { ...again, tries: again.tries + tries };
   }
   return { map, stars, target, reached: Math.abs(stars - target) <= tol, difficulty: best.difficulty, density: best.density, intensity: best.intensity, tries, ceilingTrimmed, ceilingMaxSr };
 }

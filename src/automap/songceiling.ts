@@ -574,11 +574,11 @@ export function enforceSectionCeilings(
   const strength = clamp(opts.strength ?? 1.0, 0.5, 1.5);
   const targetStars = opts.targetStars ?? ceiling.recommendedMaxSr;
 
-  // If user asked BELOW the song ceiling, scale section NPS budgets down proportionally;
-  // if user asked ABOVE the ceiling and respectCeiling is on, clamp strictly to the song ceiling.
-  const globalScale = respectCeiling
-    ? clamp(targetStars / Math.max(0.8, ceiling.recommendedMaxSr), 0.35, 1.0)
-    : clamp(targetStars / Math.max(0.8, ceiling.recommendedMaxSr), 0.35, 1.35);
+  // Ceiling guard (never double-scales below-ceiling Groove/Build/Climax sections):
+  // when respectCeiling is on, each section is capped at its own natural ceiling (1.0x);
+  // when off, only Calm quiet sections stay strictly capped while loud sections keep headroom.
+  const quietScale = clamp(targetStars / Math.max(0.8, ceiling.recommendedMaxSr), 0.55, 1.0);
+  const loudScale = respectCeiling ? 1.0 : clamp(targetStars / Math.max(0.8, ceiling.recommendedMaxSr), 1.0, 1.35);
 
   const map = cloneBeatmap(source);
   const beatMs = firstRed?.beatLength ?? 60000 / Math.max(60, bpm);
@@ -658,9 +658,9 @@ export function enforceSectionCeilings(
     const sec = ceiling.sections[si];
     const secRows = rows.filter((r) => r.secIdx === si);
     const durSec = Math.max(0.5, (sec.t1 - sec.t0) / 1000);
-    // Calm sections ALWAYS enforce a strict ceiling; Groove/Build/Climax enforce when respectCeiling is on
-    const secBudgetMul = sec.mood === 'Calm' ? Math.min(1.0, globalScale) : globalScale;
-    const targetNps = Math.max(1.2, sec.maxNps * secBudgetMul / strength);
+    // Calm sections ALWAYS enforce a strict ceiling; Groove/Build/Climax enforce their natural upper ceiling
+    const secBudgetMul = sec.mood === 'Calm' ? quietScale : loudScale;
+    const targetNps = Math.max(1.2, (sec.maxNps * secBudgetMul) / strength);
     const maxNotesInSec = Math.max(1, Math.round(targetNps * durSec));
     let curNotes = secRows.reduce((s, r) => s + r.notes.length, 0);
 
