@@ -23,6 +23,8 @@ export interface PatternForce {
   /** requested style tags, checked afterwards (and used to infer the style) */
   tags?: string[];
   seed?: number;
+  /** ask for the AI's chord sizes, not the style's thinner ones (used when thinner chords would miss the star target) */
+  keepChords?: boolean;
 }
 
 export interface PatternForceReport {
@@ -34,6 +36,10 @@ export interface PatternForceReport {
   overlapsRemoved: number;
   kinematicsBefore: number;
   kinematicsAfter: number;
+  /** chord sizes were kept at least as the AI made them, because the thinner version fell short of the stars */
+  keptChords?: boolean;
+  /** star rating before and after forcing (set by the AI session, which knows the target) */
+  stars?: { before: number; after: number; target: number };
   /** each requested tag: found in the chart before and after. A tag the classifier judges on rhythm
    *  (skillset/tech: rhythm variety and gap changes) cannot change here, because forcing keeps the
    *  AI's rhythm; for such a tag `judgedOn` is 'rhythm' and `shapes` gives the share of rows with
@@ -92,6 +98,7 @@ export function forcePatterns(map: Beatmap, o: PatternForce): { map: Beatmap; re
     let size = Math.round(r.length * def.chordScale);
     if (def.minChord) size = Math.max(size, def.minChord);
     if (fast && beatFrac === 0 && size < 2 && rand() < def.fastChords) size = 2;
+    if (o.keepChords) size = Math.max(size, r.length);
     size = Math.max(1, Math.min(K >= 3 ? K - 1 : K, size));
     if (size !== r.length) chordsChanged++;
     return { t, size, centroid: (r.reduce((s, n) => s + n.column, 0) / r.length + 0.5) / K, beatFrac, beatIndex };
@@ -118,7 +125,7 @@ export function forcePatterns(map: Beatmap, o: PatternForce): { map: Beatmap; re
   return {
     map: fixed,
     report: {
-      style, rows: rowsN.length, chordsChanged, notesBefore: map.notes.length, notesAfter: fixed.notes.length,
+      style, rows: rowsN.length, chordsChanged, ...(o.keepChords ? { keptChords: true } : {}), notesBefore: map.notes.length, notesAfter: fixed.notes.length,
       overlapsRemoved: next.notes.length - fixed.notes.length,
       kinematicsBefore: +analyzeKinematics(map).kinematicsScore.toFixed(1), kinematicsAfter: +analyzeKinematics(fixed).kinematicsScore.toFixed(1), tags,
     },

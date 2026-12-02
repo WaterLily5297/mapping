@@ -11,6 +11,8 @@ import {
 import { advancedSession } from '../src/ai/advancedrun';
 import { extractCues, findBreaks, type MusicCue, type MusicCues } from '../src/ai/cues';
 import { forcePatterns, styleFromTags } from '../src/ai/forcepatterns';
+import { checkStyle } from '../src/ai/postprocess';
+import { starRating } from '../src/analysis/difficulty';
 import { classifyPatterns } from '../src/analysis/patterns';
 
 const BEAT = 400; // 150 BPM
@@ -147,6 +149,40 @@ describe('forced patterns', () => {
     expect(tech.shapes!.after).toBeGreaterThan(0);
     expect(streams.judgedOn).toBeUndefined();
     expect(streams.shapes).toBeUndefined();
+  });
+  it('keepChords asks for the AI\'s chord sizes instead of the style\'s thinner ones', () => {
+    const m = chart(4, Array.from({ length: 160 }, (_, i) => [makeNote(i * 200, 0), makeNote(i * 200, 1), makeNote(i * 200, 2)]).flat());
+    const thin = forcePatterns(m, { style: 'stream' });
+    const kept = forcePatterns(m, { style: 'stream', keepChords: true });
+    expect(thin.map.notes.length).toBeLessThan(m.notes.length);
+    // the pattern engine still drops notes it cannot place without a jack, so only "more than thin"
+    expect(kept.map.notes.length).toBeGreaterThan(thin.map.notes.length);
+    expect(kept.report.keptChords).toBe(true);
+    expect(thin.report.keptChords).toBeUndefined();
+  });
+  it('the session keeps chord sizes when forcing would fall short of the star target', () => {
+    const SR = 8000, x = new Float32Array(SR * 18);
+    for (let b = 0; b < 40; b++) { const s0 = Math.round((b * BEAT * SR) / 1000); for (let i = 0; i < 0.05 * SR; i++) x[s0 + i] += Math.sin((2 * Math.PI * 60 * i) / SR) * Math.exp(-i / (0.02 * SR)); }
+    const m = chart(4, Array.from({ length: 160 }, (_, i) => [makeNote(i * 100, 0), makeNote(i * 100, 1), makeNote(i * 100, 2)]).flat());
+    const raw = starRating(m).stars;
+    const sess = advancedSession({ patterns: { force: true, style: 'stream' } }, { audio: () => ({ mono: x, rate: SR }), stars: raw });
+    const out = sess.shape(m, [m]);
+    const plain = advancedSession({ patterns: { force: true, style: 'stream' } }, { audio: () => ({ mono: x, rate: SR }) });
+    const thin = plain.shape(m, [m]);
+    expect(starRating(thin).stars).toBeLessThan(raw - 0.1);
+    expect(Math.abs(starRating(out).stars - raw)).toBeLessThan(Math.abs(starRating(thin).stars - raw));
+    expect(sess.refine(out)!.report.patterns!.keptChords).toBe(true);
+    expect(sess.refine(out)!.report.patterns!.stars!.target).toBeCloseTo(raw, 1);
+  });
+  it('the tag check runs on the chart it is given, and marks tags judged on rhythm', () => {
+    const jacks = chart(4, Array.from({ length: 160 }, (_, i) => [makeNote(i * 200, 0), makeNote(i * 200, 1), makeNote(i * 200, 2)]).flat());
+    const before = checkStyle(jacks, ['skillset/streams', 'skillset/tech']);
+    const after = checkStyle(forcePatterns(jacks, { style: 'stream' }).map, ['skillset/streams', 'skillset/tech']);
+    expect(before.find((c) => c.tag === 'skillset/streams')!.matched).toBe(false);
+    expect(after.find((c) => c.tag === 'skillset/streams')!.matched).not.toBe(before.find((c) => c.tag === 'skillset/streams')!.matched);
+    expect(after.find((c) => c.tag === 'skillset/tech')!.judgedOn).toBe('rhythm');
+    expect(after.find((c) => c.tag === 'skillset/streams')!.judgedOn).toBeUndefined();
+    expect(checkStyle(jacks)).toEqual([]);
   });
   it('a style follows from the tags when none is set', () => {
     expect(styleFromTags(['style/chordjack'])).toBe('chordjack');

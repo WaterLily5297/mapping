@@ -921,10 +921,10 @@ async function runAiMap() {
     if (applyGenerated(gen, keys, useTiming, `AI-mapped${starNote}`)) {
       const check = $('ai-check');
       check.innerHTML = '';
-      for (const c of (s.styleCheck ?? []) as { tag: string; matched: boolean; score?: number }[]) {
+      for (const c of (s.styleCheck ?? []) as { tag: string; matched: boolean; score?: number; judgedOn?: 'rhythm' }[]) {
         const d = document.createElement('div');
         d.className = `tag ${c.matched ? 'ok' : 'miss'}`;
-        d.innerHTML = `<code></code><span class="score">${c.score !== undefined ? c.score.toFixed(2) : ''}</span><span class="why">${c.matched ? 'found in the generated map' : 'not clearly found: try a higher style strength or another seed'}</span>`;
+        d.innerHTML = `<code></code><span class="score">${c.score !== undefined ? c.score.toFixed(2) : ''}</span><span class="why">${c.matched ? 'found in the generated map' : c.judgedOn === 'rhythm' ? 'not clearly found: judged on rhythm variety, which forced patterns keep from the AI' : 'not clearly found: try a higher style strength or another seed'}</span>`;
         d.querySelector('code')!.textContent = c.tag;
         check.append(d);
       }
