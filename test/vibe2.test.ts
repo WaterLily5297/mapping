@@ -323,7 +323,8 @@ describe('Vibe Mapping v2 — independent strict pipeline', () => {
   it('parallel frame pipeline: worker threads give byte-identical events and candidates', () => {
     // Worker threads cannot load TypeScript inside the test runner, so the check runs in tsx.
     const root = join(__dirname, '..');
-    const out = execFileSync(join(root, 'node_modules', '.bin', 'tsx'), ['scripts/bench/vibe-parallel.ts', '--quick'], {
+    // tsx's own entry run by this Node (the .bin shim is a .cmd file on Windows)
+    const out = execFileSync(process.execPath, [join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs'), 'scripts/bench/vibe-parallel.ts', '--quick'], {
       cwd: root,
       encoding: 'utf8',
       timeout: 120_000,
