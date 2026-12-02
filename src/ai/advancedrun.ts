@@ -35,13 +35,19 @@ export interface AdvancedSession {
   patch(opts: AiOptions): void;
   /** the extra best-of-N score of a candidate (0 … 1) */
   extraScore(map: Beatmap): number;
-  /** section-wise pick (when asked and there are several candidates), then refine */
-  finish(best: Beatmap, all: readonly Beatmap[]): { map: Beatmap; report: AdvancedReport } | null;
+  /** the chart's shape: section-wise pick (when asked, several candidates) and forced patterns; run before the star fit */
+  shape(best: Beatmap, all: readonly Beatmap[]): Beatmap;
+  /** the careful edits and the report; run after the star fit, so it does not undo them */
+  refine(map: Beatmap): { map: Beatmap; report: AdvancedReport } | null;
 }
 
 export interface AdvancedAudio { mono: Float32Array; left?: Float32Array; right?: Float32Array; rate: number }
 
-export function advancedSession(raw: unknown, o: { audio: () => AdvancedAudio | null; sections?: readonly { t0: number; t1: number }[]; stars?: number; log?: (s: string) => void }): AdvancedSession {
+export function advancedSession(raw: unknown, o: {
+  audio: () => AdvancedAudio | null; sections?: readonly { t0: number; t1: number }[]; stars?: number; log?: (s: string) => void;
+  /** the part of the song that was generated (start / end); scores look at that part only */
+  range?: { lo: number; hi: number };
+}): AdvancedSession {
   const settings = normalizeAdvanced(raw);
   const active = raw !== undefined && raw !== null && !isNeutral(settings);
   const notes: string[] = [];
@@ -58,6 +64,8 @@ export function advancedSession(raw: unknown, o: { audio: () => AdvancedAudio | 
   };
   const candidates: ChartScore[] = [];
   let requested: string[] = [];
+  let sections: AdvancedReport['sections'];
+  let patterns: PatternForceReport | undefined;
   return {
     settings, active,
     patch(opts) {
@@ -77,37 +85,40 @@ export function advancedSession(raw: unknown, o: { audio: () => AdvancedAudio | 
       if (!active) return 0;
       const c = cuesFor(map);
       if (!c) return 0;
-      const s = scoreChart(map, c, settings);
+      const s = scoreChart(map, c, settings, o.range);
       candidates.push(s);
       return s.total / 100;
     },
-    finish(best, all) {
-      if (!active) return null;
+    shape(best, all) {
+      if (!active) return best;
       const c = cuesFor(best);
-      if (!c) return null;
+      if (!c) return best;
       let map = best;
-      let sections: AdvancedReport['sections'];
       if (settings.model.sectionWise && all.length > 1) {
-        const secs = sectionsFor(c.durationMs, o.sections);
+        const secs = sectionsFor(c.durationMs, o.sections).filter((x) => !o.range || (x.t1 > o.range.lo && x.t0 < o.range.hi));
         const r = spliceSections(all, c, settings, secs);
         map = r.map;
         sections = secs.map((x, i) => ({ ...x, candidate: r.picks[i] }));
         o.log?.(`advanced settings: section-wise picking from ${all.length} candidates: ${r.picks.map((p) => p + 1).join(' ')}`);
       }
-      if (!candidates.length) for (const m of all) candidates.push(scoreChart(m, c, settings));
-      let patterns: PatternForceReport | undefined;
-      let refineWith = settings;
+      if (!candidates.length) for (const m of all) candidates.push(scoreChart(m, c, settings, o.range));
       if (settings.patterns.force) {
         const f = forcePatterns(map, { style: settings.patterns.style, mix: settings.patterns.mix, tags: settings.patterns.tags ?? requested, seed: 7 });
         map = f.map;
         patterns = f.report;
-        // the forced patterns stay: no lane steering or hand balancing on top of them
-        refineWith = { ...settings, melodyFollow: 0, soundDirection: 0, keystroke: { ...settings.keystroke, handBalance: 0 } };
         o.log?.(`advanced settings: forced ${f.report.style} patterns on ${f.report.rows} rows (${f.report.tags.map((t) => `${t.tag} ${t.before ? 'yes' : 'no'}→${t.after ? 'yes' : 'no'}`).join(', ') || 'no tags requested'})`);
       }
-      const before = scoreChart(map, c, settings);
+      return map;
+    },
+    refine(map) {
+      if (!active) return null;
+      const c = cuesFor(map);
+      if (!c) return null;
+      // forced patterns stay: no lane steering or hand balancing on top of them
+      const refineWith = settings.patterns.force ? { ...settings, melodyFollow: 0, soundDirection: 0, keystroke: { ...settings.keystroke, handBalance: 0 } } : settings;
+      const before = scoreChart(map, c, settings, o.range);
       const r = refineChart(map, c, refineWith, { stars: o.stars });
-      const after = scoreChart(r.map, c, settings);
+      const after = scoreChart(r.map, c, settings, o.range);
       return {
         map: r.map,
         report: {

@@ -75,6 +75,11 @@ describe('scoring candidates on the user\'s criteria', () => {
     expect(a.parts.melody).toBeGreaterThan(b.parts.melody);
     expect(a.parts.direction).toBeGreaterThan(b.parts.direction);
   });
+  it('a chart of part of the song is scored on that part only', () => {
+    const part = chart(4, aiChart().notes.filter((n) => n.time >= 6400));
+    const set = normalizeAdvanced({ onsetPrecision: 0.5 });
+    expect(scoreChart(part, song(false), set, { lo: 6400, hi: 12800 }).parts.sync).toBeGreaterThan(scoreChart(part, song(false), set).parts.sync + 20);
+  });
   it('section-wise picking takes each section from the candidate that serves it best', () => {
     const good = aiChart(), bad = chart(4, good.notes.map((n, i) => ({ ...n, time: n.time + (i % 2 ? 37 : -37) })));
     const sections = [{ t0: 0, t1: 6400 }, { t0: 6400, t1: 12800 }];
@@ -144,7 +149,9 @@ describe('forced patterns', () => {
     expect(sess.active).toBe(true);
     const plain = advancedSession(undefined, { audio: () => { throw new Error('must not decode'); } });
     expect(plain.active).toBe(false);
-    expect(plain.finish(aiChart(), [aiChart()])).toBeNull();
+    const m = aiChart();
+    expect(plain.shape(m, [m])).toBe(m);
+    expect(plain.refine(m)).toBeNull();
     const opts = { audioPath: 'x', keys: 4, descriptors: ['style/jumpstream'] };
     plain.patch(opts);
     expect(opts).toEqual({ audioPath: 'x', keys: 4, descriptors: ['style/jumpstream'] });

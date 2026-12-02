@@ -651,7 +651,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       currentJob = sj;
       const pushLog = (line: string) => { sj.log.push(line); if (sj.log.length > 200) sj.log.shift(); };
       const candidates = Math.max(1, Math.min(6, Math.round(Number(body.candidates) || 1)));
-      const adv = advancedSession(body.advanced, { audio: () => advancedAudio(audioPath), sections: bodyProfile?.sections, stars: target, log: pushLog });
+      const adv = advancedSession(body.advanced, {
+        audio: () => advancedAudio(audioPath), sections: bodyProfile?.sections, stars: target, log: pushLog,
+        range: opts.startTime !== undefined || opts.endTime !== undefined ? { lo: opts.startTime ?? 0, hi: opts.endTime ?? Infinity } : undefined,
+      });
       adv.patch(opts);
       aiBestOf(candidates, opts, target, {
         start: (o) => { const j = runMapperatorinator(o, pushLog, inst); sj.job = j; return j; },
@@ -663,6 +666,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
       }).then(({ best: post, scores, picked, all }) => {
         if (scores.length) sj.candidates = { scores, picked };
+        // Advanced Settings: section-wise pick and forced patterns first, so the star fit sees them
+        post.map = adv.shape(post.map, all.map((p) => p.map));
         sj.stars = starRating(post.map).stars;
         if (body.fit && Math.abs(sj.stars - target) > 0.1) {
           const f = fitDifficulty(post.map, target, { seed: opts.seed, loudness: loudnessFromAudio(audioPath, post.map) });
@@ -670,8 +675,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
           post.map = f.map;
           sj.stars = f.stars;
         }
-        // Advanced Settings have the last word (after the star fit, so it does not undo them)
-        const fin = adv.finish(post.map, all.map((p) => p.map));
+        // Advanced Settings' edits have the last word (after the star fit, so it does not undo them)
+        const fin = adv.refine(post.map);
         if (fin) { post.map = fin.map; sj.advanced = fin.report; sj.stars = starRating(post.map).stars; }
         sj.osu = writeOsu(post.map);
         sj.styleCheck = post.styleCheck;
@@ -1070,7 +1075,10 @@ async function runAi(input: string, a: Args) {
     const src = a.advanced.trim().startsWith('{') ? a.advanced : existsSync(a.advanced) ? readFileSync(a.advanced, 'utf8') : die(`--advanced: not found: ${a.advanced}`);
     try { advRaw = JSON.parse(src as string); } catch (e) { die(`--advanced: not valid JSON (${(e as Error).message})`); }
   }
-  const adv = advancedSession(advRaw, { audio: () => advancedAudio(input), sections: aiAudioProfile?.sections, stars: target, log: (l) => console.log(l) });
+  const adv = advancedSession(advRaw, {
+    audio: () => advancedAudio(input), sections: aiAudioProfile?.sections, stars: target, log: (l) => console.log(l),
+    range: opts.startTime !== undefined || opts.endTime !== undefined ? { lo: opts.startTime ?? 0, hi: opts.endTime ?? Infinity } : undefined,
+  });
   adv.patch(opts);
   const { best: post, scores, picked, all } = await aiBestOf(candidates, opts, target, {
     start: (o) => { job = runMapperatorinator(o, onLine, install); return job; },
@@ -1085,6 +1093,8 @@ async function runAi(input: string, a: Args) {
     extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
   }).catch((e: Error) => die(e.message));
   console.log('');
+  // Advanced Settings: section-wise pick and forced patterns first, so the star fit sees them
+  post.map = adv.shape(post.map, all.map((p) => p.map));
   if (scores.length) console.log(`kept candidate ${picked + 1} of ${scores.length} (score ${scores.map((q) => q.toFixed(2)).join(', ')})`);
   if (post.removedOverlaps) console.log(`removed ${post.removedOverlaps} overlapping notes`);
   const postNotes = [
@@ -1101,8 +1111,8 @@ async function runAi(input: string, a: Args) {
     console.log(`  --fit: ${f.stars.toFixed(2)} stars${f.removed ? ` (removed ${f.removed} notes)` : ''}${f.added ? ` (added ${f.added} notes)` : ''}${f.reached ? '' : ' — closest clean result'}`);
     post.map = f.map;
   }
-  // Advanced Settings have the last word (after the star fit, so it does not undo them)
-  const fin = adv.finish(post.map, all.map((p) => p.map));
+  // Advanced Settings' edits have the last word (after the star fit, so it does not undo them)
+  const fin = adv.refine(post.map);
   if (fin) {
     post.map = fin.map;
     const r = fin.report, parts = (x: typeof r.before) => Object.entries(x.parts).filter(([k]) => x.weights[k as keyof typeof x.weights] > 0).map(([k, v]) => `${k} ${v}`).join(', ');
