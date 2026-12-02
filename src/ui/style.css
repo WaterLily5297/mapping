@@ -660,3 +660,16 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .feel-spots button { min-width: 0; }
 .feel-spots button span { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .feel-badge { font-variant-numeric: tabular-nums; font-weight: 600; }
+/* Workbench: synced spectrogram + stereo-pan overlay, collision audition, playable draft fork */
+.vibe-spectro { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.spec-canvas { display: block; width: 100%; height: 180px; border-radius: 4px; background: #000; cursor: crosshair; }
+.spec-pan-strip { display: block; width: 100%; height: 56px; border-radius: 4px; background: #101320; cursor: crosshair; }
+#spec-readout { font: 11px/1.4 ui-monospace, monospace; }
+.vibe-audition, .vibe-draft { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border-radius: 4px; background: var(--surface-2); }
+.vibe-audition[data-playing] #aud-stop { outline: 1px solid var(--accent, #6f8cff); }
+.vibe-audition button.on, .vibe-draft button.on { background: var(--accent, #6f8cff); color: #0b0e14; }
+.vibe-draft input[type="number"] { width: 4.5em; }
+#draft-log { max-height: 180px; overflow: auto; }
+.draft-log { max-height: 180px; overflow: auto; font: 11px/1.5 ui-monospace, monospace; }
+.draft-log button { display: block; width: 100%; min-height: 0; padding: 1px 4px; border: 0; border-radius: 3px; text-align: left; background: none; color: var(--text); font: inherit; }
+.draft-log button:nth-child(odd) { background: var(--surface); }
