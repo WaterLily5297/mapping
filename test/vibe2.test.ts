@@ -12,6 +12,8 @@ import {
 } from '../src/vibe';
 import { evaluateMatchedVibe2, synthExtendedAtRate, synthStandardAtRate } from '../scripts/bench/vibe-suite';
 import { overlapTestSong, SR } from '../scripts/bench/vibe-song';
+import { synthArtifactsAtRate } from '../scripts/bench/vibe-artifacts';
+import { isBeatNull, measureBeatNull } from '../src/vibe/engine';
 
 describe('Vibe Mapping v2 — independent strict pipeline', () => {
   it('hard independence: src/vibe never imports ranked models, AI, or legacy vibe/attack detectors', () => {
@@ -139,5 +141,58 @@ describe('Vibe Mapping v2 — independent strict pipeline', () => {
     const b = runVibe2([{ name: 'det', rate: 22050, left: std.L, right: std.R }], { keys: 7, holdFromMs: 100 });
     expect(a.osu).toBe(b.osu);
     expect(a.trace.events.map((e) => e.id)).toEqual(b.trace.events.map((e) => e.id));
+  });
+  it('beat-null envelope measure: slow symmetric interference dip vs fresh strike after decay', () => {
+    const env = (fn: (t: number) => number): [number, number][] => Array.from({ length: 160 }, (_, k) => [k * 5, fn(k * 5)]);
+    // Two equal-ish partials 2.5 Hz apart: E = A^2 + B^2 + 2AB cos(2 pi df t)
+    const beat = env((t) => 0.26 ** 2 + 0.17 ** 2 + 2 * 0.26 * 0.17 * Math.cos(2 * Math.PI * 2.5 * (t / 1000)));
+    const mb = measureBeatNull(beat, 500, 700)!;
+    expect(mb).not.toBeNull();
+    expect(Math.abs(mb.nullMs - 600)).toBeLessThanOrEqual(5);
+    expect(isBeatNull(mb)).toBe(true);
+    // Exponential decay, then a new strike rising within one analysis window (~20 ms 10-90 %)
+    const strike = env((t) => (t < 400 ? Math.exp(-t / 300) : 1 / (1 + Math.exp(-(t - 410) / 4))) + 1e-4);
+    const ms = measureBeatNull(strike, 300, 500)!;
+    expect(ms).not.toBeNull();
+    expect(isBeatNull(ms)).toBe(false);
+    // Staccato repeat: 20 ms release, short gap, 2 ms attack — both edges window-limited
+    const stacc = env((t) => (t < 380 ? 1 : t < 420 ? 1e-3 + Math.max(0, 1 - (t - 380) / 25) : 1 - Math.exp(-(t - 420) / 6)));
+    const mst = measureBeatNull(stacc, 300, 500);
+    expect(mst === null || !isBeatNull(mst)).toBe(true);
+  });
+
+  it('acoustic-artifact regimes: beating sub-bass / inharmonic strike partials / modal tails stay one sound, true re-strikes stay two', () => {
+    for (const rate of [22050, 44100, 48000]) {
+      const s = synthArtifactsAtRate(rate);
+      const { eval: ev, trace } = evaluateMatchedVibe2(`artifacts-${rate}`, s.L, s.R, rate, s.truth, 7, 100);
+      const inRegime = (regime: string) => {
+        const ts = s.truth.filter((t) => t.regime === regime);
+        const t0 = Math.min(...ts.map((t) => t.t)) - 20;
+        const t1 = Math.max(...ts.map((t) => t.t + t.len));
+        return trace.events.filter((e) => e.startMs >= t0 && e.startMs < t1);
+      };
+      // 47.58 Hz sub-bass beating at 2.5 Hz and 6 Hz: exactly one sound each, held through every null
+      const sub = inRegime('subbass-beat');
+      expect(sub.length, `${rate}Hz sub-bass beat events`).toBe(2);
+      expect(sub.filter((e) => e.endReason === 'restruck').length).toBe(0);
+      for (const t of s.truth.filter((x) => x.regime === 'subbass-beat')) {
+        const m = sub.find((e) => Math.abs(e.startMs - t.t) <= 14)!;
+        expect(m, `${rate}Hz ${t.id}`).toBeDefined();
+        expect(m.endMs - (t.t + t.len), `${rate}Hz ${t.id} end`).toBeGreaterThan(-150);
+      }
+      // A genuine sub-bass re-strike after decay is still two sounds, the first ended as 'restruck'
+      const re = inRegime('subbass-restrike');
+      expect(re.length, `${rate}Hz sub-bass restrike events`).toBe(2);
+      expect(re[0].endReason).toBe('restruck');
+      // Inharmonic hammer partials of one strike: one sound
+      expect(inRegime('inharmonic-attack').length, `${rate}Hz inharmonic attack`).toBe(1);
+      // Modal reverb tail: one sound
+      expect(inRegime('modal-tail').length, `${rate}Hz modal tail`).toBe(1);
+      // Detuned mid-range unison: far fewer splits than the 12-15 before beat-null bridging
+      expect(inRegime('unison-beat').length, `${rate}Hz unison beat`).toBeLessThanOrEqual(4);
+      expect(ev.laneMismatchCount).toBe(0);
+      expect(ev.panAbsErr.max).toBeLessThanOrEqual(0.005);
+      expect(ev.exportError.ok).toBe(true);
+    }
   });
 });

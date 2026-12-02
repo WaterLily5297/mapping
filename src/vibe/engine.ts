@@ -75,6 +75,14 @@ const MAX_HARMONIC_F0_HZ = 4500;
 const MAX_PAN_GROUP_SPAN = 0.42;
 const MAX_LIVE = 48;
 const MAX_CANDIDATES = 120_000;
+/** Beat-null bridging (see `bridgeBeatNulls`). */
+const BEAT_MAX_GAP_MS = 350;
+const BEAT_SEARCH_MS = 320;
+const BEAT_MIN_TRANSITION_MS = 34;
+const BEAT_MAX_ASYMMETRY = 2.6;
+const BEAT_MAX_HOSTS = 6;
+const BEAT_MAX_PEAK_STEP_DB = 6;
+const BEAT_MIN_DIP_DB = 6;
 
 interface Peak {
   bin: number;
@@ -132,20 +140,50 @@ interface Live {
   minAfterPeakMs: number;
   /** sparse dB envelope history for release vs decay vs reverb-tail classification */
   hist: [number, number][];
+  /** recent per-frame linear power envelope [frame ms, power] for beat-null analysis */
+  env: [number, number][];
+}
+
+/** A pitched sound that just ended by decay; followed briefly in case the "end" was a beat null. */
+interface Dormant {
+  lv: Live;
+  endT: number;
+  stopFloor: number;
+  riseT: number | null;
+  maxE: number;
 }
 
 const xOf = (l: number, r: number) =>
   l + r > 0 ? (Math.asin(Math.max(-1, Math.min(1, (r - l) / (r + l)))) * 2) / Math.PI : 0;
 const cents = (a: number, b: number) => 1200 * Math.abs(Math.log2(a / b));
+/** Below this f0 a ±LOBE_HALF_HZ tracked lobe spans more than ±25 % of the frequency. */
+const LOW_LOBE_HZ = 4 * LOBE_HALF_HZ;
 const isHarmonicMultiple = (a: number, b: number): boolean => {
   const hi = Math.max(a, b);
   const lo = Math.min(a, b);
   if (lo <= 0) return false;
   const r = hi / lo;
   const n = Math.round(r);
-  return n >= 1 && n <= 4 && cents(hi, lo * n) < 75;
+  if (n >= 1 && n <= 4 && cents(hi, lo * n) < 75) return true;
+  // An unresolved low fundamental (< ~104 Hz) carries an f0 error up to about half a lobe,
+  // which its n-th harmonic multiplies by n.
+  if (lo < LOW_LOBE_HZ) {
+    for (let k = 2; k <= 4; k++) if (Math.abs(hi - k * lo) < (k * LOBE_HALF_HZ) / 2) return true;
+  }
+  return false;
 };
 const db = (x: number) => 10 * Math.log10(Math.max(x, 1e-30));
+/**
+ * Pitch resolution of the WIN_MS analysis window: two partials closer than half the Hann window's
+ * bin spacing (1000 / WIN_MS Hz) cannot be told apart in one frame, so below ~250 Hz a fixed-cent
+ * tolerance is finer than the measurement itself (e.g. 75 cents at 47.6 Hz is only 2 Hz).
+ */
+const PITCH_RES_HZ = 500 / WIN_MS;
+const samePitch = (a: number, b: number, tolCents: number) =>
+  cents(a, b) < tolCents ||
+  Math.abs(a - b) < PITCH_RES_HZ ||
+  // Two "pitches" inside one tracked low-frequency lobe are the same tracked component.
+  (Math.min(a, b) < LOW_LOBE_HZ && Math.abs(a - b) < LOBE_HALF_HZ);
 
 export function isMonoSignal(left: Float32Array, right: Float32Array | null): boolean {
   if (!right || right.length !== left.length) return true;
@@ -350,6 +388,257 @@ function classifyAcousticEnd(hist: [number, number][], peakDb: number, dropDb: n
   return 'decay';
 }
 
+export interface BeatNullMeasure {
+  /** ms from the envelope maximum before the null down to the null (90% -> 10% of the dip, linear power) */
+  fallMs: number;
+  /** ms from the null up to the next envelope maximum (10% -> 90% of the rise, linear power) */
+  riseMs: number;
+  dipDb: number;
+  peakStepDb: number;
+  nullMs: number;
+}
+
+/**
+ * Shape of the power envelope around a dip: the interference null of two partials a few Hz apart
+ * (beating sub-bass, detuned unison, modal room tail) is a slow, symmetric V whose rise time is set
+ * by the beat period, while a new strike rises within one analysis window (attack + WIN_MS).
+ */
+export function measureBeatNull(env: [number, number][], fromMs: number, toMs: number): BeatNullMeasure | null {
+  let kMin = -1;
+  for (let k = 0; k < env.length; k++) {
+    if (env[k][0] < fromMs || env[k][0] > toMs) continue;
+    if (kMin < 0 || env[k][1] < env[kMin][1]) kMin = k;
+  }
+  if (kMin <= 0 || kMin >= env.length - 1) return null;
+  const eMin = env[kMin][1];
+  // Walk to the neighbouring envelope maxima (tolerating 0.3 dB ripple)
+  const walk = (dir: 1 | -1): number => {
+    let best = kMin;
+    for (let k = kMin + dir; k >= 0 && k < env.length; k += dir) {
+      if (env[k][1] > env[best][1]) best = k;
+      else if (env[k][1] < env[best][1] * 10 ** (-0.3 / 10)) break;
+    }
+    return best;
+  };
+  const kPre = walk(-1);
+  const kPost = walk(1);
+  const ePre = env[kPre][1];
+  const ePost = env[kPost][1];
+  if (kPre === kMin || kPost === kMin) return null;
+  const cross = (k0: number, k1: number, level: number): number => {
+    const dir = k1 > k0 ? 1 : -1;
+    for (let k = k0; k !== k1; k += dir) {
+      const a0 = env[k][1];
+      const a1 = env[k + dir][1];
+      if ((a0 - level) * (a1 - level) <= 0 && a0 !== a1) {
+        return env[k][0] + ((level - a0) / (a1 - a0)) * (env[k + dir][0] - env[k][0]);
+      }
+    }
+    return env[k1][0];
+  };
+  const lvl = (hi: number, p: number) => eMin + p * (hi - eMin);
+  const fallMs = cross(kMin, kPre, lvl(ePre, 0.1)) - cross(kMin, kPre, lvl(ePre, 0.9));
+  const riseMs = cross(kMin, kPost, lvl(ePost, 0.9)) - cross(kMin, kPost, lvl(ePost, 0.1));
+  return {
+    fallMs: Math.abs(fallMs),
+    riseMs: Math.abs(riseMs),
+    dipDb: db(Math.min(ePre, ePost)) - db(eMin),
+    peakStepDb: db(ePost) - db(ePre),
+    nullMs: env[kMin][0],
+  };
+}
+
+export function isBeatNull(m: BeatNullMeasure): boolean {
+  const slow = Math.min(m.fallMs, m.riseMs);
+  const ratio = Math.max(m.fallMs, m.riseMs) / Math.max(1e-6, slow);
+  return (
+    slow >= BEAT_MIN_TRANSITION_MS &&
+    ratio <= BEAT_MAX_ASYMMETRY &&
+    Math.abs(m.peakStepDb) <= BEAT_MAX_PEAK_STEP_DB &&
+    m.dipDb >= BEAT_MIN_DIP_DB
+  );
+}
+
+/**
+ * Re-join same-pitch, same-place event pairs that were split at an amplitude-beating null rather
+ * than at a new strike. Only the spectral power envelope of the first event's own tracked lobes is
+ * used; no beat grid, no tempo, no pattern prior. Holds are only ever extended to the measured end
+ * of the continuation, never shortened.
+ */
+function bridgeBeatNulls(
+  done: SoundEvent[],
+  trackOf: Map<string, { lobes: TrackedLobe[]; wl: number; wr: number }>,
+  sig: { L: Float32Array; R: Float32Array; rate: number; mono: boolean; a: Analyzer; decodeDelayMs: number; offsetMs: number },
+  candById: Map<string, Candidate>,
+): void {
+  const { L, R, rate, mono, a } = sig;
+  const PL = new Float32Array(a.bins);
+  const PR = new Float32Array(a.bins);
+  const hop = Math.max(1, Math.round((HOP_MS * rate) / 1000));
+  // Event time -> analysis frame-centre time (frame f starts at sample f*hop and covers WIN_MS)
+  const shift = -sig.decodeDelayMs + sig.offsetMs;
+  const envelope = (track: { lobes: TrackedLobe[]; wl: number; wr: number }, t0: number, t1: number): [number, number][] => {
+    const out: [number, number][] = [];
+    const s0 = Math.max(0, Math.floor((((t0 - shift - WIN_MS / 2) * rate) / 1000) / hop));
+    const s1 = Math.ceil((((t1 - shift - WIN_MS / 2) * rate) / 1000) / hop);
+    const projNorm = Math.max(0.25, track.wl * track.wl + track.wr * track.wr);
+    for (let f = s0; f <= s1 && f * hop < L.length; f++) {
+      a.power(L, f * hop, PL);
+      if (mono) PR.set(PL);
+      else a.power(R, f * hop, PR);
+      let e = 0;
+      for (const lb of track.lobes) {
+        let sL = 0, sR = 0;
+        for (let b = lb.lo; b <= lb.hi; b++) { sL += PL[b]; sR += PR[b]; }
+        e += (track.wl * sL + track.wr * sR) / projNorm;
+      }
+      out.push([(f * hop * 1000) / rate + WIN_MS / 2 + shift, e]);
+    }
+    return out;
+  };
+
+  const absorbed = new Set<SoundEvent>();
+  // Representative (the surviving first event) of every bridged chain
+  const rep = new Map<SoundEvent, SoundEvent>();
+  for (let j = 0; j < done.length; j++) {
+    const b = done[j];
+    if (!b.pitchHz) continue;
+    let host: SoundEvent | null = null;
+    let viaHarmonic = false;
+    let m: BeatNullMeasure | null = null;
+    const tried = new Set<SoundEvent>();
+    for (let i = j - 1; i >= 0 && !host && tried.size < BEAT_MAX_HOSTS; i--) {
+      const cand = done[i];
+      if (b.startMs - cand.startMs > 30_000) break;
+      const h = rep.get(cand) ?? cand;
+      if (absorbed.has(h) || h === b || !h.pitchHz || tried.has(h)) continue;
+      if (!mono && Math.abs(h.stereo.pan - b.stereo.pan) >= JOIN_PLACE) continue;
+      const gap = b.startMs - h.endMs;
+      const endedHere =
+        h.endReason === 'decay' ||
+        h.endReason === 'release' ||
+        h.endReason === 'reverb-tail' ||
+        (h.endReason === 'restruck' && h.endedBy === b.id);
+      // Same pitch at the same place: either the host "ended" just before b, or it is still
+      // sounding (a duplicate opened at a beat-null rise while the host kept ringing).
+      const overlapping = h.startMs + WIN_MS < b.startMs && h.endMs > b.startMs;
+      const split =
+        samePitch(h.pitchHz, b.pitchHz, 75) &&
+        ((endedHere && gap >= -WIN_MS && gap <= BEAT_MAX_GAP_MS) || overlapping);
+      // An upper harmonic of a note that is still sounding at the same place, re-emerging from
+      // its own beat null (its partner partial beats at n times the fundamental's beat rate).
+      const harmonic =
+        !split &&
+        overlapping &&
+        b.pitchHz > h.pitchHz * 1.5 &&
+        isHarmonicMultiple(h.pitchHz, b.pitchHz);
+      if (!split && !harmonic) continue;
+      tried.add(h);
+      // The envelope is followed on the lobes that were sounding before the dip: the host's own
+      // lobes for a same-pitch split, the re-emerging partial's lobes for a harmonic.
+      const track = trackOf.get(harmonic || (overlapping && h.endMs > b.startMs + WIN_MS) ? b.id : h.id);
+      if (!track || !track.lobes.length) continue;
+      const from = harmonic || overlapping ? b.startMs : Math.min(h.endMs, b.startMs);
+      const env = envelope(track, from - BEAT_SEARCH_MS, b.startMs + BEAT_SEARCH_MS);
+      const mm = measureBeatNull(env, from - 2 * WIN_MS, b.startMs + WIN_MS);
+      if (!mm || !isBeatNull(mm)) continue;
+      host = h;
+      viaHarmonic = harmonic;
+      m = mm;
+    }
+    if (!host || !m) continue;
+    const track = trackOf.get(host.id)!;
+
+    // Bridge: the host continues through the null to the continuation's measured end.
+    if (b.endMs >= host.endMs) {
+      host.endMs = b.endMs;
+      host.endReason = b.endReason;
+      if (b.endedBy) host.endedBy = b.endedBy;
+      else delete host.endedBy;
+    }
+    host.candidates.push(...b.candidates);
+    if (host.joinedBecause.length < 4) {
+      host.joinedBecause.push(
+        `${b.candidates[0]}: beat null at ${m.nullMs.toFixed(0)} ms (fall ${m.fallMs.toFixed(0)} ms / rise ${m.riseMs.toFixed(0)} ms, dip ${m.dipDb.toFixed(1)} dB) — same sound, not a new strike`,
+      );
+    }
+    for (const cid of b.candidates) {
+      const cr = candById.get(cid);
+      if (cr) {
+        cr.disposition = 'merged';
+        cr.mergedInto = host.id;
+        cr.reason = 'beat-null continuation';
+      }
+    }
+    // Later events that this one restruck now refer to the host
+    for (const ev of done) if (ev.endedBy === b.id && ev !== host) ev.endedBy = host.id;
+    if (!viaHarmonic) trackOf.set(host.id, track);
+    absorbed.add(b);
+    rep.set(b, host);
+  }
+  if (absorbed.size) {
+    const keep = done.filter((e) => !absorbed.has(e));
+    done.length = 0;
+    done.push(...keep);
+  }
+}
+
+const ATTACK_PARTIAL_ONSET_MS = 2.5;
+const ATTACK_PARTIAL_MAX_MS = 80;
+const ATTACK_PARTIAL_PAN = 0.05;
+const ATTACK_PARTIAL_UNDER_DB = 6;
+
+/**
+ * Inharmonic strike partials (hammer / mallet / struck-bar modes above f0) die within tens of ms
+ * while the harmonic body rings on. When such a short pitched component starts at the same instant
+ * (within the onset refiner's precision) and the same stereo position as a louder, longer, harmonic
+ * body, and its frequency is NOT a harmonic of that body, it is the same physical strike.
+ * Distinct simultaneous instruments are not absorbed: they differ in place, onset, length,
+ * level or harmonic relation (e.g. a kick under a bass sits below f0, a hi-hat is unpitched).
+ */
+function absorbAttackPartials(done: SoundEvent[], mono: boolean, candById: Map<string, Candidate>): void {
+  const absorbed = new Set<SoundEvent>();
+  for (let i = 0; i < done.length; i++) {
+    const x = done[i];
+    if (!x.pitchHz || x.endMs - x.startMs > ATTACK_PARTIAL_MAX_MS) continue;
+    if (x.endReason !== 'decay' && x.endReason !== 'release' && x.endReason !== 'reverb-tail') continue;
+    let host: SoundEvent | null = null;
+    for (let j = i - 1; j >= 0 && x.startMs - done[j].startMs <= ATTACK_PARTIAL_ONSET_MS; j--) if (fits(done[j])) { host = done[j]; break; }
+    for (let j = i + 1; !host && j < done.length && done[j].startMs - x.startMs <= ATTACK_PARTIAL_ONSET_MS; j++) if (fits(done[j])) host = done[j];
+    if (!host) continue;
+    absorbed.add(x);
+    host.candidates.push(...x.candidates);
+    if (host.joinedBecause.length < 4) {
+      host.joinedBecause.push(
+        `${x.candidates[0]}: inharmonic strike partial ${x.pitchHz.toFixed(0)} Hz (${(x.endMs - x.startMs).toFixed(0)} ms, ${(host.timbre.levelDb - x.timbre.levelDb).toFixed(0)} dB under) of the same attack`,
+      );
+    }
+    for (const cid of x.candidates) {
+      const cr = candById.get(cid);
+      if (cr) { cr.disposition = 'merged'; cr.mergedInto = host.id; cr.reason = 'inharmonic strike partial'; }
+    }
+    function fits(h: SoundEvent): boolean {
+      if (h === x || absorbed.has(h) || !h.pitchHz || h.pitchClarity < 0.5) return false;
+      if (Math.abs(h.startMs - x.startMs) > ATTACK_PARTIAL_ONSET_MS) return false;
+      if (!mono && Math.abs(h.stereo.pan - x.stereo.pan) > ATTACK_PARTIAL_PAN) return false;
+      if (h.endMs - h.startMs < 2 * (x.endMs - x.startMs)) return false;
+      if (h.timbre.levelDb - x.timbre.levelDb < ATTACK_PARTIAL_UNDER_DB) return false;
+      return x.pitchHz! > 1.5 * h.pitchHz && !isHarmonicMultiple(h.pitchHz, x.pitchHz!) && !isNearHarmonic(h.pitchHz, x.pitchHz!);
+    }
+  }
+  if (absorbed.size) {
+    const keep = done.filter((e) => !absorbed.has(e));
+    done.length = 0;
+    done.push(...keep);
+  }
+}
+
+/** True when `hi` lies within 75 cents of any integer harmonic of `f0` (up to the 16th). */
+function isNearHarmonic(f0: number, hi: number): boolean {
+  const n = Math.round(hi / f0);
+  return n >= 1 && n <= 16 && cents(hi, n * f0) < 75;
+}
+
 export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutput {
   const drop = o.endDropDb ?? 10;
   const rate = src.info.sampleRate;
@@ -522,7 +811,10 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
     return total;
   };
 
+  // Tracked lobes and stereo weights of every finished event (for the beat-null bridging pass)
+  const trackOf = new Map<string, { lobes: TrackedLobe[]; wl: number; wr: number }>();
   const finish = (lv: Live, endMs: number, reason: EndReason, by?: string) => {
+    trackOf.set(lv.ev.id, { lobes: lv.lobes.map((lb) => ({ ...lb })), wl: lv.wl, wr: lv.wr });
     const finalEnd = Math.max(lv.ev.startMs, endMs);
     lv.ev.endMs = +finalEnd.toFixed(2);
     lv.ev.endReason = reason;
@@ -638,6 +930,7 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
       minAfterPeak: Infinity,
       minAfterPeakMs: startMs,
       hist: [],
+      env: [],
     };
 
     lv.pre = inheritedLobes ? 0 : measureLiveEnergy(lv, QL, QR);
@@ -652,6 +945,13 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
     lv.first = lv.peak;
     lv.hist.push([t, db(lv.peak)]);
     return lv;
+  };
+
+  const dormant: Dormant[] = [];
+  const ENV_KEEP = Math.ceil((2 * BEAT_SEARCH_MS + BEAT_MAX_GAP_MS) / HOP_MS);
+  const pushEnv = (lv: Live, t: number, e: number) => {
+    lv.env.push([t, e]);
+    if (lv.env.length > ENV_KEEP) lv.env.shift();
   };
 
   for (let f = 0; f < nFrames; f++) {
@@ -703,9 +1003,54 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
           : floorLobeR[b] + 0.0005 * (vR - floorLobeR[b]);
     }
 
+    // ---- 0. Recently ended pitched sounds: was the "end" only an amplitude-beating null?
+    for (let k = dormant.length - 1; k >= 0; k--) {
+      const d = dormant[k];
+      const e = measureLiveEnergy(d.lv, PL, PR);
+      pushEnv(d.lv, t, e);
+      if (d.riseT === null) {
+        if (t - d.endT > BEAT_MAX_GAP_MS) { dormant.splice(k, 1); continue; }
+        if (e >= d.stopFloor) { d.riseT = t; d.maxE = e; }
+        continue;
+      }
+      if (e > d.maxE) { d.maxE = e; if (t - d.riseT <= BEAT_SEARCH_MS) continue; }
+      if (e >= d.maxE * 10 ** (-0.3 / 10) && t - d.riseT <= BEAT_SEARCH_MS) continue;
+      dormant.splice(k, 1);
+      // A new sound at the same pitch and place was already found during the rise: leave the
+      // decision to the bridging pass (which sees both events).
+      const lvPitch = d.lv.f0!;
+      const taken = live.some(
+        (o) =>
+          o.ev.startMs > d.lv.ev.endMs - 2 &&
+          o.f0 !== null &&
+          samePitch(o.f0, lvPitch, 75) &&
+          (mono || Math.abs(o.ev.stereo.pan - d.lv.ev.stereo.pan) < JOIN_PLACE),
+      );
+      if (taken) continue;
+      const m = measureBeatNull(d.lv.env, d.endT - WIN_MS, t);
+      if (!m || !isBeatNull(m)) continue;
+      const idx = done.indexOf(d.lv.ev);
+      if (idx < 0) continue;
+      done.splice(idx, 1);
+      if (d.lv.ev.joinedBecause.length < 4) {
+        d.lv.ev.joinedBecause.push(
+          `beat null at ${m.nullMs.toFixed(0)} ms (fall ${m.fallMs.toFixed(0)} ms / rise ${m.riseMs.toFixed(0)} ms, dip ${m.dipDb.toFixed(1)} dB) — sustained through, not ended`,
+        );
+      }
+      delete d.lv.ev.endedBy;
+      d.lv.ev.endReason = 'audio-end';
+      d.lv.recent = [];
+      d.lv.prevE = NaN;
+      d.lv.prevT = NaN;
+      d.lv.minAfterPeak = e;
+      d.lv.minAfterPeakMs = t;
+      live.push(d.lv);
+    }
+
     // ---- 1. Follow sounds already sounding (and detect same-pitch re-articulations)
     for (const lv of [...live]) {
       const e = measureLiveEnergy(lv, PL, PR);
+      pushEnv(lv, t, e);
       if (t <= lv.ev.startMs + PEAK_MS) {
         if (e > lv.peak) {
           lv.peak = e;
@@ -864,6 +1209,7 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
         const endMs = cross + u * WIN_MS + HOP_MS * 0.5;
         const reason = classifyAcousticEnd(lv.hist, db(lv.peak), drop);
         finish(lv, endMs, reason);
+        if (lv.f0 !== null) dormant.push({ lv, endT: t, stopFloor, riseT: null, maxE: 0 });
         continue;
       }
       lv.prevE = med;
@@ -1055,7 +1401,7 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
         if (!inSlideWindow(lv)) return false;
         const dx = mono ? 0 : Math.abs(lv.ev.stereo.pan - c.x);
         const sharedBins = c.bins.filter((b) => lv.bins.has(b)).length;
-        const sameF0 = lv.f0 !== null && c.f0 !== null && cents(lv.f0, c.f0) < 75;
+        const sameF0 = lv.f0 !== null && c.f0 !== null && samePitch(lv.f0, c.f0, 75);
         const harmF0 = lv.f0 !== null && c.f0 !== null && isHarmonicMultiple(lv.f0, c.f0);
         // Same pitch within stereo-widening tolerance (0.55), OR harmonic overtone/fundamental
         // emerging at the same stereo place, OR same pan & >=35% bin overlap.
@@ -1135,7 +1481,7 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
       const refinedDup = live.find((old) => {
         if (Math.abs(old.ev.startMs - lv.ev.startMs) > 18) return false;
         const dx = mono ? 0 : Math.abs(old.ev.stereo.pan - lv.ev.stereo.pan);
-        const sameF0 = old.f0 !== null && lv.f0 !== null && cents(old.f0, lv.f0) < 75;
+        const sameF0 = old.f0 !== null && lv.f0 !== null && samePitch(old.f0, lv.f0, 75);
         const harmF0 = old.f0 !== null && lv.f0 !== null && isHarmonicMultiple(old.f0, lv.f0);
         return (
           (sameF0 && dx < SAME_PITCH_PAN_MERGE) ||
@@ -1173,9 +1519,9 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
       for (const old of [...live]) {
         const dx = mono ? 0 : Math.abs(old.ev.stereo.pan - lv.ev.stereo.pan);
         const inOld = c.bins.filter((b) => old.bins.has(b)).length >= 0.5 * c.bins.length;
-        const samePitch = old.f0 && c.f0 ? cents(old.f0, c.f0) < RESTRIKE_CENTS : !old.f0 && !c.f0;
+        const restrikePitch = old.f0 && c.f0 ? samePitch(old.f0, c.f0, RESTRIKE_CENTS) : !old.f0 && !c.f0;
         // Require genuinely later re-strike (past the initial sliding window of `old`)
-        if (dx < JOIN_PLACE && samePitch && inOld && lv.ev.startMs > old.ev.startMs + WIN_MS) {
+        if (dx < JOIN_PLACE && restrikePitch && inOld && lv.ev.startMs > old.ev.startMs + WIN_MS) {
           finish(old, Math.max(old.ev.startMs, lv.ev.startMs - 1), 'restruck', lv.ev.id);
           continue;
         }
@@ -1220,6 +1566,11 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
   const audioEndMs = (L.length / rate) * 1000 - src.info.decodeDelayMs + src.info.offsetMs;
   for (const lv of [...live]) finish(lv, audioEndMs, 'audio-end');
 
+  done.sort((p, q) => p.startMs - q.startMs || (p.pitchHz ?? 0) - (q.pitchHz ?? 0));
+
+  bridgeBeatNulls(done, trackOf, { L, R, rate, mono, a, decodeDelayMs: src.info.decodeDelayMs, offsetMs: src.info.offsetMs }, candById);
+  absorbAttackPartials(done, mono, candById);
+
   for (const ev of done) {
     const durS = (ev.endMs - ev.startMs) / 1000;
     ev.timbre.decayDbPerS =
@@ -1228,7 +1579,6 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
         : 0;
   }
 
-  done.sort((p, q) => p.startMs - q.startMs || (p.pitchHz ?? 0) - (q.pitchHz ?? 0));
 
   // Final pass: absorb faint attack splatter (>=13 dB softer within 18 ms and nearby pan) — O(N) window scan
   const kept: SoundEvent[] = [];

@@ -27,6 +27,7 @@ import { vibeSounds } from '../../src/automap/vibemapping';
 import { runVibe2 } from '../../src/vibe';
 import { evaluateMatchedVibe2, synthExtendedAtRate, synthStandardAtRate } from './vibe-suite';
 import { vibeTestSong, overlapTestSong, SR } from './vibe-song';
+import { synthArtifactsAtRate } from './vibe-artifacts';
 
 const args = process.argv.slice(2);
 const opt = (k: string) => { const i = args.indexOf(k); return i >= 0 ? args.splice(i, 2)[1] : undefined; };
@@ -60,6 +61,31 @@ if (args[0] === 'v2-suite') {
       `panMax=${r.panAbsErr.max.toFixed(3)} laneErr=${r.laneMismatchCount} coll=${r.collisionCount} rtOk=${r.exportError.ok}`,
     );
     if (r.failures.length) console.log(`  failures (${r.failures.length}): ${r.failures.slice(0, 5).join(' | ')}`);
+  }
+  if (jsonOut) writeFileSync(jsonOut, JSON.stringify(reports, null, 2));
+} else if (args[0] === 'artifacts') {
+  // Acoustic-artifact regimes (beating sub-bass, detuned unison, modal tails, inharmonic attacks)
+  // next to true re-articulations: per-regime extra/missed events and restruck counts.
+  const reports = [];
+  for (const rate of [22050, 44100, 48000]) {
+    const s = synthArtifactsAtRate(rate);
+    const { eval: r, trace } = evaluateMatchedVibe2(`artifacts-${rate}Hz`, s.L, s.R, rate, s.truth, 7, 100);
+    const byRegime: Record<string, { truth: number; events: number; restruck: number }> = {};
+    for (const t of s.truth) (byRegime[t.regime] ??= { truth: 0, events: 0, restruck: 0 }).truth++;
+    for (const ev of trace.events) {
+      const t = [...s.truth].reverse().find((x) => ev.startMs >= x.t - 20);
+      if (!t) continue;
+      const b = byRegime[t.regime];
+      b.events++;
+      if (ev.endReason === 'restruck') b.restruck++;
+    }
+    console.log(
+      `${r.regime.padEnd(18)} F1=${r.f1.toFixed(3)} truth=${r.truthCount} detected=${r.detectedCount} extra=${r.extraCount} missed=${r.missedCount} ` +
+      `cut=${r.endSignedMs.earlyCut} ext=${r.endSignedMs.overExtend} panMax=${r.panAbsErr.max.toFixed(3)} laneErr=${r.laneMismatchCount} coll=${r.collisionCount} rtOk=${r.exportError.ok}`,
+    );
+    for (const [k, v] of Object.entries(byRegime)) console.log(`  ${k.padEnd(18)} truth=${v.truth} events=${v.events} restruck=${v.restruck}`);
+    if (r.failures.length) console.log(`  failures (${r.failures.length}): ${r.failures.slice(0, 6).join(' | ')}`);
+    reports.push({ ...r, byRegime });
   }
   if (jsonOut) writeFileSync(jsonOut, JSON.stringify(reports, null, 2));
 } else if (args[0] === 'overlap') {

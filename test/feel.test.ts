@@ -148,4 +148,113 @@ describe('Standalone Mathematical Feel-Scoring module', () => {
     expect(parsed[0].score).toBeGreaterThanOrEqual(0);
     expect(parsed[0].score).toBeLessThanOrEqual(100);
   });
+  it('4K mini-jack spacing: strain is monotone in the same-finger gap (240 ms -> 55 ms) and the score falls with it', () => {
+    const chart = (gap: number) => {
+      const m = createBeatmap({ keys: 4, bpm: 180, offset: 0 });
+      const n: Note[] = [];
+      for (let i = 0; i < 48; i++) n.push(makeNote(500 + i * 120, i % 2 ? 2 : 1));
+      for (let i = 0; i < 12; i++) n.push(makeNote(560 + i * 480, 0), makeNote(560 + i * 480 + gap, 0));
+      m.notes = sortNotes(n);
+      return m;
+    };
+    let prevStrain = -Infinity;
+    let prevMicro = -Infinity;
+    let prevScore = Infinity;
+    for (const gap of [240, 180, 120, 90, 70, 55]) {
+      const r = scoreFeel(chart(gap));
+      expect(r.features.jackStrain, `strain @${gap}`).toBeGreaterThanOrEqual(prevStrain);
+      expect(r.features.microJackRate, `micro @${gap}`).toBeGreaterThanOrEqual(prevMicro);
+      expect(r.score, `score @${gap}`).toBeLessThanOrEqual(prevScore);
+      prevStrain = r.features.jackStrain;
+      prevMicro = r.features.microJackRate;
+      prevScore = r.score;
+    }
+    // Below ~90 ms the micro-jack term must engage
+    expect(scoreFeel(chart(55)).features.microJackRate).toBeGreaterThan(0.1);
+  });
+
+  it('4K anchors: a column taking every other note loads anchorLoad and costs score vs every 4th', () => {
+    const chart = (every: number) => {
+      const m = createBeatmap({ keys: 4, bpm: 180, offset: 0 });
+      m.notes = sortNotes(Array.from({ length: 128 }, (_, i) => makeNote(500 + i * 90, i % every === 0 ? 0 : 1 + (i % 3))));
+      return m;
+    };
+    const light = scoreFeel(chart(4));
+    const heavy = scoreFeel(chart(2));
+    expect(heavy.features.anchorLoad).toBeGreaterThan(light.features.anchorLoad);
+    expect(heavy.score).toBeLessThan(light.score);
+  });
+
+  it('4K LN independence: holding a finger through same-hand taps raises interference; releasing before them does not', () => {
+    const chart = (holdMs: number) => {
+      const m = createBeatmap({ keys: 4, bpm: 180, offset: 0 });
+      const n: Note[] = [];
+      for (let i = 0, t = 500; i < 24; i++, t += 480) {
+        n.push(makeNote(t, 0, t + holdMs), makeNote(t + 120, 1), makeNote(t + 240, 1), makeNote(t + 360, 3));
+      }
+      m.notes = sortNotes(n);
+      return m;
+    };
+    const released = scoreFeel(chart(100));
+    const held = scoreFeel(chart(300));
+    expect(released.features.lnHoldInterference).toBe(0);
+    expect(held.features.lnHoldInterference).toBeGreaterThan(0.3);
+    expect(held.subScores.lnIndependence).toBeLessThan(released.subScores.lnIndependence);
+  });
+
+  it('4K burst -> LN section transition stays finite and bounded, with the transition surfaced in windows', () => {
+    const m = createBeatmap({ keys: 4, bpm: 180, offset: 0 });
+    const n: Note[] = [];
+    let t = 500;
+    for (let i = 0; i < 64; i++, t += 83) n.push(makeNote(t, [0, 2, 1, 3][i % 4]));
+    for (let i = 0; i < 16; i++, t += 333) n.push(makeNote(t, i % 2 ? 0 : 3, t + 300), makeNote(t + 166, i % 2 ? 1 : 2));
+    m.notes = sortNotes(n);
+    const r = scoreFeel(m);
+    expect(Number.isFinite(r.score)).toBe(true);
+    expect(r.holds).toBe(16);
+    expect(r.features.transitionSmoothness).toBeGreaterThanOrEqual(0);
+    expect(r.windows.length).toBeGreaterThan(1);
+    const dense = r.windows.reduce((a, w) => Math.max(a, w.nps), 0);
+    const sparse = r.windows.reduce((a, w) => Math.min(a, w.nps), Infinity);
+    expect(dense).toBeGreaterThan(sparse);
+  });
+
+  it('multi-key stress: 7K / 10K / 18K with 4,800 notes and 800 LNs score finite, bounded and fast', () => {
+    for (const K of [7, 10, 18]) {
+      const m = createBeatmap({ keys: K, bpm: 300, offset: 0 });
+      const n: Note[] = [];
+      for (let i = 0; i < 4000; i++) {
+        const t = 500 + i * 25;
+        n.push(makeNote(t, i % K));
+        if (i % 5 === 0) n.push(makeNote(t, (i + 3) % K, t + 400));
+      }
+      m.notes = sortNotes(n);
+      const t0 = Date.now();
+      const r = scoreFeel(m);
+      expect(Date.now() - t0, `${K}K runtime`).toBeLessThan(5000);
+      expect(r.notes).toBe(4800);
+      expect(r.holds).toBe(800);
+      expect(r.score).toBeGreaterThanOrEqual(0);
+      expect(r.score).toBeLessThanOrEqual(100);
+      for (const v of Object.values(r.features)) expect(Number.isFinite(v)).toBe(true);
+    }
+  });
+
+  it('boundaries: note order does not change the score; zero-length LNs and a lone column stay finite', () => {
+    const clean = makeCleanChart(7, 175, 64, true);
+    const shuffled = createBeatmap({ keys: 7, bpm: 175, offset: 500 });
+    shuffled.notes = [...clean.notes].reverse();
+    expect(scoreFeel(shuffled).score).toBe(scoreFeel(clean).score);
+
+    const zeroLn = createBeatmap({ keys: 4, bpm: 120, offset: 0 });
+    zeroLn.notes = sortNotes(Array.from({ length: 16 }, (_, i) => makeNote(500 + i * 200, i % 4, 500 + i * 200)));
+    const rz = scoreFeel(zeroLn);
+    expect(Number.isFinite(rz.score)).toBe(true);
+
+    const lone = createBeatmap({ keys: 10, bpm: 120, offset: 0 });
+    lone.notes = sortNotes(Array.from({ length: 32 }, (_, i) => makeNote(500 + i * 150, 9)));
+    const rl = scoreFeel(lone);
+    expect(Number.isFinite(rl.score)).toBe(true);
+    expect(rl.features.jackStrain).toBeGreaterThan(0);
+  });
 });
