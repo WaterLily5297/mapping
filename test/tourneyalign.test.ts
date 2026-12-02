@@ -15,6 +15,7 @@ import {
   compareDistributions,
   evaluateTourneyAlignment,
   fitTourneyPreferenceWeights,
+  rankedReferenceFor,
   rerankForTourneyAlignment,
   type PairwisePreferenceItem,
 } from '../src/analysis/tourneyalign';
@@ -346,5 +347,20 @@ describe('Tournament / Ranked alignment evaluator, distribution matching & pairw
     const coopSplit = rowGeometry(12, (1 << 0) | (1 << 4));
     expect(coopSplit.split).toBe(1);
     expect(coopSplit.hand).toBe(0);
+  });
+
+  it('built-in real osu!mania Ranked/Loved reference distributions cover 1K..18K and report bounded rankedSimilarity', () => {
+    for (let K = 1; K <= 18; K++) {
+      const ref = rankedReferenceFor(K);
+      expect(ref.keys).toBe(K);
+      expect(ref.columnEntropy).toBeGreaterThan(0.8);
+      const sum = ref.chordHistogram.reduce((s, v) => s + v, 0);
+      expect(Math.abs(sum - 1)).toBeLessThan(0.02);
+    }
+    const m = createBeatmap({ keys: 7, bpm: 150, offset: 0 });
+    m.notes = sortNotes(Array.from({ length: 64 }, (_, i) => makeNote(500 + i * 160, i % 7)));
+    const rep = evaluateTourneyAlignment(m);
+    expect(rep.rankedSimilarity).toBeGreaterThanOrEqual(0);
+    expect(rep.rankedSimilarity).toBeLessThanOrEqual(100);
   });
 });

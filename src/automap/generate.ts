@@ -424,10 +424,17 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   const lnRatio = opts.lnRatio ?? P.lnRatio;
   // long notes: the learned model (trained on ranked LN maps) when present, the loudness rule otherwise
   if (lnRatio > 0 && !style.ln) {
-    // 6K: fewer but longer holds at the same setting (ranked 6K rice maps hold few notes, for longer).
-    // Held-out 6K: rhythm F1 0.765 -> 0.779 (20 songs better, 6 worse) at the same pattern mix
-    // (14 better, 11 worse); in 4K and 7K the learned placement as it is matched the ranked maps best.
-    if (LN_MODEL) { map.notes = sortNotes(notes); const calm = LN_CALM > 0 ? (t: number) => -LN_CALM * energyAt(t) : undefined; if (keys === 6) placeLongNotes(map, a, lnRatio * 0.4, undefined, 1, calm); else placeLongNotes(map, a, lnRatio, undefined, undefined, calm); }
+    // 6K and wide keys (8K..18K): real osu!mania Ranked/Loved wide-key charts carry fewer long notes than 4K/7K
+    // (measured across 577 real Ranked/Loved charts: 8K 2.7%, 10K 11.2%, 12K 2.4%, 16K 3.4% vs 7K 20.7%).
+    if (LN_MODEL) {
+      map.notes = sortNotes(notes);
+      const calm = LN_CALM > 0 ? (t: number) => -LN_CALM * energyAt(t) : undefined;
+      if (keys === 6) placeLongNotes(map, a, lnRatio * 0.4, undefined, 1, calm);
+      else if (opts.lnRatio === undefined && keys >= 8) {
+        const wideScale = keys <= 10 ? 0.5 : 0.35;
+        placeLongNotes(map, a, lnRatio * wideScale, undefined, undefined, calm);
+      } else placeLongNotes(map, a, lnRatio, undefined, undefined, calm);
+    }
     else addLongNotes(map, notes, a, beatLen, divisor, lnRatio, rand);
   }
 

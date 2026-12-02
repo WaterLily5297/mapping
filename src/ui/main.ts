@@ -1081,7 +1081,7 @@ function renderEditorFeel() {
   }));
   const al = evaluateTourneyAlignment(editor.map);
   const ad = al.dimensions;
-  $('align-ed-row').textContent = `Ranked / Tourney alignment: ${al.alignmentScore.toFixed(1)} / 100 · ${al.band}`;
+  $('align-ed-row').textContent = `Ranked / Tourney alignment: ${al.alignmentScore.toFixed(1)} / 100 · ${al.band} (dist sim ${al.rankedSimilarity.toFixed(0)}%)`;
   $('align-ed-dims').innerHTML = ([['motif', ad.motifConsistency], ['readability', ad.visualReadability], ['contrast', ad.dynamicContrast], ['grammar', ad.patternGrammar]] as const)
     .map(([k, v]) => `<span class="chip">${k} ${v.toFixed(0)}</span>`).join('');
 }

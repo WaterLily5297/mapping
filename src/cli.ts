@@ -1161,7 +1161,7 @@ async function main() {
         console.log(`  sub-scores: flow ${x.subScores.flow} | jack comfort ${x.subScores.jackComfort} | hand balance ${x.subScores.handBalance} | LN indep ${x.subScores.lnIndependence} | rhythm ${x.subScores.rhythmicCoherence} | peak ${x.subScores.peakComfort}`);
         if (x.alignment) {
           const d = x.alignment.dimensions;
-          console.log(`  tourney/ranked alignment: ${x.alignment.alignmentScore.toFixed(1)} / 100 [${x.alignment.band}]  (motif ${d.motifConsistency} | readability ${d.visualReadability} | contrast ${d.dynamicContrast} | grammar ${d.patternGrammar})`);
+          console.log(`  tourney/ranked alignment: ${x.alignment.alignmentScore.toFixed(1)} / 100 [${x.alignment.band}]  (ranked dist sim ${x.alignment.rankedSimilarity.toFixed(1)}% | motif ${d.motifConsistency} | readability ${d.visualReadability} | contrast ${d.dynamicContrast} | grammar ${d.patternGrammar})`);
         }
         if (x.windows.length) {
           console.log(`  ${sparkline(Float32Array.from(x.windows.map((w) => w.score)), 60)}  feel over time`);

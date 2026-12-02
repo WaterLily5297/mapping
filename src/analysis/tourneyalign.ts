@@ -7,6 +7,7 @@
 import { type Beatmap, type Note, type TimingPoint, createBeatmap, getKeys, sortNotes } from '../core/beatmap';
 import { scoreFeel } from './feelmodel';
 import { rng } from '../core/rng';
+import rankedReferenceData from './ranked-reference.json';
 
 export type AlignmentBand = 'Tourney-Ready' | 'Ranked-Grade' | 'Playable' | 'Draft' | 'Raw';
 
@@ -45,6 +46,8 @@ export interface TourneyAlignmentReport {
   keys: number;
   alignmentScore: number;
   band: AlignmentBand;
+  /** 0..100 statistical similarity against built-in real osu!mania Ranked/Loved baseline for this key count */
+  rankedSimilarity: number;
   dimensions: AlignmentDimensions;
   distribution: ChartDistribution;
   diagnostics: {
@@ -477,10 +480,14 @@ export function evaluateTourneyAlignment(
     npsP90: +npsP90.toFixed(2),
   };
 
+  const refDist = rankedReferenceFor(K);
+  const rankedSimilarity = compareDistributions(distribution, refDist).similarity;
+
   return {
     keys: K,
     alignmentScore,
     band: bandForScore(alignmentScore),
+    rankedSimilarity,
     dimensions,
     distribution,
     diagnostics: {
@@ -492,6 +499,21 @@ export function evaluateTourneyAlignment(
       lnStaggerCount,
     },
   };
+}
+
+/** Return the built-in real osu!mania Ranked/Loved aggregate reference distribution for key count K (nearest available K). */
+export function rankedReferenceFor(keys: number): ChartDistribution {
+  const table = rankedReferenceData.byKeys as unknown as Record<string, { sampleCount: number; distribution: ChartDistribution }>;
+  const exact = table[String(keys)];
+  if (exact) return exact.distribution;
+  const avail = Object.keys(table).map(Number).sort((a, b) => a - b);
+  let nearest = avail[0] ?? 4;
+  let bestDiff = Infinity;
+  for (const k of avail) {
+    const d = Math.abs(k - keys);
+    if (d < bestDiff) { bestDiff = d; nearest = k; }
+  }
+  return { ...table[String(nearest)].distribution, keys };
 }
 
 /** Average multiple charts' distributions (e.g., a reference Ranked/Tourney mappool for key count K). */

@@ -1,0 +1,190 @@
+{
+  "source": "project-riz/osu-beatmaps (public osu!mania Ranked/Approved/Loved shards 0-5, aggregate statistics only)",
+  "totalCharts": 577,
+  "byKeys": {
+    "4": {
+      "sampleCount": 250,
+      "distribution": {
+        "keys": 4,
+        "notes": 1431,
+        "rows": 970,
+        "columnEntropy": 0.999,
+        "chordHistogram": [
+          0.6244,
+          0.3102,
+          0.0599,
+          0.0055
+        ],
+        "lnRatio": 0.1518,
+        "meanLnMs": 389.3,
+        "rollRate": 0.2983,
+        "altRate": 0.6515,
+        "jackRate": 0.0462,
+        "peakToCalmRatio": 1.925,
+        "npsMean": 9.24,
+        "npsP90": 12.29
+      }
+    },
+    "5": {
+      "sampleCount": 43,
+      "distribution": {
+        "keys": 5,
+        "notes": 1035,
+        "rows": 679,
+        "columnEntropy": 0.9974,
+        "chordHistogram": [
+          0.6569,
+          0.2701,
+          0.0639,
+          0.0091
+        ],
+        "lnRatio": 0.14,
+        "meanLnMs": 506,
+        "rollRate": 0.2673,
+        "altRate": 0.6059,
+        "jackRate": 0.0374,
+        "peakToCalmRatio": 1.86,
+        "npsMean": 7.97,
+        "npsP90": 10.57
+      }
+    },
+    "6": {
+      "sampleCount": 50,
+      "distribution": {
+        "keys": 6,
+        "notes": 1579,
+        "rows": 921,
+        "columnEntropy": 0.9959,
+        "chordHistogram": [
+          0.5604,
+          0.3003,
+          0.1063,
+          0.033
+        ],
+        "lnRatio": 0.1776,
+        "meanLnMs": 355.5,
+        "rollRate": 0.2645,
+        "altRate": 0.5793,
+        "jackRate": 0.0311,
+        "peakToCalmRatio": 1.935,
+        "npsMean": 10.4,
+        "npsP90": 14.13
+      }
+    },
+    "7": {
+      "sampleCount": 191,
+      "distribution": {
+        "keys": 7,
+        "notes": 1971,
+        "rows": 1036,
+        "columnEntropy": 0.9948,
+        "chordHistogram": [
+          0.5309,
+          0.2855,
+          0.1178,
+          0.0658
+        ],
+        "lnRatio": 0.2074,
+        "meanLnMs": 403.2,
+        "rollRate": 0.2907,
+        "altRate": 0.5115,
+        "jackRate": 0.0412,
+        "peakToCalmRatio": 1.88,
+        "npsMean": 11.59,
+        "npsP90": 15.62
+      }
+    },
+    "8": {
+      "sampleCount": 22,
+      "distribution": {
+        "keys": 8,
+        "notes": 841,
+        "rows": 453,
+        "columnEntropy": 0.9834,
+        "chordHistogram": [
+          0.49,
+          0.3251,
+          0.1136,
+          0.0713
+        ],
+        "lnRatio": 0.0268,
+        "meanLnMs": 494.3,
+        "rollRate": 0.2449,
+        "altRate": 0.4483,
+        "jackRate": 0.057,
+        "peakToCalmRatio": 2.085,
+        "npsMean": 9.02,
+        "npsP90": 12.75
+      }
+    },
+    "10": {
+      "sampleCount": 15,
+      "distribution": {
+        "keys": 10,
+        "notes": 1242,
+        "rows": 739,
+        "columnEntropy": 0.9832,
+        "chordHistogram": [
+          0.6061,
+          0.2656,
+          0.086,
+          0.0423
+        ],
+        "lnRatio": 0.1124,
+        "meanLnMs": 371.9,
+        "rollRate": 0.276,
+        "altRate": 0.556,
+        "jackRate": 0.057,
+        "peakToCalmRatio": 2.447,
+        "npsMean": 9.02,
+        "npsP90": 12.3
+      }
+    },
+    "12": {
+      "sampleCount": 2,
+      "distribution": {
+        "keys": 12,
+        "notes": 420,
+        "rows": 387,
+        "columnEntropy": 0.9601,
+        "chordHistogram": [
+          0.926,
+          0.074,
+          0,
+          0
+        ],
+        "lnRatio": 0.0244,
+        "meanLnMs": 235.3,
+        "rollRate": 0.0261,
+        "altRate": 0.9477,
+        "jackRate": 0,
+        "peakToCalmRatio": 1.411,
+        "npsMean": 3.97,
+        "npsP90": 4.75
+      }
+    },
+    "16": {
+      "sampleCount": 4,
+      "distribution": {
+        "keys": 16,
+        "notes": 668,
+        "rows": 462,
+        "columnEntropy": 0.957,
+        "chordHistogram": [
+          0.7303,
+          0.2095,
+          0.0559,
+          0.0043
+        ],
+        "lnRatio": 0.0339,
+        "meanLnMs": 134,
+        "rollRate": 0.066,
+        "altRate": 0.5016,
+        "jackRate": 0.0054,
+        "peakToCalmRatio": 2.302,
+        "npsMean": 3.69,
+        "npsP90": 4.88
+      }
+    }
+  }
+}
