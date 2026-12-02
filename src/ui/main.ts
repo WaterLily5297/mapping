@@ -1054,6 +1054,7 @@ function renderEditorFeel() {
     $('feel-ed-spots').replaceChildren();
     $('align-ed-row').textContent = '';
     $('align-ed-dims').innerHTML = '';
+    $('kin-ed-row').textContent = '';
     return;
   }
   score.textContent = `${f.score.toFixed(1)} / 100 · ${f.band}`;
@@ -1084,6 +1085,8 @@ function renderEditorFeel() {
   $('align-ed-row').textContent = `Ranked / Tourney alignment: ${al.alignmentScore.toFixed(1)} / 100 · ${al.band} (dist sim ${al.rankedSimilarity.toFixed(0)}%)`;
   $('align-ed-dims').innerHTML = ([['motif', ad.motifConsistency], ['readability', ad.visualReadability], ['contrast', ad.dynamicContrast], ['grammar', ad.patternGrammar]] as const)
     .map(([k, v]) => `<span class="chip">${k} ${v.toFixed(0)}</span>`).join('');
+  const kin = al.kinematics, gf = kin.geometricFlows, rs = kin.regimeShare;
+  $('kin-ed-row').textContent = `Hand kinematics: ${kin.kinematicsScore.toFixed(1)} / 100 · chord/slur/split ${Math.round(rs.chord * 100)}/${Math.round(rs.slur * 100)}/${Math.round(rs.split * 100)}% · flows L${gf.linearCount}/P${gf.parabolicCount}/G${gf.logarithmicCount}/∥${gf.parallelCount} · hidden anchors ${kin.hiddenAnchors.length}`;
 }
 
 function renderPatternList() {

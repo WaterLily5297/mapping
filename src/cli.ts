@@ -19,6 +19,7 @@ import { generateForStars, generateBestOf, QR_CANDIDATES } from './automap/targe
 import { starRating } from './analysis/difficulty';
 import { scoreFeel } from './analysis/feel';
 import { evaluateTourneyAlignment, rerankForTourneyAlignment } from './analysis/tourneyalign';
+import { analyzeKinematics } from './analysis/kinematics';
 import { feelSummary, feelLine } from './analysis/feelsummary';
 import { parseOsr } from './tools/osr';
 import { judge } from './tools/judge';
@@ -1126,7 +1127,7 @@ async function main() {
       return;
     }
     case 'feel': {
-      if (!input) die('usage: maniamap feel <map.osu|.osz> [--from ms --to ms] [--osr replay.osr] [--align] [--json]');
+      if (!input) die('usage: maniamap feel <map.osu|.osz> [--from ms --to ms] [--osr replay.osr] [--align] [--kinematics] [--json]');
       const maps: [string, Beatmap][] = [];
       if (input.endsWith('.osz')) {
         for (const [name, data] of Object.entries(unzipSync(readFileSync(input)))) {
@@ -1137,11 +1138,13 @@ async function main() {
       const lo = num(a, 'from', -Infinity)!;
       const hi = num(a, 'to', Infinity)!;
       const withAlign = !!a.align;
+      const withKin = !!a.kinematics;
       const osrPath = typeof a.osr === 'string' ? a.osr : undefined;
       const osrBytes = osrPath ? new Uint8Array(readFileSync(osrPath)) : undefined;
       const rows = maps.map(([name, m]) => {
         const f = scoreFeel(m, { lo, hi });
         const alignment = withAlign ? evaluateTourneyAlignment(m) : undefined;
+        const kinematics = !withAlign && withKin ? analyzeKinematics(m) : undefined;
         let replay: { player: string; accuracy: number; misses: number; meanAbsErrorMs: number } | undefined;
         if (osrBytes) {
           try {
@@ -1152,7 +1155,7 @@ async function main() {
             replay = { player: rep.player, accuracy: +(j.accuracy * 100).toFixed(2), misses: j.counts.miss, meanAbsErrorMs: +meanAbs.toFixed(1) };
           } catch (e) { console.error(`replay not used for ${name}: ${(e as Error).message}`); }
         }
-        return { name, version: m.metadata.get('Version') ?? '', ...f, ...(alignment ? { alignment } : {}), ...(replay ? { replay } : {}) };
+        return { name, version: m.metadata.get('Version') ?? '', ...f, ...(alignment ? { alignment } : {}), ...(kinematics ? { kinematics } : {}), ...(replay ? { replay } : {}) };
       });
       if (a.json) { console.log(JSON.stringify(rows, null, 2)); return; }
       for (const x of rows) {
@@ -1162,6 +1165,13 @@ async function main() {
         if (x.alignment) {
           const d = x.alignment.dimensions;
           console.log(`  tourney/ranked alignment: ${x.alignment.alignmentScore.toFixed(1)} / 100 [${x.alignment.band}]  (ranked dist sim ${x.alignment.rankedSimilarity.toFixed(1)}% | motif ${d.motifConsistency} | readability ${d.visualReadability} | contrast ${d.dynamicContrast} | grammar ${d.patternGrammar})`);
+        }
+        const kin = x.alignment?.kinematics ?? x.kinematics;
+        if (kin) {
+          const gf = kin.geometricFlows;
+          const rs = kin.regimeShare;
+          console.log(`  hand kinematics: ${kin.kinematicsScore.toFixed(1)} / 100  (flow ${kin.flowScore} | chord/slur/split ${Math.round(rs.chord * 100)}/${Math.round(rs.slur * 100)}/${Math.round(rs.split * 100)}% | hidden anchors ${kin.hiddenAnchors.length} | asym strain ${kin.asymmetricStrain.toFixed(2)})`);
+          console.log(`  2K cyclic flows: linear ${gf.linearCount} (wrap ${gf.cyclicWrapLinearCount}) | parabolic ${gf.parabolicCount} | log ${gf.logarithmicCount} | parallel ${gf.parallelCount} (split-edge ${gf.splitEdgeParallelCount}) | coverage ${Math.round(gf.flowCoverage * 100)}%`);
         }
         if (x.windows.length) {
           console.log(`  ${sparkline(Float32Array.from(x.windows.map((w) => w.score)), 60)}  feel over time`);

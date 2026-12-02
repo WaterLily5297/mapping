@@ -6,6 +6,7 @@
  */
 import { type Beatmap, type Note, type TimingPoint, createBeatmap, getKeys, sortNotes } from '../core/beatmap';
 import { scoreFeel } from './feelmodel';
+import { analyzeKinematics, type KinematicsReport } from './kinematics';
 import { rng } from '../core/rng';
 import rankedReferenceData from './ranked-reference.json';
 
@@ -48,6 +49,8 @@ export interface TourneyAlignmentReport {
   band: AlignmentBand;
   /** 0..100 statistical similarity against built-in real osu!mania Ranked/Loved baseline for this key count */
   rankedSimilarity: number;
+  /** Objective hand-kinematics, micro-component clustering, hidden anchors & 2K cyclic geometric flows */
+  kinematics: KinematicsReport;
   dimensions: AlignmentDimensions;
   distribution: ChartDistribution;
   diagnostics: {
@@ -482,12 +485,14 @@ export function evaluateTourneyAlignment(
 
   const refDist = rankedReferenceFor(K);
   const rankedSimilarity = compareDistributions(distribution, refDist).similarity;
+  const kinematics = analyzeKinematics(map);
 
   return {
     keys: K,
     alignmentScore,
     band: bandForScore(alignmentScore),
     rankedSimilarity,
+    kinematics,
     dimensions,
     distribution,
     diagnostics: {
@@ -671,13 +676,17 @@ export function rerankForTourneyAlignment<T extends { map: Beatmap }>(
   if (!candidates.length) throw new Error('rerankForTourneyAlignment requires at least one candidate');
   let bestIdx = 0;
   let bestRep = evaluateTourneyAlignment(candidates[0].map, weights);
+  const combined = (r: TourneyAlignmentReport) => 0.85 * r.alignmentScore + 0.15 * r.kinematics.kinematicsScore;
+  let bestScore = combined(bestRep);
   const scores: number[] = [bestRep.alignmentScore];
   for (let i = 1; i < candidates.length; i++) {
     const rep = evaluateTourneyAlignment(candidates[i].map, weights);
     scores.push(rep.alignmentScore);
-    if (rep.alignmentScore > bestRep.alignmentScore) {
+    const sc = combined(rep);
+    if (sc > bestScore) {
       bestIdx = i;
       bestRep = rep;
+      bestScore = sc;
     }
   }
   return { best: candidates[bestIdx], report: bestRep, index: bestIdx, scores };

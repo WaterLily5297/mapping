@@ -268,6 +268,11 @@ function scoreBarErgonomics(
         const df = Math.abs(c - handLastCol[h]);
         if (df === 1 && dtH >= 45 && dtH <= 260) cost -= 1.2;
         else if (df >= 2 && dtH < 190 && K >= 6) cost += (df - 1) * ((190 - dtH) / 140) * 2.5;
+        // Asymmetric same-hand squeeze penalty: tighter right-hand/subsequent interval amplifies local strain
+        if (k >= 2 && dtH > 0 && dtH < 115) {
+          const prevDt = Math.max(20, rows[idx[k - 1]].t - rows[idx[k - 2]].t);
+          if (dtH < prevDt * 0.65) cost += Math.min(2.2, (prevDt / Math.max(20, dtH) - 1.5) * 0.9);
+        }
       }
       if (stereo) {
         const target = r.centroid * (K - 1);
