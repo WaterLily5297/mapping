@@ -13,6 +13,7 @@ import { LoopGuard, type StopReason } from '../core/guard';
 import {
   analyzer,
   refineStartMs,
+  shortHannOf,
   stopPoint,
   WIN_MS,
   HOP_MS,
@@ -21,7 +22,9 @@ import {
   type Analyzer,
 } from './spectra';
 import { FrameRing, SpectrumCache, type FrameSlot } from './frames';
-import { fineEnvelope, fineWindowMs, preciseFrequency, PRECISE_WIN_MS, strongestStep, type StepRise } from './envelope';
+import { detectNewEnergyPeaks, type Peak } from './detect';
+import { PipelineError, type FrameFeed, type FrameFeedFactory } from './pipeline';
+import { fineEnvelope, fineWindowMs, type FineEnvelopeFn, preciseFrequency, PRECISE_WIN_MS, strongestStep, type StepRise } from './envelope';
 import type {
   Candidate,
   CenterKind,
@@ -42,6 +45,12 @@ export interface EngineOptions {
   endDropDb?: number;
   /** wall-clock safety cap in ms (default 60_000 ms) */
   maxMs?: number;
+  /**
+   * Parallel frame pipeline (pipeline.ts): FFTs, floors and peak detection run ahead of the engine
+   * on worker threads. Results are identical with and without it; when it is absent, returns null
+   * or fails, every frame is computed on this thread.
+   */
+  frameFeed?: FrameFeedFactory;
 }
 
 export interface EngineOutput {
@@ -98,15 +107,6 @@ const STEP_RECHECK_MS = 10;
 const STEP_MIN_JUMP = 0.2;
 const STEP_MIN_SHARPNESS = 4.5;
 
-interface Peak {
-  bin: number;
-  hz: number;
-  e: number;
-  l: number;
-  r: number;
-  x: number;
-  detector: 'new-energy' | 'swell';
-}
 
 interface Comp {
   noise?: number;
@@ -489,10 +489,13 @@ function bridgeBeatNulls(
   sig: { L: Float32Array; R: Float32Array; rate: number; mono: boolean; a: Analyzer; decodeDelayMs: number; offsetMs: number },
   candById: Map<string, Candidate>,
   strikeVerified: Set<string> = new Set(),
+  feed: FrameFeed | null = null,
 ): void {
   const { L, R, rate, mono, a } = sig;
   const hop = Math.max(1, Math.round((HOP_MS * rate) / 1000));
   const cache = new SpectrumCache(a, L, R, mono, hop, 512);
+  // Frames this pass revisits are recomputed in parallel batches when worker threads are available.
+  if (feed) cache.batch = (fs) => feed.spectra(fs);
   // Event time -> analysis frame-centre time (frame f starts at sample f*hop and covers WIN_MS)
   const shift = -sig.decodeDelayMs + sig.offsetMs;
   const envelope = (track: { lobes: TrackedLobe[]; wl: number; wr: number }, t0: number, t1: number): [number, number][] => {
@@ -500,6 +503,7 @@ function bridgeBeatNulls(
     const s0 = Math.max(0, Math.floor((((t0 - shift - WIN_MS / 2) * rate) / 1000) / hop));
     const s1 = Math.ceil((((t1 - shift - WIN_MS / 2) * rate) / 1000) / hop);
     const projNorm = Math.max(0.25, track.wl * track.wl + track.wr * track.wr);
+    cache.prefetch(s0, Math.min(s1, Math.ceil(L.length / hop) - 1));
     for (let f = s0; f <= s1 && f * hop < L.length; f++) {
       const { PL, PR } = cache.get(f);
       let e = 0;
@@ -623,6 +627,7 @@ function absorbHarmonicSwells(
   sig: { L: Float32Array; R: Float32Array; rate: number; mono: boolean; decodeDelayMs: number; offsetMs: number },
   candById: Map<string, Candidate>,
   strikeVerified: Set<string>,
+  fineEnv: FineEnvelopeFn = fineEnvelope,
 ): void {
   const { L, R, rate, mono } = sig;
   const toSig = (ms: number) => ms + sig.decodeDelayMs - sig.offsetMs;
@@ -652,7 +657,7 @@ function absorbHarmonicSwells(
     const t0 = toSig(x.startMs);
     const st = sameAttack
       ? null
-      : strongestStep(fineEnvelope(L, R, rate, [x.pitchHz], wl, wr, W, t0 - WIN_MS - 3 * W, t0 + WIN_MS + 2 * W, 1), t0 - WIN_MS, t0 + WIN_MS);
+      : strongestStep(fineEnv(L, R, rate, [x.pitchHz], wl, wr, W, t0 - WIN_MS - 3 * W, t0 + WIN_MS + 2 * W, 1), t0 - WIN_MS, t0 + WIN_MS);
     if (st && st.jump >= STEP_MIN_JUMP && st.sharpness >= STEP_MIN_SHARPNESS) continue;
     absorbed.add(x);
     if (x.endMs > host.endMs) {
@@ -744,160 +749,22 @@ function isNearHarmonic(f0: number, hi: number): boolean {
   return n >= 1 && n <= 16 && cents(hi, n * f0) < 75;
 }
 
-interface DetectParams {
-  a: Analyzer;
-  mono: boolean;
-  /** current frame, the frame one window back (lag), and two windows back (lag2; = pre when unavailable) */
-  cur: FrameSlot;
-  pre: FrameSlot;
-  pre2: FrameSlot;
-  hasLag2: boolean;
-  floorT: Float32Array;
-  floorL: Float32Array;
-  floorR: Float32Array;
-  eps: number;
-  gainLin: number;
-  swellGainLin: number;
-  floorLin: number;
-  dynFloor: number;
-  binSpread: number;
-  nearSpread: number;
-  /** true when a live sound already owns bin b (a swell may not start there) */
-  heldByLive: (b: number) => boolean;
-}
-
-const LOBE_GAIN_LIN = 10 ** (2.2 / 10);
-
-/**
- * Stage 2a: spectral peaks carrying NEW energy in this frame (total or either channel), or a slow
- * swell against the frame two windows back. Pure function of the cached frames.
- */
-function detectNewEnergyPeaks(p: DetectParams): Peak[] {
-  const { a, mono, cur, pre, pre2, hasLag2, floorT, floorL, floorR, eps, gainLin, swellGainLin, floorLin, dynFloor, binSpread, nearSpread } = p;
-  const PL = cur.PL, PR = cur.PR, QL = pre.PL, QR = pre.PR, Q2L = pre2.PL, Q2R = pre2.PR;
-  const lobePost = cur.lobeT, lobePostL = cur.lobeL, lobePostR = cur.lobeR;
-  const lobePreL = pre.lobeL, lobePreR = pre.lobeR;
-  const prefPost = cur.prefT, prefPre = pre.prefT, prefPre2 = pre2.prefS;
-  const hb = a.lobeHalfBins;
-  const minBin = a.minBin, maxBin = a.maxBin, bins = a.bins;
-
-  // Largest energy that is LEAVING a bin within ±binSpread of b. Only bins whose energy is
-  // leaving (vibrato/chorus/stopping) mask neighbouring bins; a stationary ringing harmonic does
-  // NOT mask a new sound at a neighbouring frequency. Evaluated only for bins that already pass
-  // the cheaper lobe tests.
-  const movedMaxT = (b: number): number => {
-    let m = 0;
-    const e = Math.min(maxBin, b + binSpread);
-    for (let k = Math.max(minBin, b - binSpread); k <= e; k++) {
-      const preB = QL[k] + QR[k];
-      if (PL[k] + PR[k] < 0.85 * preB) {
-        const v = Math.fround(preB);
-        if (v > m) m = v;
-      }
-    }
-    return m;
-  };
-  const movedMaxC = (P: Float32Array, Q: Float32Array, b: number): number => {
-    let m = 0;
-    const e = Math.min(maxBin, b + binSpread);
-    for (let k = Math.max(minBin, b - binSpread); k <= e; k++) if (P[k] < 0.85 * Q[k] && Q[k] > m) m = Q[k];
-    return m;
-  };
-
-  const rawPeaks: Peak[] = [];
-  for (let b = minBin; b <= maxBin; b++) {
-    const postL = lobePost[b];
-    const lpL = lobePreL[b];
-    const lpR = lobePreR[b];
-    const lobePreB = Math.fround(lpL + lpR);
-    const totGain =
-      postL >= LOBE_GAIN_LIN * (lobePreB + eps) &&
-      postL - lobePreB >= floorLin * floorT[b] &&
-      PL[b] + PR[b] >= gainLin * (Math.max(Math.fround(QL[b] + QR[b]), movedMaxT(b)) + eps);
-    const leftGain =
-      !mono &&
-      lobePostL[b] >= LOBE_GAIN_LIN * (lpL + eps) &&
-      lobePostL[b] - lpL >= floorLin * floorL[b] &&
-      lobePostL[b] >= dynFloor * 0.5 &&
-      PL[b] >= gainLin * (Math.max(QL[b], movedMaxC(PL, QL, b)) + eps);
-    const rightGain =
-      !mono &&
-      lobePostR[b] >= LOBE_GAIN_LIN * (lpR + eps) &&
-      lobePostR[b] - lpR >= floorLin * floorR[b] &&
-      lobePostR[b] >= dynFloor * 0.5 &&
-      PR[b] >= gainLin * (Math.max(QR[b], movedMaxC(PR, QR, b)) + eps);
-
-    let det: 'new-energy' | 'swell' | null = null;
-    if (totGain || leftGain || rightGain) {
-      det = 'new-energy';
-    } else if (hasLag2 && postL > lobePreB * 1.15 && postL >= dynFloor) {
-      const lo = Math.max(0, b - hb);
-      const hi = Math.min(bins - 1, b + hb);
-      const lobePre2B = Math.fround(prefPre2[hi + 1] - prefPre2[lo]);
-      if (
-        postL >= swellGainLin * (lobePre2B + eps) &&
-        postL - lobePre2B >= floorLin * floorT[b] &&
-        !p.heldByLive(b)
-      ) {
-        det = 'swell';
-      }
-    }
-    if (!det) continue;
-
-    // Reject stopping-sound spectral widening when broader neighbourhood energy is falling
-    const nLo = Math.max(0, b - nearSpread);
-    const nHi = Math.min(bins - 1, b + nearSpread);
-    const nearPost = prefPost[nHi + 1] - prefPost[nLo];
-    const nearPre = det === 'swell' ? prefPre2[nHi + 1] - prefPre2[nLo] : prefPre[nHi + 1] - prefPre[nLo];
-    if (nearPost < nearPre && !leftGain && !rightGain) continue;
-
-    // Local spectral peak within ±hb bins (on total spectrum, or on gaining channel when per-channel triggered)
-    const chSpec = !totGain && leftGain && !rightGain ? PL : !totGain && rightGain && !leftGain ? PR : null;
-    const valAt = (k: number) => (chSpec ? chSpec[k] : PL[k] + PR[k]);
-    const v = valAt(b);
-    if (v < valAt(b - 1) || v < valAt(b + 1)) continue;
-    let isLobeMax = true;
-    for (let k = Math.max(minBin, b - hb); k <= Math.min(maxBin, b + hb); k++) {
-      if (k !== b && valAt(k) > v) { isLobeMax = false; break; }
-    }
-    if (!isLobeMax) continue;
-
-    // Parabolic frequency interpolation on log power
-    const y0 = db(valAt(b - 1));
-    const y1 = db(v);
-    const y2 = db(valAt(b + 1));
-    const den = y0 - 2 * y1 + y2;
-    const hz = a.hzOf(b + (den < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (y0 - y2)) / den)) : 0));
-
-    // Per-lobe stereo balance (use gained L/R whenever bin was already held by another sound)
-    const refL = det === 'swell' ? Q2L : QL;
-    const refR = det === 'swell' ? Q2R : QR;
-    let pL = 0, pR = 0, qL = 0, qR = 0;
-    for (let k = Math.max(minBin, b - hb); k <= Math.min(maxBin, b + hb); k++) {
-      pL += PL[k];
-      pR += PR[k];
-      qL += refL[k];
-      qR += refR[k];
-    }
-    const held = qL + qR >= 0.2 * (pL + pR);
-    // Amplitude-difference gain (sqrt(p) - sqrt(q))^2 avoids the 2*|A|*|B|*cos(phi) cross-term
-    // blowup when a new sound enters at the exact same frequency as an existing opposite-pan sound.
-    const gL = Math.max(0, Math.sqrt(Math.max(0, pL)) - Math.sqrt(Math.max(0, qL))) ** 2;
-    const gR = Math.max(0, Math.sqrt(Math.max(0, pR)) - Math.sqrt(Math.max(0, qR))) ** 2;
-    const useGain = held && gL + gR > 0;
-    const bl = useGain ? gL : pL;
-    const br = useGain ? gR : pR;
-    const norm = bl + br || 1;
-    const eVal = held ? gL + gR : Math.max(0, pL + pR - (qL + qR));
-    if (eVal <= 0) continue;
-    const l = (eVal * bl) / norm;
-    const r = (eVal * br) / norm;
-    rawPeaks.push({ bin: b, hz, e: eVal, l, r, x: mono ? 0 : xOf(l, r), detector: det });
-  }
-  return rawPeaks;
-}
 
 export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutput {
+  const held: { feed: FrameFeed | null } = { feed: null };
+  try {
+    return runEngineOnce(src, o, held);
+  } catch (e) {
+    if (!(e instanceof PipelineError)) throw e;
+    held.feed?.close();
+    held.feed = null;
+    return runEngineOnce(src, { ...o, frameFeed: undefined }, held);
+  } finally {
+    held.feed?.close();
+  }
+}
+
+function runEngineOnce(src: EngineSource, o: EngineOptions, held: { feed: FrameFeed | null }): EngineOutput {
   const drop = o.endDropDb ?? 10;
   const rate = src.info.sampleRate;
   const L = src.left;
@@ -942,8 +809,16 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
   const floorLobe = frames.floorT;
   const floorLobeL = frames.floorL;
   const floorLobeR = frames.floorR;
-  const ringL = frames.slots.map((x) => x.PL);
-  const ringR = frames.slots.map((x) => x.PR);
+  // Frames (and their raw peaks) computed ahead on worker threads, when available
+  const feed = o.frameFeed
+    ? o.frameFeed(L, R, {
+        rate, mono, hop, nFrames, lag, lag2, eps, gate, gainLin, swellGainLin, floorLin, localMaskLin,
+        localAlpha: 1 - Math.exp(-HOP_MS / 250), binSpread, nearSpread,
+      })
+    : null;
+  held.feed = feed;
+  const slotOf = (g: number): FrameSlot => (feed ? feed.slot(g) : frames.slot(g));
+  const fineEnv: FineEnvelopeFn = feed ? feed.fineEnvelope : fineEnvelope;
 
   // Running local frame energy (~400 ms exponential average) for perceptual masking without flattening dynamics
   let localFrameE = 0;
@@ -952,10 +827,7 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
   // Short-window onset refiner state
   const shortAn = analyzer(rate, SHORT_WIN_MS);
   const shortWin = Math.max(16, Math.round((SHORT_WIN_MS * rate) / 1000));
-  const shortHann = Float64Array.from(
-    { length: shortWin },
-    (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * (i + 0.5)) / shortWin),
-  );
+  const shortHann = shortHannOf(rate);
   let shortSumW = 0;
   for (let i = 0; i < shortWin; i++) shortSumW += shortHann[i];
   const shortBufL = new Float32Array(shortAn.bins);
@@ -1285,7 +1157,7 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
     if (hi <= from) return null;
     const W = fineWindowMs(lv.f0);
     const strongest = [...lv.lobes].sort((p, q) => q.peakE - p.peakE).slice(0, 3);
-    const fine = fineEnvelope(L, R, rate, strongest.map((lb) => lb.hz), lv.wl, lv.wr, W, from - 3 * W, hi + 2 * W, 1);
+    const fine = fineEnv(L, R, rate, strongest.map((lb) => lb.hz), lv.wl, lv.wr, W, from - 3 * W, hi + 2 * W, 1);
     const st = strongestStep(fine, from, hi);
     return st && st.jump >= STEP_MIN_JUMP && st.sharpness >= STEP_MIN_SHARPNESS ? { ...st, winMs: W } : null;
   };
@@ -1323,10 +1195,14 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
     if (lv.env.length > ENV_KEEP) lv.env.shift();
   };
 
+  let guardStopped = false;
   for (let f = 0; f < nFrames; f++) {
-    if (f % GUARD_BLOCK === 0 && !guard.step()) break;
+    if (f % GUARD_BLOCK === 0 && !guard.step()) {
+      guardStopped = true;
+      break;
+    }
 
-    const cur = frames.analyse(f);
+    const cur = feed ? feed.frame(f) : frames.analyse(f);
     const PL = cur.PL;
     const PR = cur.PR;
     const prefPost = cur.prefT;
@@ -1382,8 +1258,8 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
       const st = findStep(d.lv, d.riseT - WIN_MS, t + WIN_MS);
       if (st) {
         d.lv.stepCheckedTo = t + WIN_MS;
-        const QLprev = ringL[(f - Math.min(f, lag)) % ringLen];
-        const QRprev = ringR[(f - Math.min(f, lag)) % ringLen];
+        const QLprev = slotOf(f - Math.min(f, lag)).PL;
+        const QRprev = slotOf(f - Math.min(f, lag)).PR;
         applyStep(d.lv, f, e, st, QLprev, QRprev, PL, PR).stepCheckedTo = t + WIN_MS;
       }
     }
@@ -1456,8 +1332,8 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
           lv.lobes.length > 0
         ) {
           let riseL = 0, riseR = 0;
-          const QLprev = ringL[(f - Math.min(f, lag)) % ringLen];
-          const QRprev = ringR[(f - Math.min(f, lag)) % ringLen];
+          const QLprev = slotOf(f - Math.min(f, lag)).PL;
+          const QRprev = slotOf(f - Math.min(f, lag)).PR;
           for (const lb of lv.lobes) {
             for (let b = lb.lo; b <= lb.hi; b++) {
               riseL += Math.max(0, PL[b] - QLprev[b]);
@@ -1504,8 +1380,8 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
       ) {
         const back = lv.env[lv.env.length - 1 - lag][1];
         if (e >= back * STEP_TRIGGER_LIN) {
-          const QLprev = ringL[(f - Math.min(f, lag)) % ringLen];
-          const QRprev = ringR[(f - Math.min(f, lag)) % ringLen];
+          const QLprev = slotOf(f - Math.min(f, lag)).PL;
+          const QRprev = slotOf(f - Math.min(f, lag)).PR;
           let riseL = 0, riseR = 0;
           for (const lb of lv.lobes) {
             for (let b = lb.lo; b <= lb.hi; b++) {
@@ -1556,20 +1432,22 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
     if (f < lag) continue;
 
     // ---- 2. Detect new spectral energy in this frame (per-channel stereo + total)
-    const pre = frames.slot(f - lag);
+    const pre = slotOf(f - lag);
     const QL = pre.PL;
     const QR = pre.PR;
     const hasLag2 = f >= lag2;
-    const pre2 = hasLag2 ? frames.slot(f - lag2) : pre;
+    const pre2 = hasLag2 ? slotOf(f - lag2) : pre;
     const Q2L = pre2.PL;
     const Q2R = pre2.PR;
 
     const dynFloor = Math.max(gate * 0.5, localFrameE * localMaskLin);
-    const rawPeaks = detectNewEnergyPeaks({
-      a, mono, cur, pre, pre2, hasLag2, floorT: floorLobe, floorL: floorLobeL, floorR: floorLobeR,
-      eps, gainLin, swellGainLin, floorLin, dynFloor, binSpread, nearSpread,
-      heldByLive: (b) => live.some((lv) => lv.bins.has(b)),
-    });
+    const heldByLive = (b: number) => live.some((lv) => lv.bins.has(b));
+    const rawPeaks = feed
+      ? feed.peaks(f).filter((p) => p.detector !== 'swell' || !heldByLive(p.bin))
+      : detectNewEnergyPeaks({
+          a, mono, cur, pre, pre2, hasLag2, floorT: floorLobe, floorL: floorLobeL, floorR: floorLobeR,
+          eps, gainLin, swellGainLin, floorLin, dynFloor, binSpread, nearSpread, heldByLive,
+        });
 
     if (!rawPeaks.length) continue;
 
@@ -1811,8 +1689,9 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
 
   done.sort((p, q) => p.startMs - q.startMs || (p.pitchHz ?? 0) - (q.pitchHz ?? 0));
 
-  bridgeBeatNulls(done, trackOf, { L, R, rate, mono, a, decodeDelayMs: src.info.decodeDelayMs, offsetMs: src.info.offsetMs }, candById, strikeVerified);
-  absorbHarmonicSwells(done, { L, R, rate, mono, decodeDelayMs: src.info.decodeDelayMs, offsetMs: src.info.offsetMs }, candById, strikeVerified);
+  bridgeBeatNulls(done, trackOf, { L, R, rate, mono, a, decodeDelayMs: src.info.decodeDelayMs, offsetMs: src.info.offsetMs }, candById, strikeVerified, guardStopped ? null : feed);
+  absorbHarmonicSwells(done, { L, R, rate, mono, decodeDelayMs: src.info.decodeDelayMs, offsetMs: src.info.offsetMs }, candById, strikeVerified, guardStopped ? fineEnvelope : fineEnv);
+  feed?.close();
   absorbAttackPartials(done, mono, candById);
 
   for (const ev of done) {

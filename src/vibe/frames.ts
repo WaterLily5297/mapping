@@ -66,34 +66,57 @@ export class FrameRing {
     return this.slots[f % this.slots.length];
   }
 
-  /** Analyse frame f into its ring slot, update the noise floors; returns the frame's in-band energy. */
+  /** Analyse frame f into its ring slot and update the noise floors. */
   analyse(f: number): FrameSlot {
     const s = this.slot(f);
-    const { a, L, R, mono, hop } = this;
-    if (mono) {
-      a.power(L, f * hop, s.PL);
-      s.PR.set(s.PL);
-    } else {
-      a.powerStereo(L, R, f * hop, s.PL, s.PR);
-    }
-    s.frame = f;
-    prefixLobesFloors(s, a.bins, a.minBin, a.maxBin, a.lobeHalfBins, this.floorT, this.floorL, this.floorR, this.floorsStarted);
-    this.floorsStarted = true;
+    computeFrame(this.a, this.L, this.R, this.mono, this.hop, f, s);
+    this.advanceFloors(s);
     return s;
+  }
+
+  /** Update the noise floors with an already computed frame (frames must come in order). */
+  advanceFloors(s: FrameSlot): void {
+    const a = this.a;
+    updateFloors(s, a.bins, a.minBin, a.maxBin, a.lobeHalfBins, this.floorT, this.floorL, this.floorR, this.floorsStarted);
+    this.floorsStarted = true;
   }
 }
 
-function prefixLobesFloors(
-  s: FrameSlot,
-  bins: number,
-  minBin: number,
-  maxBin: number,
-  hb: number,
-  floorT: Float32Array,
-  floorL: Float32Array,
-  floorR: Float32Array,
-  started: boolean,
-): void {
+/** Bytes of one frame slot in the shared layout (see `slotViews`). */
+export function slotBytes(bins: number): number {
+  return 4 * (bins + 1) * 8 + 5 * bins * 4;
+}
+
+/** A frame slot laid over `buffer` at `offset` (8-byte aligned): f64 prefix sums first, then f32 arrays. */
+export function slotViews(buffer: ArrayBufferLike, offset: number, bins: number): FrameSlot {
+  let o = offset;
+  const f64 = (n: number) => {
+    const v = new Float64Array(buffer, o, n);
+    o += n * 8;
+    return v;
+  };
+  const f32 = (n: number) => {
+    const v = new Float32Array(buffer, o, n);
+    o += n * 4;
+    return v;
+  };
+  const prefT = f64(bins + 1), prefL = f64(bins + 1), prefR = f64(bins + 1), prefS = f64(bins + 1);
+  return { prefT, prefL, prefR, prefS, PL: f32(bins), PR: f32(bins), lobeT: f32(bins), lobeL: f32(bins), lobeR: f32(bins), frame: -1 };
+}
+
+/** Pure per-frame work: one packed stereo FFT, prefix sums and lobe energies of frame f into s. */
+export function computeFrame(a: Analyzer, L: Float32Array, R: Float32Array, mono: boolean, hop: number, f: number, s: FrameSlot): void {
+  if (mono) {
+    a.power(L, f * hop, s.PL);
+    s.PR.set(s.PL);
+  } else {
+    a.powerStereo(L, R, f * hop, s.PL, s.PR);
+  }
+  s.frame = f;
+  prefixLobes(s, a.bins, a.minBin, a.maxBin, a.lobeHalfBins);
+}
+
+function prefixLobes(s: FrameSlot, bins: number, minBin: number, maxBin: number, hb: number): void {
   const { PL, PR, prefT, prefL, prefR, prefS, lobeT, lobeL, lobeR } = s;
   prefT[0] = 0;
   prefL[0] = 0;
@@ -110,11 +133,34 @@ function prefixLobesFloors(
     const hi = b + hb < bins - 1 ? b + hb : bins - 1;
     const vL = prefL[hi + 1] - prefL[lo];
     const vR = prefR[hi + 1] - prefR[lo];
-    const v = vL + vR;
     lobeL[b] = vL;
     lobeR[b] = vR;
-    lobeT[b] = v;
-    // Noise floors follow the double-precision lobe energies (falls fast, rises slowly).
+    lobeT[b] = vL + vR;
+  }
+}
+
+/**
+ * Noise floors of lobe energy (fall fast, rise slowly). They follow the DOUBLE-precision lobe
+ * energies, recomputed here from the prefix sums (the stored lobes are single precision).
+ */
+export function updateFloors(
+  s: FrameSlot,
+  bins: number,
+  minBin: number,
+  maxBin: number,
+  hb: number,
+  floorT: Float32Array,
+  floorL: Float32Array,
+  floorR: Float32Array,
+  started: boolean,
+): void {
+  const { prefL, prefR } = s;
+  for (let b = minBin; b <= maxBin; b++) {
+    const lo = b - hb > 0 ? b - hb : 0;
+    const hi = b + hb < bins - 1 ? b + hb : bins - 1;
+    const vL = prefL[hi + 1] - prefL[lo];
+    const vR = prefR[hi + 1] - prefR[lo];
+    const v = vL + vR;
     if (!started) {
       floorT[b] = v;
       floorL[b] = vL;
@@ -146,6 +192,35 @@ export class SpectrumCache {
     private readonly hop: number,
     private readonly capacity = 1024,
   ) {}
+
+  /** Optional parallel batch source of spectra (results are identical to computing them here). */
+  batch: ((frames: number[]) => { PL: Float32Array; PR: Float32Array }[]) | null = null;
+  batchSize = 256;
+
+  /**
+   * Make sure frames f0 … f1 are cached, computing the missing ones as one parallel batch when a
+   * batch source is set (no-op otherwise). Never evicts a frame of the range it is filling.
+   */
+  prefetch(f0: number, f1: number): void {
+    if (!this.batch) return;
+    const need: number[] = [];
+    for (let f = f0; f <= f1 && need.length < Math.min(this.batchSize, this.capacity >> 1); f++) if (!this.map.has(f)) need.push(f);
+    if (need.length < 4) return;
+    const got = this.batch(need);
+    for (let i = 0; i < need.length; i++) {
+      let entry: { PL: Float32Array; PR: Float32Array };
+      if (this.map.size >= this.capacity) {
+        const oldest = this.map.keys().next().value as number;
+        entry = this.map.get(oldest)!;
+        this.map.delete(oldest);
+      } else {
+        entry = { PL: new Float32Array(this.a.bins), PR: new Float32Array(this.a.bins) };
+      }
+      entry.PL.set(got[i].PL);
+      entry.PR.set(got[i].PR);
+      this.map.set(need[i], entry);
+    }
+  }
 
   get(f: number): { PL: Float32Array; PR: Float32Array } {
     const hit = this.map.get(f);

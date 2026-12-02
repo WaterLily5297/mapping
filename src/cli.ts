@@ -54,6 +54,7 @@ import { INSTRUMENT_PARTS, instrumentName, separationMode } from './automap/inst
 import { defaultSeparationDir, findSeparationInstall, runSeparation, type SeparationJob, type SeparationResult } from './ai/separation';
 import { findMugInstall, runMug, mugPatternsForStyle, type MugOptions, type MugJob } from './ai/mug';
 import { runVibe2, type CentreRule } from './vibe';
+import { nodeFrameFeed, warmFramePipeline } from './vibe/pipeline-node';
 
 const HELP = `maniamap ${VERSION} — osu!mania mapping tools for any key count (1K-18K)
 
@@ -1272,6 +1273,8 @@ async function main() {
       const endDropDb = num(a, 'end-drop', 10)!;
       const offsetMs = num(a, 'offset', 0)!;
       const centre: CentreRule = a.centre === 'right' ? 'odd-middle-even-right' : 'odd-middle-even-left';
+      // Worker threads for the analysis start while ffmpeg decodes (same results, less wall time).
+      warmFramePipeline();
       const st = decodeStereoWithFfmpeg(input, sr);
       const mono0 = st ? null : decodeWithFfmpeg(input, sr);
       const [L, R] = st ?? [mono0!, null];
@@ -1296,6 +1299,7 @@ async function main() {
           endDropDb,
           centreRule: centre,
         },
+        { frameFeed: nodeFrameFeed },
       );
       res.map.general.set('AudioFilename', basename(input));
       res.map.metadata.set('Title', (a.title as string) ?? base);
