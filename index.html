@@ -120,6 +120,38 @@
               <div id="st-tags"></div>
               <button class="ghost small" id="st-tags-clear" type="button">Clear all</button>
             </details>
+            <details class="advanced ai-only" id="st-ai-adv" hidden>
+              <summary>AI Advanced Settings <span class="hint" id="st-ai-adv-sum">neutral</span></summary>
+              <p class="hint">How the AI listens and maps. Every default leaves the model's chart as it is. These steer the model's sampling and tags, which candidate (or which section of which candidate) is kept, and careful edits afterwards that never make the chart harder to play.</p>
+              <div class="adv-grid">
+                <h4>Instrument priority</h4>
+                <label class="slider-row" title="How much drum hits count (0 ignore … 2 double)">Drums <input id="st-adv-drums" type="range" min="0" max="2" step="0.1" value="1" /><output>1.0</output></label>
+                <label class="slider-row" title="How much bass notes count">Bass <input id="st-adv-bass" type="range" min="0" max="2" step="0.1" value="1" /><output>1.0</output></label>
+                <label class="slider-row" title="How much the voice counts (estimated from the mix)">Vocals <input id="st-adv-vocals" type="range" min="0" max="2" step="0.1" value="1" /><output>1.0</output></label>
+                <label class="slider-row" title="How much keys, guitar, synths and pads count">Melody <input id="st-adv-melody" type="range" min="0" max="2" step="0.1" value="1" /><output>1.0</output></label>
+                <h4>Listening</h4>
+                <label class="slider-row" title="Tighter matching of notes to sounds; notes move to the grid tick nearest their sound; at the top, notes on no sound go">Onset precision <input id="st-adv-onset" type="range" min="0" max="1" step="0.05" value="0" /><output>0.00</output></label>
+                <label class="slider-row" title="Patterns change where the timbre changes; accent chords at strong changes">Timbre sensitivity <input id="st-adv-timbre" type="range" min="0" max="1" step="0.05" value="0" /><output>0.00</output></label>
+                <label class="slider-row" title="Single notes move left/right as the melody goes down/up">Melody following <input id="st-adv-melodyf" type="range" min="0" max="1" step="0.05" value="0" /><output>0.00</output></label>
+                <label class="slider-row" title="Single notes sit on the side the sound comes from (stereo)">Sound Direction <input id="st-adv-dir" type="range" min="0" max="1" step="0.05" value="0" /><output>0.00</output></label>
+                <label class="slider-row" title="Where the drums stop (breaks, fills, breakdowns), only notes on actual sounds remain">Break following <input id="st-adv-breaks" type="range" min="0" max="1" step="0.05" value="0" /><output>0.00</output></label>
+                <h4>Keystroke feel</h4>
+                <label class="slider-row" title="Light: fewer chords … heavy: chords on strong hits">Chord weight <input id="st-adv-chord" type="range" min="-1" max="1" step="0.05" value="0" /><output>0.00</output></label>
+                <label class="slider-row" title="Low: fast jacks cleaned up and avoided … high: allowed">Jack tolerance <input id="st-adv-jack" type="range" min="0" max="1" step="0.05" value="0.5" /><output>0.50</output></label>
+                <label class="slider-row" title="Even out the two hands">Hand balance <input id="st-adv-hands" type="range" min="0" max="1" step="0.05" value="0" /><output>0.00</output></label>
+                <h4>Expression</h4>
+                <label class="slider-row" title="Density follows the loudness: quiet parts thinner, contrast asked from the model">Expressiveness <input id="st-adv-expr" type="range" min="0" max="1" step="0.05" value="0" /><output>0.00</output></label>
+                <h4>Patterns</h4>
+                <label class="chk" title="The AI keeps its rhythm; its rows get the patterns you set (style card, pattern mix, style tags). Lane steering and hand balance are then left out."><input id="st-adv-force" type="checkbox" /> Force my patterns (style, pattern mix, style tags)</label>
+                <h4>Model</h4>
+                <label class="slider-row" title="Sampling temperature (empty: maniamap's 0.78)">Temperature <input id="st-adv-temp" type="number" min="0.1" max="1.5" step="0.01" placeholder="auto" /></label>
+                <label class="slider-row" title="Nucleus sampling top-p (empty: 0.85, or lower with onset precision)">Top-p <input id="st-adv-topp" type="number" min="0.1" max="1" step="0.01" placeholder="auto" /></label>
+                <label class="slider-row" title="Classifier-free guidance: how strongly the style tags are followed">CFG <input id="st-adv-cfg" type="number" min="0" max="5" step="0.1" placeholder="auto" /></label>
+                <label class="slider-row" title="Negative: denser, positive: sparser">Timeshift bias <input id="st-adv-tsb" type="number" min="-10" max="10" step="0.1" placeholder="0" /></label>
+                <label class="chk" title="With Best of 2 or 3: each section of the song takes its notes from the candidate that serves your settings best there"><input id="st-adv-sections" type="checkbox" /> Pick the best candidate per section</label>
+                <button class="ghost small" id="st-adv-reset" type="button">Reset to neutral</button>
+              </div>
+            </details>
           </div>
           <div class="field">
             <div class="field-head"><span>Keys <span class="ja" lang="ja" aria-hidden="true">キー数</span></span><span class="hint" id="st-keys-hint">4K</span></div>
@@ -215,6 +247,7 @@
             <div class="result-title">
               <div class="r-version" id="r-version"></div>
               <div class="r-engine" id="r-engine"></div>
+              <div class="r-adv hint" id="r-adv" hidden></div>
               <div class="r-sub" id="r-sub"></div>
             </div>
             <div class="grow"></div>

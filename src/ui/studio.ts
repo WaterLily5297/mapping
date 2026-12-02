@@ -3,6 +3,8 @@
  * a report (difficulty graph, pattern mix, clean check) and mapset export.
  * Heavy work (analysis, generation, reports) runs in a worker.
  */
+import type { AdvancedReport } from '../ai/advancedrun';
+import { isNeutral, normalizeAdvanced, NEUTRAL_ADVANCED, type AiAdvancedSettings } from '../ai/advanced';
 import { keyBasis } from './keybasis';
 import { zipSync, unzipSync, strFromU8, strToU8 } from 'fflate';
 import { parseOsu, createBeatmap, writeOsu, osuFileName, sortNotes, makeNote, type Note, type TimingPoint } from '../core/beatmap';
@@ -49,7 +51,7 @@ const SKILL_COLORS: Record<string, string> = {
 /** every key count the generator supports, 1K to 18K */
 const KEY_CHIPS = Array.from({ length: 18 }, (_, i) => i + 1);
 
-interface Result { report: Report; req: GenRequest; reached: boolean; notes: Note[]; engine: string; ai: boolean; /** asked-for style tags and whether the chart shows them */ tagCheck?: { tag: string; matched: boolean }[] }
+interface Result { report: Report; req: GenRequest; reached: boolean; notes: Note[]; engine: string; ai: boolean; /** asked-for style tags and whether the chart shows them */ tagCheck?: { tag: string; matched: boolean }[]; /** AI Advanced Settings: what they did */ advanced?: AdvancedReport }
 
 type Engine = 'builtin' | 'ai' | 'mug' | 'sound';
 
@@ -279,6 +281,53 @@ export function initStudio(deps: StudioDeps) {
     const o = i.nextElementSibling as HTMLOutputElement;
     i.addEventListener('input', () => { o.value = Number(i.value).toFixed(2); });
   }
+  // ------------------------------------------------------------ AI Advanced Settings (src/ai/advanced.ts)
+  const ADV_KEY = 'maniamap.studio.aiadvanced.v1';
+  const advRanges: [string, (s: AiAdvancedSettings) => number, (s: AiAdvancedSettings, v: number) => void, number][] = [
+    ['st-adv-drums', (x) => x.instruments.drums, (x, v) => { x.instruments.drums = v; }, 1],
+    ['st-adv-bass', (x) => x.instruments.bass, (x, v) => { x.instruments.bass = v; }, 1],
+    ['st-adv-vocals', (x) => x.instruments.vocals, (x, v) => { x.instruments.vocals = v; }, 1],
+    ['st-adv-melody', (x) => x.instruments.melody, (x, v) => { x.instruments.melody = v; }, 1],
+    ['st-adv-onset', (x) => x.onsetPrecision, (x, v) => { x.onsetPrecision = v; }, 2],
+    ['st-adv-timbre', (x) => x.timbreSensitivity, (x, v) => { x.timbreSensitivity = v; }, 2],
+    ['st-adv-melodyf', (x) => x.melodyFollow, (x, v) => { x.melodyFollow = v; }, 2],
+    ['st-adv-dir', (x) => x.soundDirection, (x, v) => { x.soundDirection = v; }, 2],
+    ['st-adv-breaks', (x) => x.breakFollow, (x, v) => { x.breakFollow = v; }, 2],
+    ['st-adv-chord', (x) => x.keystroke.chordWeight, (x, v) => { x.keystroke.chordWeight = v; }, 2],
+    ['st-adv-jack', (x) => x.keystroke.jackTolerance, (x, v) => { x.keystroke.jackTolerance = v; }, 2],
+    ['st-adv-hands', (x) => x.keystroke.handBalance, (x, v) => { x.keystroke.handBalance = v; }, 2],
+    ['st-adv-expr', (x) => x.expressiveness, (x, v) => { x.expressiveness = v; }, 2],
+  ];
+  const advModel: [string, keyof AiAdvancedSettings['model']][] = [['st-adv-temp', 'temperature'], ['st-adv-topp', 'topP'], ['st-adv-cfg', 'cfgScale'], ['st-adv-tsb', 'timeshiftBias']];
+  /** the panel's settings (patterns: the style card, pattern mix and style tags of this request, when forced) */
+  const readAdvanced = (): AiAdvancedSettings => {
+    const x = normalizeAdvanced(NEUTRAL_ADVANCED);
+    for (const [id, , set] of advRanges) set(x, Number($<HTMLInputElement>(id).value));
+    for (const [id, k] of advModel) { const v = $<HTMLInputElement>(id).value.trim(); if (v !== '') (x.model as Record<string, number>)[k] = Number(v); }
+    if ($<HTMLInputElement>('st-adv-sections').checked) x.model.sectionWise = true;
+    if ($<HTMLInputElement>('st-adv-force').checked) x.patterns = { force: true };
+    return normalizeAdvanced(x);
+  };
+  const showAdvanced = (x: AiAdvancedSettings) => {
+    for (const [id, get, , d] of advRanges) { const i = $<HTMLInputElement>(id); i.value = String(get(x)); (i.nextElementSibling as HTMLOutputElement).value = get(x).toFixed(d); }
+    for (const [id, k] of advModel) $<HTMLInputElement>(id).value = x.model[k] !== undefined ? String(x.model[k]) : '';
+    $<HTMLInputElement>('st-adv-sections').checked = !!x.model.sectionWise;
+    $<HTMLInputElement>('st-adv-force').checked = x.patterns.force;
+  };
+  const advSummary = () => {
+    const x = readAdvanced(), n = NEUTRAL_ADVANCED;
+    const changed = advRanges.filter(([, get]) => get(x) !== get(n)).length + advModel.filter(([, k]) => x.model[k] !== undefined).length + (x.model.sectionWise ? 1 : 0) + (x.patterns.force ? 1 : 0);
+    $('st-ai-adv-sum').textContent = isNeutral(x) ? 'neutral' : `${changed} changed`;
+    try { localStorage.setItem(ADV_KEY, JSON.stringify(x)); } catch { /* storage unavailable */ }
+  };
+  try { const saved = localStorage.getItem(ADV_KEY); if (saved) showAdvanced(normalizeAdvanced(JSON.parse(saved))); } catch { /* storage unavailable */ }
+  for (const [id, , , d] of advRanges) {
+    const i = $<HTMLInputElement>(id);
+    i.addEventListener('input', () => { (i.nextElementSibling as HTMLOutputElement).value = Number(i.value).toFixed(d); advSummary(); });
+  }
+  for (const id of [...advModel.map(([i]) => i), 'st-adv-sections', 'st-adv-force']) $(id).addEventListener('change', advSummary);
+  $('st-adv-reset').addEventListener('click', () => { showAdvanced(normalizeAdvanced(NEUTRAL_ADVANCED)); advSummary(); });
+  advSummary();
   // ------------------------------------------------------------ engine: the AI model when installed
   let aiReady = false;
   let mugReady = false;
@@ -832,9 +881,21 @@ export function initStudio(deps: StudioDeps) {
     return { report: r.report, req, reached: r.reached, notes: parseOsu(r.report.osu).notes, engine: 'Quick rules (not the AI model)', ai: false };
   };
 
+  /** the AI Advanced Settings for this request: forced patterns take the style card, mix and tags */
+  const advancedFor = (req: GenRequest, tags: string[]): AiAdvancedSettings | undefined => {
+    const x = readAdvanced();
+    if (x.patterns.force) x.patterns = { force: true, ...(req.style !== 'auto' ? { style: req.style as AiAdvancedSettings['patterns']['style'] } : {}), ...(req.shapeMix ? { mix: req.shapeMix } : {}), tags };
+    return isNeutral(x) ? undefined : x;
+  };
+
   const generateAi = async (req: GenRequest): Promise<Result> => {
     const mug = state.engine === 'mug';
-    const mapperId = mug ? undefined : chosenMapper();
+    // a reference mapper conditions the model strongly on that mapper's own style: Auto picks one by
+    // keys and stars only, so when you asked for a style (card, tags, mix, forced patterns) Auto
+    // leaves it out instead of letting another mapper's style override yours
+    const styleAsked = req.style !== 'auto' && req.style !== 'balanced' || tagsOf('want').length > 0 || !!req.shapeMix || readAdvanced().patterns.force;
+    const autoMapperSkipped = !mug && mapperSel.value === 'auto' && styleAsked;
+    const mapperId = mug || autoMapperSkipped ? undefined : chosenMapper();
     const t0 = performance.now();
     const tmap = createBeatmap({ keys: req.keys, bpm: req.bpm, offset: req.offset, audioFilename: state.songName });
     if (req.timing?.length) tmap.timingPoints = req.timing.map((p) => ({ ...p }));
@@ -844,8 +905,11 @@ export function initStudio(deps: StudioDeps) {
     // a pattern mix, when on, adds its closest tags (the AI has no shape controls of its own)
     const d0 = rankedShapeDefault(req.keys, req.stars);
     const mixTags = req.shapeMix && d0 ? mixToAiTags(req.shapeMix, d0.mix, req.keys) : { want: [], avoid: [] };
-    const tags = [...new Set([...styleTags, ...tagsOf('want'), ...mixTags.want])];
-    const autoAvoid = req.respectCeiling && songCeiling ? songCeiling.avoidAiTags : [];
+    let tags = [...new Set([...styleTags, ...tagsOf('want'), ...mixTags.want])];
+    // style/dump asks for notes on nearly every sound: only when overmapping is allowed
+    const dumpDropped = req.respectCeiling && tags.includes('style/dump');
+    if (dumpDropped) tags = tags.filter((t) => t !== 'style/dump');
+    const autoAvoid = [...(req.respectCeiling && songCeiling ? songCeiling.avoidAiTags : []), ...(dumpDropped ? ['style/dump'] : [])];
     const avoid = [...new Set([...tagsOf('avoid'), ...mixTags.avoid, ...autoAvoid])].filter((t) => !tags.includes(t));
     const r = await fetch('api/ai/jobs', {
       method: 'POST', headers: API_HEADERS,
@@ -861,6 +925,7 @@ export function initStudio(deps: StudioDeps) {
         ...(mug ? { engine: 'mug', style: req.style, bpm: req.bpm, offset: req.offset, steps: 50 } : {}),
         device: 'auto', timingOsu: timing, title: req.metadata.title, artist: req.metadata.artist,
         bpm: req.bpm, respectCeiling: req.respectCeiling, audioProfile: audioProfile ?? undefined,
+        ...(mug ? {} : { advanced: advancedFor(req, tags) }),
       }),
     }).catch(() => null);
     if (!r) throw new Error('the AI engine needs the local server: start the app with "maniamap editor"');
@@ -879,8 +944,34 @@ export function initStudio(deps: StudioDeps) {
       const lora = mug ? undefined : defaultLora(req.keys, installedLoras);
       const engine = mug ? `AI · MuG Diffusion v1 (4K, non-commercial) · ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s` : `AI · Mapperatorinator ${$<HTMLSelectElement>('st-model').value === 'v32-mini' ? 'V32-mini' : 'V32'} mania model${lora ? ` + LoRA ${lora}` : ''}${mapperId ? ` · style of ${mapperName(mapperId)}` : ''}${s.candidates ? ` · best of ${s.candidates.scores.length}` : ''} · ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s`;
       const tagCheck = Array.isArray(s.styleCheck) ? (s.styleCheck as { tag: string; matched: boolean }[]).map((c) => ({ tag: c.tag.trim(), matched: !!c.matched })) : undefined;
-      return { report: rep.report, req, reached: Math.abs(rep.report.stars - req.stars) <= 0.15, notes: m.notes, engine, ai: true, tagCheck };
+      if (dumpDropped) toast('style/dump was not sent: it asks for notes on nearly every sound. Turn on "Allow overmapping" to use it.', 'warn');
+      if (autoMapperSkipped) toast('No reference mapper this time: you asked for a style, and Auto picks a mapper by keys and stars only (their style would override yours). Pick one by hand to use it.', 'info');
+      return { report: rep.report, req, reached: Math.abs(rep.report.stars - req.stars) <= 0.15, notes: m.notes, engine, ai: true, tagCheck, advanced: s.advanced };
     }
+  };
+
+  /** what the AI Advanced Settings did: scores before/after, edits, forced patterns, breaks */
+  const renderAdvanced = (a?: AdvancedReport) => {
+    const box = $('r-adv');
+    box.hidden = !a;
+    if (!a) return;
+    const fmtT = (ms: number) => `${Math.floor(ms / 60000)}:${((ms % 60000) / 1000).toFixed(1).padStart(4, '0')}`;
+    const on = (Object.keys(a.after.parts) as (keyof typeof a.after.parts)[]).filter((k) => a.after.weights[k] > 0);
+    const lines: string[] = [];
+    lines.push(` · score ${a.before.total.toFixed(1)} → ${a.after.total.toFixed(1)} · ${on.map((k) => `${k} ${a.before.parts[k].toFixed(0)}→${a.after.parts[k].toFixed(0)}`).join(' · ')}`);
+    if (a.model.length) lines.push(`Model: ${a.model.join('; ')}`);
+    const g = a.cues.groups;
+    lines.push(`Heard ${a.cues.count} sounds (estimated: drums ${g.drums}, bass ${g.bass}, vocals ${g.vocals}, melody ${g.melody})${a.cues.stereo ? '' : ', mono'} · ${a.cues.breaks.length} breaks${a.cues.breaks.length ? ` (${a.cues.breaks.slice(0, 6).map((b) => fmtT(b.t0)).join(', ')}${a.cues.breaks.length > 6 ? '…' : ''})` : ''}`);
+    if (a.patterns) lines.push(`Forced ${a.patterns.style} patterns on ${a.patterns.rows} rows (${a.patterns.notesBefore} → ${a.patterns.notesAfter} notes)${a.patterns.tags.length ? ' · ' + a.patterns.tags.map((t) => `${t.tag} ${t.after ? 'in the chart' : 'still not clear'}`).join(', ') : ''}`);
+    const done = Object.entries(a.refine).filter(([k, v]) => k !== 'rejected' && v).map(([k, v]) => `${k} ${v}`);
+    if (done.length) lines.push(`Edits: ${done.join(', ')}`);
+    for (const r of a.refine.rejected) lines.push(`Kept as generated (would be harder to play): ${r}`);
+    if (a.sections) lines.push(`Sections from candidates: ${a.sections.map((x) => x.candidate + 1).join(' ')}`);
+    box.replaceChildren(...lines.map((l, i) => {
+      const div = document.createElement('div');
+      if (i === 0) { const head = document.createElement('b'); head.textContent = 'Advanced Settings'; div.append(head, l); } else div.textContent = l;
+      return div;
+    }));
   };
 
   const run = async (seed = state.seed) => {
@@ -915,6 +1006,7 @@ export function initStudio(deps: StudioDeps) {
     const eng = $('r-engine');
     eng.textContent = res.engine;
     eng.className = `r-engine ${res.ai ? 'ai' : 'rules'}`;
+    renderAdvanced(res.advanced);
     const msdInfo = rep.msd ? ` · ${rep.msd.overall.toFixed(1)} MSD (${rep.msd.dominant} ${rep.msd.skillsets[rep.msd.dominant].toFixed(1)})` : '';
     $('r-sub').textContent = `${res.req.metadata.artist} — ${res.req.metadata.title} · XXY ${rep.stars.toFixed(2)}★ (≈ ${rep.osuStars.toFixed(2)}★ osu!${msdInfo})`
       + (rep.stages ? ` · co-op: player 1 ${rep.stages[0].stars.toFixed(2)}★, player 2 ${rep.stages[1].stars.toFixed(2)}★ (${rep.stages[0].keys}K each; the rating above is both together)` : '')

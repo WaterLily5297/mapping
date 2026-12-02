@@ -32,6 +32,7 @@ import { analyze, analyzeStereo, estimateTempo, stereoWidth } from './automap/an
 import { analyzeAudioProfile, type AudioProfile } from './automap/audiofeatures';
 import { estimateSongCeiling } from './automap/songceiling';
 import { aiBestOf } from './ai/bestof';
+import { advancedSession, type AdvancedAudio, type AdvancedReport } from './ai/advancedrun';
 import { detectTiming, toTimingPoints } from './automap/tempomap';
 import { createBeatmap } from './core/beatmap';
 import { findAiInstall, runMapperatorinator, listLoras, resolveLora, loraStoreDir, scriptsDir, type AiOptions, type AiJob } from './ai/mapperatorinator';
@@ -157,6 +158,10 @@ AI mapper (Mapperatorinator; set it up with: maniamap setup ai, or in the app):
                                     0.5 / 0.4, leaves seconds without notes on dense charts)
            [--temp 0.78 --top-p 0.85 --timeshift-bias 0]  V32 decoding sampling controls
            [--no-align-motifs]      disable kinematics-guarded long-range phrase motif unification
+           [--advanced settings.json | '{"breakFollow":1,...}']  Advanced Settings: instrument
+                                    priority, onset precision, timbre sensitivity, melody following,
+                                    sound direction, break following, keystroke feel, expressiveness,
+                                    model values, section-wise picking (docs/technical.md)
   ai-mappers [--keys N --stars X]   reference mappers the AI knows (for --mapper)
 
 MuG Diffusion (osu!mania 4K; set it up with: maniamap setup mug;
@@ -273,6 +278,19 @@ function audioAnalysis(path: string) {
 }
 
 /** left and right channels, or null for mono files */
+/** the song for Advanced Settings: both channels when stereo; null without ffmpeg (never exits) */
+function advancedAudio(path: string): AdvancedAudio | null {
+  if (!hasFfmpeg()) return null;
+  try {
+    const st = decodeStereoWithFfmpeg(path, 22050);
+    if (st) { const mono = new Float32Array(st[0].length); for (let i = 0; i < mono.length; i++) mono[i] = (st[0][i] + st[1][i]) / 2; return { mono, left: st[0], right: st[1], rate: 22050 }; }
+    const r = spawnSync('ffmpeg', ['-v', 'error', '-i', path, '-ac', '1', '-ar', '22050', '-f', 'f32le', '-'], { maxBuffer: 1024 * 1024 * 1024 });
+    if (r.status !== 0) return null;
+    const buf = r.stdout as Buffer;
+    return { mono: new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 4)).slice(), rate: 22050 };
+  } catch { return null; }
+}
+
 export function decodeStereoWithFfmpeg(path: string, sampleRate = 22050): [Float32Array, Float32Array] | null {
   const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=channels', '-of', 'csv=p=0', path], { encoding: 'utf8' });
   if (probe.status === 0 && Number(probe.stdout.trim()) < 2) return null;
@@ -401,6 +419,8 @@ interface ServerJob {
   fitFrom?: number;
   /** AI best of N: each candidate's quality score and the one kept */
   candidates?: { scores: number[]; picked: number };
+  /** Advanced Settings: what they changed and the scores before and after */
+  advanced?: AdvancedReport;
   error?: string;
 }
 let currentJob: ServerJob | null = null;
@@ -622,10 +642,17 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         timeshiftBias: body.timeshiftBias !== undefined ? Number(body.timeshiftBias) : undefined,
       };
       opts.stars = modelStars(keys, opts.stars!, !!opts.mapperId);
+      // style/dump (notes on nearly every sound) only when overmapping is allowed
+      if (respectCeiling && opts.descriptors?.includes('style/dump')) {
+        opts.descriptors = opts.descriptors.filter((t) => t !== 'style/dump');
+        opts.negativeDescriptors = [...new Set([...(opts.negativeDescriptors ?? []), 'style/dump'])];
+      }
       const sj: ServerJob = { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now() };
       currentJob = sj;
       const pushLog = (line: string) => { sj.log.push(line); if (sj.log.length > 200) sj.log.shift(); };
       const candidates = Math.max(1, Math.min(6, Math.round(Number(body.candidates) || 1)));
+      const adv = advancedSession(body.advanced, { audio: () => advancedAudio(audioPath), sections: bodyProfile?.sections, stars: target, log: pushLog });
+      adv.patch(opts);
       aiBestOf(candidates, opts, target, {
         start: (o) => { const j = runMapperatorinator(o, pushLog, inst); sj.job = j; return j; },
         post: (text) => postprocessAiMap(text, {
@@ -633,7 +660,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
           requestedTags: opts.descriptors, audioProfile: bodyProfile, bpm: bodyBpm, respectCeiling,
         }),
         log: pushLog, cancelled: () => sj.state === 'cancelled', analyze: () => audioAnalysis(audioPath),
-      }).then(({ best: post, scores, picked }) => {
+        extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
+      }).then(({ best: post, scores, picked, all }) => {
         if (scores.length) sj.candidates = { scores, picked };
         sj.stars = starRating(post.map).stars;
         if (body.fit && Math.abs(sj.stars - target) > 0.1) {
@@ -642,6 +670,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
           post.map = f.map;
           sj.stars = f.stars;
         }
+        // Advanced Settings have the last word (after the star fit, so it does not undo them)
+        const fin = adv.finish(post.map, all.map((p) => p.map));
+        if (fin) { post.map = fin.map; sj.advanced = fin.report; sj.stars = starRating(post.map).stars; }
         sj.osu = writeOsu(post.map);
         sj.styleCheck = post.styleCheck;
         sj.removedOverlaps = post.removedOverlaps;
@@ -663,7 +694,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       }
       return sendJson(res, 200, {
         state: sj.state, seconds: Math.round((Date.now() - sj.started) / 1000), log: sj.log.slice(-12),
-        osu: sj.osu, styleCheck: sj.styleCheck, removedOverlaps: sj.removedOverlaps, stars: sj.stars, fitFrom: sj.fitFrom, candidates: sj.candidates, error: sj.error,
+        osu: sj.osu, styleCheck: sj.styleCheck, removedOverlaps: sj.removedOverlaps, stars: sj.stars, fitFrom: sj.fitFrom, candidates: sj.candidates, advanced: sj.advanced, error: sj.error,
       });
     }
     return sendJson(res, 404, { error: 'unknown endpoint' });
@@ -924,6 +955,13 @@ async function runLoraTrain(dataset: string, a: Args) {
   console.log(`\nuse it with: maniamap ai song.mp3 --keys K --lora ${name}`);
 }
 
+/** a style asked for on the command line: style tags, or patterns forced in --advanced */
+function styleAsked(a: Args): boolean {
+  if (typeof a.tags === 'string' && a.tags.trim()) return true;
+  if (typeof a.advanced !== 'string') return false;
+  try { const src = a.advanced.trim().startsWith('{') ? a.advanced : readFileSync(a.advanced, 'utf8'); return JSON.parse(src)?.patterns?.force === true; } catch { return false; }
+}
+
 /** --mapper auto | name | id -> a mapper id the model knows */
 function resolveMapperArg(v: unknown, keys: number, officialStars: number): number | undefined {
   if (v === undefined || v === false) return undefined;
@@ -956,7 +994,9 @@ async function runAi(input: string, a: Args) {
     loraPath: a.lora === 'none' ? undefined : typeof a.lora === 'string' ? resolveLora(a.lora)
       : (() => { const d = defaultLora(keys, listLoras().map((l) => l.name)); return d ? resolveLora(d) : undefined; })(),
     model: a.model === 'mini' || a.model === 'v32-mini' ? 'v32-mini' : a.model === 'v32' ? 'v32' : aiDefaultsFor(keys).model,
-    mapperId: resolveMapperArg(a.mapper === 'none' ? undefined : a.mapper ?? (aiDefaultsFor(keys).mapper === 'auto' ? 'auto' : undefined), keys, num(a, 'model-stars') ?? rebirthToOfficial(reqRebirth, num(a, 'ln', 0.1))),
+    // --mapper auto picks a mapper by keys and stars only; with style tags or forced patterns asked
+    // for, that mapper's own style would override them, so the default then is no mapper
+    mapperId: resolveMapperArg(a.mapper === 'none' ? undefined : a.mapper ?? (aiDefaultsFor(keys).mapper === 'auto' && !styleAsked(a) ? 'auto' : undefined), keys, num(a, 'model-stars') ?? rebirthToOfficial(reqRebirth, num(a, 'ln', 0.1))),
     title: (a.title as string) ?? basename(input, extname(input)), artist: a.artist as string,
     lookback: num(a, 'lookback'), lookahead: num(a, 'lookahead'),
     temperature: num(a, 'temp'), topP: num(a, 'top-p'), timeshiftBias: num(a, 'timeshift-bias'),
@@ -1025,7 +1065,14 @@ async function runAi(input: string, a: Args) {
   process.on('SIGINT', () => { job?.cancel(); process.exit(130); });
   const candidates = Math.max(1, Math.round(num(a, 'candidates', 1)!));
   if (candidates > 1) console.log(`best of ${candidates}: the model runs ${candidates} times and the chart with the best quality score is kept`);
-  const { best: post, scores, picked } = await aiBestOf(candidates, opts, target, {
+  let advRaw: unknown;
+  if (typeof a.advanced === 'string') {
+    const src = a.advanced.trim().startsWith('{') ? a.advanced : existsSync(a.advanced) ? readFileSync(a.advanced, 'utf8') : die(`--advanced: not found: ${a.advanced}`);
+    try { advRaw = JSON.parse(src as string); } catch (e) { die(`--advanced: not valid JSON (${(e as Error).message})`); }
+  }
+  const adv = advancedSession(advRaw, { audio: () => advancedAudio(input), sections: aiAudioProfile?.sections, stars: target, log: (l) => console.log(l) });
+  adv.patch(opts);
+  const { best: post, scores, picked, all } = await aiBestOf(candidates, opts, target, {
     start: (o) => { job = runMapperatorinator(o, onLine, install); return job; },
     post: (text) => postprocessAiMap(text, {
       keys, stars: +target.toFixed(1), audioFilename: basename(input), title: opts.title, artist: opts.artist,
@@ -1035,6 +1082,7 @@ async function runAi(input: string, a: Args) {
       respectCeiling: !a['allow-overmap'] && !!a['fit-ceiling'],
     }),
     log: (l) => { if (/quality|score/.test(l)) console.log(`\n${l}`); }, analyze: () => audioAnalysis(input),
+    extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
   }).catch((e: Error) => die(e.message));
   console.log('');
   if (scores.length) console.log(`kept candidate ${picked + 1} of ${scores.length} (score ${scores.map((q) => q.toFixed(2)).join(', ')})`);
@@ -1052,6 +1100,17 @@ async function runAi(input: string, a: Args) {
     const f = fitDifficulty(post.map, target, { seed: num(a, 'seed'), loudness: loudnessFromAudio(input, post.map) });
     console.log(`  --fit: ${f.stars.toFixed(2)} stars${f.removed ? ` (removed ${f.removed} notes)` : ''}${f.added ? ` (added ${f.added} notes)` : ''}${f.reached ? '' : ' — closest clean result'}`);
     post.map = f.map;
+  }
+  // Advanced Settings have the last word (after the star fit, so it does not undo them)
+  const fin = adv.finish(post.map, all.map((p) => p.map));
+  if (fin) {
+    post.map = fin.map;
+    const r = fin.report, parts = (x: typeof r.before) => Object.entries(x.parts).filter(([k]) => x.weights[k as keyof typeof x.weights] > 0).map(([k, v]) => `${k} ${v}`).join(', ');
+    console.log(`advanced settings: score ${r.before.total} -> ${r.after.total} (${parts(r.after)})`);
+    const done = Object.entries(r.refine).filter(([k, v]) => k !== 'rejected' && v).map(([k, v]) => `${k} ${v}`);
+    if (done.length) console.log(`  refined: ${done.join(', ')}`);
+    for (const x of r.refine.rejected) console.log(`  kept as generated (harder to play otherwise): ${x}`);
+    if (r.sections) console.log(`  sections from candidates: ${r.sections.map((x) => x.candidate + 1).join(' ')}`);
   }
   printInfo(post.map);
   printFeel(post.map);

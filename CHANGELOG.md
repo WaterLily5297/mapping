@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- **AI Advanced Settings.** Studio's AI options, and `maniamap ai --advanced settings.json`, steer generation with separate controls:
+  - instrument priority (drums, bass, vocals, melody), estimated from the mix;
+  - onset precision;
+  - timbre sensitivity;
+  - melody following;
+  - Sound Direction;
+  - break following;
+  - keystroke feel (chord weight, jack tolerance, hand balance);
+  - expressiveness;
+  - explicit model values (temperature, top-p, CFG, timeshift bias);
+  - best candidate per section.
+
+  They act at three points: the model's sampling and tags, the choice among Best-of-N candidates, and careful edits afterwards. An edit is kept only if the chart stays as playable, and the edits come after the star fit, so it cannot undo them. Every default leaves generation exactly as before. The result card shows the score per criterion before and after, the breaks found, and every edit.
+- **Force my patterns.** The AI keeps its rhythm, and its rows are placed again with your style card, pattern mix and style tags by the Quick rules pattern engine. Each requested tag is checked before and after.
+- **Fixed: requests whose settings contradicted each other.**
+  - `style/dump` (notes on nearly every sound) is sent to the model only when overmapping is allowed. Before, a wanted `style/dump` overrode the anti-overstuffing tags.
+  - The automatic reference mapper is left out when you ask for a style. It was chosen by keys and stars only, and its own style could override yours. Studio and the CLI now both behave this way.
+
 ## 1.10.0 — 2026-12-02
 
 - **Quality-gated LoRA datasets.** `maniamap lora-dataset` takes `--min-feel`, `--min-align`, `--min-kinematics`, `--min-flow`, `--min-mod`, `--min-sync`, `--min-ranked-sim`, `--min-msd` and `--max-msd`, and keeps only the charts whose multi-metric scores meet them. The scores are the same as `maniamap feel --batch-csv` (`src/analysis/qualitygate.ts`). `--scores feel.csv` reuses a batch run instead of rescoring. Converted and LN copies are made only from charts that passed, and unmeasured scores fail closed. Every decision and its reasons go to `quality-report.csv`. `--dry-run` gates without the AI install. `feel --batch-csv` output is byte-identical to before.

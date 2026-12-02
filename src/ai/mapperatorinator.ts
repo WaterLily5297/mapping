@@ -124,7 +124,8 @@ export const AI_WINDOW = { lookback: 0.2, lookahead: 0.7 };
  * Lowering from stock 0.90/0.90 to 0.78/0.85 cuts stray fast jacks and improves Feel & Alignment
  * across 4K/7K/10K while preserving rhythm diversity.
  */
-export const AI_DECODING = { temperature: 0.78, topP: 0.85 };
+export { AI_DECODING } from './decoding';
+import { AI_DECODING } from './decoding';
 export const AI_MODELS: Record<AiModel, { label: string; repo: string }> = {
   v32: { label: 'V32 (best quality)', repo: 'OliBomby/Mapperatorinator-v32' },
   'v32-mini': { label: 'V32-mini (4x smaller, faster)', repo: 'OliBomby/Mapperatorinator-v32-mini' },

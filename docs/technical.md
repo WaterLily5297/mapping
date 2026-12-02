@@ -670,6 +670,83 @@ maniamap detects the BPM first and gives it to the model as timing, which makes 
 
 Speed: on a CPU it takes several minutes (measured: about 6 minutes for a 1-minute song on 4 cores); an NVIDIA GPU is much faster. Please disclose AI use when you share a map, as Mapperatorinator asks.
 
+### AI Advanced Settings
+
+**AI Advanced Settings** in Studio (CLI: `maniamap ai … --advanced settings.json`) let you steer the AI's generation. Each control has its own scale, and every default leaves the pipeline exactly as it was. Code: `src/ai/advanced.ts`, `src/ai/cues.ts`, `src/ai/forcepatterns.ts`, `src/ai/advancedrun.ts`.
+
+The settings act at three points:
+
+1. **Before generation:** they change the model's sampling and descriptors.
+2. **While choosing among candidates:** they set the scoring for Best of N, and optionally pick the best candidate per section.
+3. **After generation:** they make careful, strength-scaled edits.
+
+The order is: generation → Best of N → star fit → Advanced Settings. The settings come after the star fit, so the fit cannot undo them.
+
+**What the song is read as (`cues.ts`, estimates from the mix).**
+
+- **Sounds:** every attack, to the millisecond, with its stereo position.
+- **Instrument group:**
+  - drums: a noisy hit, a short low thump under 130 Hz, or air in the top band;
+  - bass: another sound pitched under 250 Hz;
+  - vocals: a pitched sound with vibrato;
+  - melody: everything else that is pitched.
+- **Pitch** and **timbre jump:** the change from the previous sound of the same group.
+- **Loudness:** 100 ms frames in dB relative to the song's loudest moment. It is not normalised per section.
+- **Breaks:** runs of two or more beats with no drum hit after a stretch with drums. Beats are counted from the chart's own red line.
+
+**Controls.**
+
+| control | before generation | scoring candidates (0–100 each) | after generation (only if not harder to play) |
+| --- | --- | --- | --- |
+| Instrument priority (drums, bass, vocals, melody; 0–2) | — | weights each sound in the sync score | which sounds notes snap to and get accents on |
+| Onset precision (0–1) | top_p down to 0.75 (fewer stray notes) | match window 45 → 15 ms | moves a note to the grid tick nearest its sound when that tick is 3 ms or more closer (notes stay snapped); at 0.75+ clears up to 6% of notes that are on no sound |
+| Timbre sensitivity | — | rows change size or move a third of the keyboard at strong timbre changes | two-note accent on the other hand at strong timbre changes |
+| Melody following | — | lane steps follow pitch steps | single notes move toward the melody's direction |
+| Sound Direction | — | rows of panned sounds sit on that side | single notes move to the sound's side (stereo only) |
+| Break following | — | inside breaks, notes are on actual sounds | clears off-sound notes in breaks |
+| Keystroke: chord weight (−1…1) | heavy asks for `style/chordstream`; light avoids chordjack and chordstream | chord-size preference | thins chords into a jack-free column, or adds a chord note on strong drum hits |
+| Keystroke: jack tolerance (0…1, 0.5 as is) | ≤ 0.25 avoids `skillset/speedjack` | fast-jack penalty | breaks fast jacks |
+| Keystroke: hand balance | — | hand-imbalance penalty | mirrors single notes from the busier hand |
+| Expressiveness | ≥ 0.5 asks for `expression/high contrast` | density per 2 s follows loudness | thins quiet stretches (the song's bottom quarter, 6 dB under its median) |
+| Model: temperature, top-p, CFG, timeshift bias | used as given and override the above | — | — |
+| Pick the best candidate per section | — | each section (Audio Intelligence sections, else 16 s) takes its notes from the best candidate there | — |
+| Force my patterns | — | — | see below |
+
+Tags the settings ask for or avoid never override a tag you chose yourself.
+
+**Safety checks on the edits.**
+
+- Each edit is kept only if hand kinematics drop by at most 2 + 10 × the control's strength, and at most 2 fast jacks appear. Otherwise it is reported as "kept as generated".
+- The grid snap never moves a note off the grid or across another note in its column.
+- The result card shows:
+  - the score before and after, per criterion;
+  - the model changes;
+  - the sounds heard, by group, and the breaks found;
+  - every edit with its count.
+
+**Force my patterns.** The AI keeps its rhythm: row times, chord sizes and holds. Every row's columns are placed again by the Quick rules pattern engine (`patternize.ts`), using your style card, pattern mix and style tags. Chord sizes follow the style's rules: chordjack rows get at least two notes, and in jumpstream the beat rows of fast runs become chords. The pattern classifier then checks each requested tag, before and after. Lane steering and hand balance are skipped, so they cannot move the forced patterns.
+
+Example, on a user's 4K Expert+ AI chart at 7.15★ (local, not committed):
+
+| style forced | requested tag before → after | notes | kinematics |
+| --- | --- | --- | --- |
+| stream | `skillset/streams` no → yes | 1,959 → 1,211 | 77.1 → 84.7 |
+| jumpstream | yes → yes | 1,959 → 1,873 | 77.1 → 81.9 |
+| tech | yes → yes | 1,959 → 1,861 | 77.1 → 79.2 |
+
+**Why: two reports on one song.** A user's AI charts of one song did not follow the song's breaks, and the second was worse.
+
+- **Breaks.** Measured against the song, the drums stop for two or more beats at 24 points. The first chart kept 2–3 notes a beat through them, about as many as before each stop, and only 66% of the notes in breaks were on a sound. The second chart was lower again: sync 69.7 → 61.7, expression 91.3 → 84.5, and more stars from fewer notes.
+- **Why the model misses them.** V32 sees only about 3.3 s back, so it carries the density through.
+- **`style/dump`.** The second request carried `style/dump` as a wanted tag, chosen in Style tags. That tag means notes on nearly every sound, and the user's choice took it off the ceiling's automatic avoid list.
+- **The reference mapper.** For the first chart, Auto had picked a reference mapper by keys and stars only. The 12 charts of that mapper in the local corpus are all jumpstream or chordjack, so the chart came out chordjack although tech and streams were asked for.
+
+**Fixes.**
+
+- With *Break following 1* on the first chart, notes in breaks that are on no sound go: 83 notes. The break score rises from 77.3 to 96.8, and the grid snap moves 88 notes to the tick nearest their sound.
+- `style/dump` is now sent only when *Allow overmapping* is on. Otherwise it goes to the avoid list, with a notice.
+- *Auto* no longer adds a reference mapper when you ask for a style (style card, style tags, pattern mix or forced patterns). It picks one only by keys and stars, so that mapper's style would override yours. Studio says so, and the CLI defaults the same way.
+
 ### More training data
 
 `data-fetch` streams the public Hugging Face dataset [project-riz/osu-beatmaps](https://huggingface.co/datasets/project-riz/osu-beatmaps) (ranked and loved maps with their audio) and keeps only the osu!mania difficulties you ask for. It saves them as song folders that `lora-dataset` reads directly:
