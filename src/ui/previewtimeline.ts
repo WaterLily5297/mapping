@@ -62,6 +62,8 @@ export function drawPreviewTimeline(
   sounds?: VibeSound[],
   /** New Independent Strict Vibe Mapping v2 full trace (optional) */
   trace?: VibeTrace,
+  /** a Strict v2 sound was picked (collision marker or sound row), for the workbench overlays */
+  onSelectEvent?: (ev: SoundEvent) => void,
 ) {
   const pct = (t: number) => ((t - scope.lo) * 100) / Math.max(1, scope.hi - scope.lo);
   const density = timeline.querySelector<HTMLElement>('[data-preview-track="density"]')!;
@@ -168,7 +170,7 @@ export function drawPreviewTimeline(
       const ev = evById.get(c.eventId);
       const label = `Listen to collision at ${fmtTime(c.timeMs)} · lane ${c.lane + 1} (position ${c.pan.toFixed(2)}) is taken by ${blk} · this sound is not written (${c.selectionRule})`;
       marker(clash, c.timeMs, c.timeMs, label, Math.max(scope.lo, c.blockingStartMs - 150), undefined, () => {
-        if (ev) renderEventInspector(inspector, ev, fmtTime);
+        if (ev) { renderEventInspector(inspector, ev, fmtTime); onSelectEvent?.(ev); }
       });
     }
 
@@ -210,6 +212,7 @@ export function drawPreviewTimeline(
           b.setAttribute('aria-label', `Listen to sound at ${fmtTime(time)}, lane ${ev.lane + 1}`);
           b.addEventListener('click', () => {
             renderEventInspector(inspector, ev, fmtTime);
+            onSelectEvent?.(ev);
             listen(Math.max(scope.lo, time - 150));
           });
           return b;
