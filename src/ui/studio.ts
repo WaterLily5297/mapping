@@ -29,6 +29,7 @@ import { separateSong, separationStatus } from './separationclient';
 import { feelColor, HOTSPOT_LABEL } from '../analysis/feelsummary';
 import { rebirthToMsd, msdToRebirth, type DifficultyScale } from '../analysis/msd';
 import type { AudioProfile } from '../automap/audiofeatures';
+import { estimateSongCeiling, type SongCeilingProfile } from '../automap/songceiling';
 import { bindAudioDashboardSeek, drawAudioDashboard, renderAudioChips, renderAudioSections } from './audiopanel';
 
 export interface StudioDeps {
@@ -113,7 +114,7 @@ export function initStudio(deps: StudioDeps) {
     b.className = 'keychip';
     b.textContent = `${k}K`;
     b.dataset.k = String(k);
-    b.addEventListener('click', () => { state.keys = k; renderKeys(); renderStyles(); });
+    b.addEventListener('click', () => { state.keys = k; renderKeys(); renderStyles(); refreshSongCeiling(); });
     keyBox.append(b);
   }
   const renderKeys = () => {
@@ -140,10 +141,32 @@ export function initStudio(deps: StudioDeps) {
     el.style.color = starTextColor(s);
   };
   let audioProfile: AudioProfile | null = null;
+  let songCeiling: SongCeilingProfile | null = null;
   let diffScale: DifficultyScale = 'xxy';
   const diffScaleSel = $<HTMLSelectElement>('st-diff-scale');
   const diffExact = $<HTMLInputElement>('st-diff-exact');
   const diffTolSel = $<HTMLSelectElement>('st-diff-tol');
+  const renderCeilingBar = () => {
+    const bar = $('st-ceiling-bar');
+    if (!bar) return;
+    if (!songCeiling) { bar.hidden = true; return; }
+    bar.hidden = false;
+    const over = state.stars - songCeiling.recommendedMaxSr;
+    const isOver = over > 0.25;
+    bar.classList.toggle('warn', isOver);
+    $('st-ceiling-text').textContent = isOver
+      ? `Above ${songCeiling.genre} ceiling (+${over.toFixed(2)}★) — ≤ ${songCeiling.recommendedMaxSr.toFixed(2)}★ (${songCeiling.recommendedMaxMsd.toFixed(1)} MSD)`
+      : `${songCeiling.genre} · Natural ceiling ≤ ${songCeiling.recommendedMaxSr.toFixed(2)}★ (${songCeiling.recommendedMaxMsd.toFixed(1)} MSD)`;
+    $('st-ceiling-sub').textContent = `${songCeiling.recommendedStyle} · ${songCeiling.arcSummary}`;
+  };
+  const refreshSongCeiling = () => {
+    if (!audioProfile) { songCeiling = null; renderCeilingBar(); return; }
+    songCeiling = estimateSongCeiling(audioProfile, state.tempo?.bpm || 140, state.keys);
+    renderAudioChips($('st-audio-chips'), audioProfile, songCeiling);
+    renderAudioSections($('st-audio-secs'), audioProfile, (ms) => audio.seek(ms), songCeiling);
+    drawAudioDashboard($<HTMLCanvasElement>('st-audio-canvas'), audioProfile, audio.now(), songCeiling);
+    renderCeilingBar();
+  };
   const renderStars = () => {
     state.stars = Number(slider.value);
     const msdVal = rebirthToMsd(state.stars);
@@ -156,7 +179,16 @@ export function initStudio(deps: StudioDeps) {
     const tolLabel = diffScale === 'msd' ? `±${(tolSr * 4.6).toFixed(1)} MSD` : `±${tolSr.toFixed(2)}★`;
     $('st-stars-hint').textContent = `${tierName(state.stars)} · XXY SR ${state.stars.toFixed(2)} (${tolLabel}) · ≈ ${rebirthToOfficial(state.stars).toFixed(1)}★ osu! · ≈ ${msdVal.toFixed(1)} MSD`;
     tiers.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.textContent === tierName(state.stars)));
+    renderCeilingBar();
   };
+  $('st-fit-ceiling').addEventListener('click', () => {
+    if (!songCeiling) return;
+    const snapped = Math.max(0.5, Math.min(12.5, Math.round(songCeiling.recommendedMaxSr * 20) / 20));
+    slider.value = String(snapped);
+    renderStars();
+    updateCta();
+    toast(`Fitted difficulty to ${songCeiling.genre} natural ceiling (★ ${snapped.toFixed(2)} / ${songCeiling.recommendedMaxMsd.toFixed(1)} MSD).`);
+  });
   slider.addEventListener('input', renderStars);
   diffScaleSel.addEventListener('change', () => {
     diffScale = diffScaleSel.value === 'msd' ? 'msd' : 'xxy';
@@ -601,14 +633,6 @@ export function initStudio(deps: StudioDeps) {
       audioProfile = r.audioProfile ?? null;
       const aiCard = $('st-audio-intel');
       if (aiCard) aiCard.hidden = !audioProfile;
-      if (audioProfile) {
-        renderAudioChips($('st-audio-chips'), audioProfile);
-        renderAudioSections($('st-audio-secs'), audioProfile, (ms) => audio.seek(ms));
-        const ac = $<HTMLCanvasElement>('st-audio-canvas');
-        bindAudioDashboardSeek(ac, () => audio.durationMs || audioProfile!.durationMs, (ms) => audio.seek(ms));
-        drawAudioDashboard(ac, audioProfile, audio.now());
-      }
-      renderDirectionHint();
       // an .osz brings its own timing; otherwise detected tempo changes, if any
       const detected = !timing && r.timing && r.timing.length > 1 ? r.timing : null;
       state.timing = timing ?? detected;
@@ -619,6 +643,12 @@ export function initStudio(deps: StudioDeps) {
       state.tempo = { bpm, offset };
       $<HTMLInputElement>('st-bpm').value = String(bpm);
       $<HTMLInputElement>('st-offset').value = String(Math.round(offset));
+      if (audioProfile) {
+        const ac = $<HTMLCanvasElement>('st-audio-canvas');
+        bindAudioDashboardSeek(ac, () => audio.durationMs || audioProfile!.durationMs, (ms) => audio.seek(ms));
+        refreshSongCeiling();
+      }
+      renderDirectionHint();
       renderTimingNote();
       state.analysed = true;
       toast(timing ? `Using the timing from the .osz (${timing.length} red line${timing.length === 1 ? '' : 's'}).`
@@ -655,6 +685,7 @@ export function initStudio(deps: StudioDeps) {
     if (bpm > 20 && bpm < 1000) state.tempo = { bpm, offset: off || 0 };
     state.timing = null; // edited by hand: one constant BPM
     renderTimingNote();
+    refreshSongCeiling();
   };
   $('st-bpm').addEventListener('change', tempoInput);
   $('st-offset').addEventListener('change', tempoInput);
@@ -753,6 +784,7 @@ export function initStudio(deps: StudioDeps) {
       keys: state.keys, stars, tolerance: Number(diffTolSel.value) || 0.1, style: state.style, bpm: state.tempo!.bpm, offset: state.tempo!.offset, seed, timing: state.timing ?? undefined,
       lnRatio: Number($<HTMLInputElement>('st-ln').value), pitchFollow: Number($<HTMLInputElement>('st-pitch').value),
       energyChords: $<HTMLInputElement>('st-energy').checked,
+      respectCeiling: $<HTMLInputElement>('st-respect-ceiling')?.checked ?? true,
       // music decides and the sliders untouched: the song's own predicted mix is the target, not the key count's average
       ...(() => {
         const music = !!SHAPE_MODEL && mixState.on && $<HTMLInputElement>('st-mix-music').checked;
@@ -784,7 +816,7 @@ export function initStudio(deps: StudioDeps) {
     if (state.engine === 'ai' || state.engine === 'mug') return generateAi(req);
     if (state.engine === 'sound') {
       await findSoundParts();
-      const r = await call<{ report: Report; reached: boolean; sound: { attacks: number; chosen: number; directionKept: number; directionSteps: number; instruments?: boolean } }>({ type: 'sound', keys: req.keys, stars: req.stars, holds: req.lnRatio !== undefined ? Math.min(1, req.lnRatio * 2) : 0.5, timing: req.timing, metadata: req.metadata });
+      const r = await call<{ report: Report; reached: boolean; sound: { attacks: number; chosen: number; directionKept: number; directionSteps: number; instruments?: boolean } }>({ type: 'sound', keys: req.keys, stars: req.stars, holds: req.lnRatio !== undefined ? Math.min(1, req.lnRatio * 2) : 0.5, respectCeiling: req.respectCeiling, timing: req.timing, metadata: req.metadata });
       const dirPct = r.sound.directionSteps ? Math.round((r.sound.directionKept / r.sound.directionSteps) * 100) : 100;
       return { report: r.report, req, reached: r.reached, notes: parseOsu(r.report.osu).notes, engine: `Sound-driven${r.sound.instruments ? ' from instruments' : ''} · ${r.sound.chosen} of ${r.sound.attacks} sounds · direction kept ${dirPct}%`, ai: false };
     }
@@ -819,6 +851,7 @@ export function initStudio(deps: StudioDeps) {
         lora: mug ? undefined : 'default',
         ...(mug ? { engine: 'mug', style: req.style, bpm: req.bpm, offset: req.offset, steps: 50 } : {}),
         device: 'auto', timingOsu: timing, title: req.metadata.title, artist: req.metadata.artist,
+        bpm: req.bpm, respectCeiling: req.respectCeiling, audioProfile: audioProfile ?? undefined,
       }),
     }).catch(() => null);
     if (!r) throw new Error('the AI engine needs the local server: start the app with "maniamap editor"');
@@ -1153,7 +1186,7 @@ export function initStudio(deps: StudioDeps) {
     if (!$('st-song').hidden && (playing || idleTick)) {
       drawWave();
       if (audioProfile && !$('st-audio-intel').hidden) {
-        drawAudioDashboard($<HTMLCanvasElement>('st-audio-canvas'), audioProfile, audio.now());
+        drawAudioDashboard($<HTMLCanvasElement>('st-audio-canvas'), audioProfile, audio.now(), songCeiling ?? undefined);
       }
     }
     if (state.result && !$('st-result').hidden) {

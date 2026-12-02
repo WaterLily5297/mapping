@@ -31,6 +31,7 @@ import { evaluateTourneyAlignment } from '../analysis/tourneyalign';
 import { computeMsd } from '../analysis/msd';
 import { auditChartMod, applySurgicalModFix, applySafeModFixes, type ModAuditReport } from '../analysis/modcheck';
 import { analyzeAudioProfile, type AudioProfile } from '../automap/audiofeatures';
+import { estimateSongCeiling, type SongCeilingProfile } from '../automap/songceiling';
 import { bindAudioDashboardSeek, drawAudioDashboard, renderAudioChips, renderAudioSections } from './audiopanel';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -1033,7 +1034,7 @@ $('mod-fix-all').addEventListener('click', () => {
 });
 
 // ------------------------------------------------------------------ editor multi-directional audio intelligence
-let edAudioProfile: { key: string; profile: AudioProfile } | null = null;
+let edAudioProfile: { key: string; profile: AudioProfile; ceiling: SongCeilingProfile } | null = null;
 function refreshEditorAudioIntel() {
   const box = $('ed-audio-intel');
   const empty = $('ed-audio-empty');
@@ -1043,31 +1044,34 @@ function refreshEditorAudioIntel() {
     edAudioProfile = null;
     return;
   }
-  const key = audioKey();
+  const red = editor.map.timingPoints.find((tp) => tp.uninherited && tp.beatLength > 0);
+  const bpm = red ? Math.round((60000 / red.beatLength) * 10) / 10 : 140;
+  const keys = getKeys(editor.map);
+  const key = `${audioKey()}:${keys}:${bpm}`;
   if (!edAudioProfile || edAudioProfile.key !== key) {
-    const red = editor.map.timingPoints.find((tp) => tp.uninherited && tp.beatLength > 0);
     const profile = analyzeAudioProfile(audio.samples, AudioPlayer.ANALYSIS_RATE, {
       left: audio.stereo?.[0],
       right: audio.stereo?.[1],
       bpm: red ? 60000 / red.beatLength : undefined,
       offset: red ? red.time : undefined,
     });
-    edAudioProfile = { key, profile };
-    renderAudioChips($('ed-audio-chips'), profile);
-    renderAudioSections($('ed-audio-secs'), profile, (ms) => editor.seek(ms));
+    const ceiling = estimateSongCeiling(profile, bpm, keys);
+    edAudioProfile = { key, profile, ceiling };
+    renderAudioChips($('ed-audio-chips'), profile, ceiling);
+    renderAudioSections($('ed-audio-secs'), profile, (ms) => editor.seek(ms), ceiling);
     const cv = $<HTMLCanvasElement>('ed-audio-canvas');
     bindAudioDashboardSeek(cv, () => audio.durationMs || profile.durationMs, (ms) => editor.seek(ms));
   }
   box.hidden = false;
   empty.hidden = true;
-  drawAudioDashboard($<HTMLCanvasElement>('ed-audio-canvas'), edAudioProfile.profile, audio.now());
+  drawAudioDashboard($<HTMLCanvasElement>('ed-audio-canvas'), edAudioProfile.profile, audio.now(), edAudioProfile.ceiling);
 }
 // Keep editor audio intelligence playhead synced smoothly while Sources panel is visible
 setInterval(() => {
   if (!editor.active || !edAudioProfile) return;
   const sec = $('ed-audio-intel').closest('section');
   if (sec && !sec.hidden) {
-    drawAudioDashboard($<HTMLCanvasElement>('ed-audio-canvas'), edAudioProfile.profile, audio.now());
+    drawAudioDashboard($<HTMLCanvasElement>('ed-audio-canvas'), edAudioProfile.profile, audio.now(), edAudioProfile.ceiling);
   }
 }, 120);
 

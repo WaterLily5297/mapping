@@ -26,6 +26,8 @@ import { LoopGuard } from '../core/guard';
 import type { Attack } from './attacks';
 import { starRating } from '../analysis/difficulty';
 import { alignLnReleases, applyChartMotifSymmetry } from './phrasemotif';
+import type { AudioProfile } from './audiofeatures';
+import { estimateSongCeiling, enforceSectionCeilings } from './songceiling';
 
 /** notes that feel in sync in osu! sit this far before the sound's acoustic start (measured: scripts/bench/attack-bench.ts) */
 export let SYNC_LEAD_MS = -18;
@@ -61,6 +63,10 @@ export interface SoundDrivenOptions {
   priority?: PriorityMark[];
   /** only sounds in this range (ms) become notes: local regeneration */
   range?: { lo: number; hi: number };
+  /** Optional 6-direction AudioProfile for per-section difficulty ceilings & anti-overstuffing */
+  audioProfile?: AudioProfile;
+  /** Clamp target difficulty and quiet sections to the song's natural ceiling (default true when audioProfile is provided) */
+  respectCeiling?: boolean;
 }
 
 export type PriorityFocus = 'any' | 'drums' | 'voice' | 'melody';
@@ -382,7 +388,13 @@ function makeSnapper(o: SoundDrivenOptions): (t: number) => number {
  * on the target (or as close as the song's sounds allow).
  */
 export function generateSoundDriven(atk: Attack[], o: SoundDrivenOptions): SoundDrivenResult {
-  const lim = limits(o.stars, o.keys);
+  const bpmEst = o.timing?.length && o.timing[0].beatLength > 0 ? 60000 / o.timing[0].beatLength : 140;
+  let targetStars = o.stars;
+  if (o.audioProfile && o.respectCeiling !== false && !o.range) {
+    const sc = estimateSongCeiling(o.audioProfile, bpmEst, o.keys);
+    if (targetStars > sc.recommendedMaxSr) targetStars = sc.recommendedMaxSr;
+  }
+  const lim = limits(targetStars, o.keys);
   const w = soundWeights(atk, o), pos = soundPositions(atk);
   // local regeneration: sounds outside the range never become notes (positions still use their neighbours)
   if (o.range) atk.forEach((a, i) => { if (a.time < o.range!.lo || a.time > o.range!.hi) w[i] = -1; });
@@ -396,10 +408,10 @@ export function generateSoundDriven(atk: Attack[], o: SoundDrivenOptions): Sound
       const th = (lo + hi) / 2;
       const b = _build(atk, w, pos, th, o, lim, accent);
       const st = b.map.notes.length ? starRating(b.map).stars : 0;
-      const err = Math.abs(st - o.stars);
+      const err = Math.abs(st - targetStars);
       if (!cand || err < cand.err) cand = { b, stars: st, err };
       if (err < 0.03) break;
-      if (st > o.stars) lo = th; else hi = th;
+      if (st > targetStars) lo = th; else hi = th;
     }
     if (!cand) break;
     const r = cand.b.report;
@@ -407,6 +419,18 @@ export function generateSoundDriven(atk: Attack[], o: SoundDrivenOptions): Sound
     const score = cand.err * 4 + unfaithful;
     if (!best || score < best.score) best = { b: cand.b, stars: cand.stars, score };
     if (guard.state().stoppedBy) break;
+  }
+  if (best && o.audioProfile && !o.range && best.b.map.notes.length > 0) {
+    const enforced = enforceSectionCeilings(best.b.map, o.audioProfile, {
+      bpm: bpmEst,
+      keys: o.keys,
+      targetStars,
+      respectCeiling: o.respectCeiling !== false,
+    });
+    if (enforced.trimmedNotes > 0) {
+      best.b.map = enforced.map;
+      best.stars = best.b.map.notes.length ? starRating(best.b.map).stars : 0;
+    }
   }
   if (best && best.b.map.notes.length > 0 && o.keys >= 2) {
     if (o.timing?.length && o.timing[0].beatLength > 0) {

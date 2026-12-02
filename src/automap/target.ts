@@ -17,6 +17,7 @@ import { fitDifficulty } from '../tools/difficultyfit';
 import { chartQuality } from './quality';
 import { detectOnsets, estimateTempo } from './analysis';
 import { analyzeShapes, shapeMixOf, MIX_SHAPES, type ShapeMix } from '../analysis/shapes';
+import { estimateSongCeiling, enforceSectionCeilings } from './songceiling';
 
 const TIERS: Difficulty[] = ['easy', 'normal', 'hard', 'insane', 'expert'];
 
@@ -39,6 +40,10 @@ export interface TargetResult {
   intensity: number;
   /** generator runs used by the search */
   tries: number;
+  /** Notes trimmed by per-section anti-overstuffing when audioProfile is provided */
+  ceilingTrimmed?: number;
+  /** Estimated natural song XXY SR ceiling when audioProfile is provided */
+  ceilingMaxSr?: number;
 }
 
 /** From this target up, auto style decides per song between speed (dense streams / jumpstream /
@@ -63,7 +68,18 @@ export function generateForStars(
 ): TargetResult {
   const depth = opts._depth ?? 0;
   const maxDepth = 4;
-  const target = opts.targetStars;
+  let ceilingMaxSr: number | undefined;
+  let effectiveTarget = opts.targetStars;
+  if (depth === 0 && opts.audioProfile) {
+    const tempoBpm = opts.bpm ?? estimateTempo(a).bpm;
+    const sc = estimateSongCeiling(opts.audioProfile, tempoBpm, opts.keys);
+    ceilingMaxSr = sc.recommendedMaxSr;
+    if (opts.respectCeiling !== false && effectiveTarget > sc.recommendedMaxSr) {
+      effectiveTarget = sc.recommendedMaxSr;
+      opts = { ...opts, targetStars: effectiveTarget };
+    }
+  }
+  const target = effectiveTarget;
   // 8K N+1: the star search runs on the 7K part (so the difficulty fit never touches the scratch
   // lane); the scratch notes are added after, and the stars reported are the full chart's
   if (opts.layout === 'scratch' && opts.keys === 8 && depth < maxDepth) {
@@ -152,6 +168,20 @@ export function generateForStars(
     _setChordByEnergy(true);
     try { const r = gen(best.difficulty, best.density, best.intensity); map = r.map; stars = r.stars; } finally { _setChordByEnergy(false); }
   }
+  let ceilingTrimmed: number | undefined;
+  if (depth === 0 && opts.audioProfile && map.notes.length > 0) {
+    const enforced = enforceSectionCeilings(map, opts.audioProfile, {
+      bpm: opts.bpm,
+      keys: opts.keys,
+      targetStars: target,
+      respectCeiling: opts.respectCeiling !== false,
+    });
+    if (enforced.trimmedNotes > 0) {
+      map = enforced.map;
+      stars = starRating(map).stars;
+      ceilingTrimmed = enforced.trimmedNotes;
+    }
+  }
   if (opts.fit !== false && Math.abs(stars - target) > tol && searchGuard.state().stoppedBy !== 'timeout' && searchGuard.state().stoppedBy !== 'memory') {
     const f = fitDifficulty(map, target, { tolerance: tol, seed: opts.seed, loudness: loudnessForMap(a, map) });
     if (Math.abs(f.stars - target) < Math.abs(stars - target)) { map = f.map; stars = f.stars; }
@@ -161,7 +191,7 @@ export function generateForStars(
     const again = generateForStars(a, { ...opts, jackBias: 1, _depth: depth + 1 });
     if (Math.abs(again.stars - target) < Math.abs(stars - target)) return { ...again, tries: again.tries + tries };
   }
-  return { map, stars, target, reached: Math.abs(stars - target) <= tol, difficulty: best.difficulty, density: best.density, intensity: best.intensity, tries };
+  return { map, stars, target, reached: Math.abs(stars - target) <= tol, difficulty: best.difficulty, density: best.density, intensity: best.intensity, tries, ceilingTrimmed, ceilingMaxSr };
 }
 
 /**

@@ -10,6 +10,7 @@
  * Strictly read-only and click-to-seek; never alters chart notes or Strict Vibe v2.
  */
 import type { AudioProfile, SectionMood } from '../automap/audiofeatures';
+import type { SongCeilingProfile } from '../automap/songceiling';
 
 const MOOD_COLORS: Record<SectionMood, string> = {
   Calm: '#38bdf8',
@@ -23,11 +24,15 @@ function fmtMmSs(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-export function renderAudioChips(el: HTMLElement, profile: AudioProfile): void {
+export function renderAudioChips(el: HTMLElement, profile: AudioProfile, ceiling?: SongCeilingProfile): void {
   const sm = profile.summary;
   const b = sm.bandShare;
   const sub = sm.subdivision;
-  const chips: [string, string][] = [
+  const chips: [string, string, boolean?][] = [
+    ...(ceiling ? [
+      [`${ceiling.genre}`, `${ceiling.similarArchetype} · Suggested: ${ceiling.recommendedStyle}`, true] as [string, string, boolean],
+      [`Ceiling ≤ ${ceiling.recommendedMaxSr.toFixed(2)}★ (${ceiling.recommendedMaxMsd.toFixed(1)} MSD)`, `Expected natural ${ceiling.keys}K difficulty ceiling at ${ceiling.bpm} BPM (${ceiling.arcSummary})`, true] as [string, string, boolean],
+    ] : []),
     [`Perc ${Math.round(sm.percussiveShare * 100)}% / Harm ${Math.round(sm.harmonicShare * 100)}%`, 'Percussive transients (drums/taps) vs harmonic sustains (melody/LNs)'],
     [`Bands ${Math.round(b.subBass * 100)}/${Math.round(b.lowMid * 100)}/${Math.round(b.vocalMid * 100)}/${Math.round(b.highAir * 100)}%`, 'Sub-bass / Low-mid / Vocal-mid / High-air spectral share'],
     [profile.hasStereo ? `Stereo ${Math.round(sm.stereoWidth * 100)}%` : 'Mono', 'Average Mid/Side stereo width'],
@@ -35,26 +40,46 @@ export function renderAudioChips(el: HTMLElement, profile: AudioProfile): void {
     [`DR ${sm.dynamicRangeDb.toFixed(1)} dB`, 'Dynamic range between intense climax and calm parts'],
     [`Bright ${Math.round(sm.brightness * 100)}%`, 'Mean spectral brightness (centroid)'],
   ];
-  el.replaceChildren(...chips.map(([text, title]) => {
+  el.replaceChildren(...chips.map(([text, title, accent]) => {
     const s = document.createElement('span');
-    s.className = 'chip';
+    s.className = accent ? 'chip ceiling-chip' : 'chip';
     s.textContent = text;
     s.title = title;
     return s;
   }));
 }
 
-export function renderAudioSections(el: HTMLElement, profile: AudioProfile, onSeek: (ms: number) => void): void {
-  el.replaceChildren(...profile.sections.map((sec) => {
+export function renderAudioSections(
+  el: HTMLElement,
+  profile: AudioProfile,
+  onSeek: (ms: number) => void,
+  ceiling?: SongCeilingProfile,
+): void {
+  const items = ceiling?.sections.length
+    ? ceiling.sections.map((sc) => ({
+      t0: sc.t0,
+      t1: sc.t1,
+      mood: sc.mood,
+      text: `${sc.label} ≤${sc.maxSr.toFixed(1)}★`,
+      title: `${sc.label} (${fmtMmSs(sc.t0)}–${fmtMmSs(sc.t1)}): ceiling ≤ ${sc.maxSr.toFixed(2)}★ XXY (${sc.maxMsd.toFixed(1)} MSD), max ${sc.maxNps.toFixed(1)} NPS, chord cap ${sc.maxChordSize} · transition: ${sc.relationToPrev}`,
+    }))
+    : profile.sections.map((sec) => ({
+      t0: sec.t0,
+      t1: sec.t1,
+      mood: sec.mood,
+      text: `${sec.mood} ${fmtMmSs(sec.t0)}`,
+      title: `${sec.mood}: ${fmtMmSs(sec.t0)}–${fmtMmSs(sec.t1)} (energy ${Math.round(sec.energy * 100)}%, percussive ${Math.round(sec.percussive * 100)}%)`,
+    }));
+  el.replaceChildren(...items.map((sec) => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'audio-sec-pill';
     const dot = document.createElement('i');
     dot.style.background = MOOD_COLORS[sec.mood];
     const lbl = document.createElement('span');
-    lbl.textContent = `${sec.mood} ${fmtMmSs(sec.t0)}`;
+    lbl.textContent = sec.text;
     btn.append(dot, lbl);
-    btn.title = `${sec.mood}: ${fmtMmSs(sec.t0)}–${fmtMmSs(sec.t1)} (energy ${Math.round(sec.energy * 100)}%, percussive ${Math.round(sec.percussive * 100)}%)`;
+    btn.title = sec.title;
     btn.addEventListener('click', () => onSeek(sec.t0));
     return btn;
   }));
@@ -64,6 +89,7 @@ export function drawAudioDashboard(
   canvas: HTMLCanvasElement,
   profile: AudioProfile,
   playheadMs = 0,
+  ceiling?: SongCeilingProfile,
 ): void {
   const dpr = window.devicePixelRatio || 1;
   const W = canvas.clientWidth || 320;
@@ -87,7 +113,7 @@ export function drawAudioDashboard(
     { y: 2, h: Math.floor(H * 0.28), label: '4-BAND SPECTRUM (BASS / MID / VOCAL / AIR)' },
     { y: Math.floor(H * 0.30) + 2, h: Math.floor(H * 0.24), label: 'PERCUSSIVE (CORAL) vs HARMONIC (MINT)' },
     { y: Math.floor(H * 0.56) + 2, h: Math.floor(H * 0.22), label: profile.hasStereo ? 'STEREO PAN (L / C / R) & WIDTH' : 'BRIGHTNESS & ENERGY (MONO)' },
-    { y: Math.floor(H * 0.80) + 2, h: Math.max(18, H - Math.floor(H * 0.80) - 4), label: 'NOVELTY & SECTIONS' },
+    { y: Math.floor(H * 0.80) + 2, h: Math.max(18, H - Math.floor(H * 0.80) - 4), label: ceiling ? 'NOVELTY & SECTION CEILINGS (★)' : 'NOVELTY & SECTIONS' },
   ];
 
   // Track dividers
@@ -228,6 +254,25 @@ export function drawAudioDashboard(
       else ctx.lineTo(xOf(i), py);
     }
     ctx.stroke();
+    // Overlay per-section difficulty ceiling step curve when song ceiling profile is available
+    if (ceiling?.sections.length) {
+      const peakSr = Math.max(1, ceiling.recommendedMaxSr * 1.08);
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 2]);
+      ctx.beginPath();
+      ceiling.sections.forEach((sc, idx) => {
+        const x0 = (sc.t0 / total) * W;
+        const x1 = (sc.t1 / total) * W;
+        const frac = Math.max(0.08, Math.min(1, sc.maxSr / peakSr));
+        const py = y + h - 4 - frac * Math.max(6, h - 15);
+        if (idx === 0) ctx.moveTo(x0, py);
+        else ctx.lineTo(x0, py);
+        ctx.lineTo(x1, py);
+      });
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
   }
 
   // Crisp subtle row labels
