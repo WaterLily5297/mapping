@@ -11,7 +11,7 @@ import { fixOverlaps } from '../tools/transforms';
 import { redLineAt } from '../core/timing';
 import { placeColumns, STYLES, type PlannedRow, type Style } from '../automap/patternize';
 import { shapeFamilyWeights } from '../automap/generate';
-import type { ShapeMix } from '../analysis/shapes';
+import { analyzeShapes, type Shape, type ShapeMix } from '../analysis/shapes';
 import { classifyPatterns } from '../analysis/patterns';
 import { analyzeKinematics } from '../analysis/kinematics';
 
@@ -34,8 +34,11 @@ export interface PatternForceReport {
   overlapsRemoved: number;
   kinematicsBefore: number;
   kinematicsAfter: number;
-  /** each requested tag: found in the chart before and after */
-  tags: { tag: string; before: boolean; after: boolean }[];
+  /** each requested tag: found in the chart before and after. A tag the classifier judges on rhythm
+   *  (skillset/tech: rhythm variety and gap changes) cannot change here, because forcing keeps the
+   *  AI's rhythm; for such a tag `judgedOn` is 'rhythm' and `shapes` gives the share of rows with
+   *  the tag's column shapes before and after, which is what forcing does change. */
+  tags: { tag: string; before: boolean; after: boolean; judgedOn?: 'rhythm'; shapes?: { before: number; after: number } }[];
 }
 
 /** the style a set of tags asks for, if any */
@@ -52,6 +55,17 @@ export function styleFromTags(tags: readonly string[] = []): Style | undefined {
 const tagFound = (m: Beatmap, tag: string) => {
   const r = classifyPatterns(m);
   return r.suggestedTags.some((x) => x.tag === tag) || (r.tagScores[tag] ?? 0) >= 0.5;
+};
+
+/** tags the classifier judges on rhythm only, with the column shapes that belong to them
+ *  (the same groups Studio's pattern mix uses for its AI tags) */
+export const RHYTHM_JUDGED_TAGS: Readonly<Record<string, readonly Shape[]>> = {
+  'skillset/tech': ['jumptrill', 'splittrill', 'bracket', 'anchor', 'chordroll'],
+};
+
+const shapeShare = (m: Beatmap, shapes: readonly Shape[]) => {
+  const share = analyzeShapes(m).share;
+  return +shapes.reduce((s, k) => s + (share[k] ?? 0), 0).toFixed(3);
 };
 
 function seeded(seed: number) {
@@ -94,7 +108,13 @@ export function forcePatterns(map: Beatmap, o: PatternForce): { map: Beatmap; re
   const next = cloneBeatmap(map);
   next.notes = sortNotes(out.map((n) => (n.endTime === undefined ? (({ endTime: _e, ...x }) => x)(n) as Note : n)));
   const fixed = fixOverlaps(next);
-  const tags = (o.tags ?? []).map((tag) => ({ tag, before: tagFound(map, tag), after: tagFound(fixed, tag) }));
+  const tags: PatternForceReport['tags'] = (o.tags ?? []).map((tag) => {
+    const shapes = RHYTHM_JUDGED_TAGS[tag];
+    return {
+      tag, before: tagFound(map, tag), after: tagFound(fixed, tag),
+      ...(shapes ? { judgedOn: 'rhythm' as const, shapes: { before: shapeShare(map, shapes), after: shapeShare(fixed, shapes) } } : {}),
+    };
+  });
   return {
     map: fixed,
     report: {

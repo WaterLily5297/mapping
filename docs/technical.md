@@ -724,7 +724,7 @@ Tags the settings ask for or avoid never override a tag you chose yourself.
   - the sounds heard, by group, and the breaks found;
   - every edit with its count.
 
-**Force my patterns.** The AI keeps its rhythm: row times, chord sizes and holds. Every row's columns are placed again by the Quick rules pattern engine (`patternize.ts`), using your style card, pattern mix and style tags. Chord sizes follow the style's rules: chordjack rows get at least two notes, and in jumpstream the beat rows of fast runs become chords. The pattern classifier then checks each requested tag, before and after. Lane steering and hand balance are skipped, so they cannot move the forced patterns.
+**Force my patterns.** The AI keeps its rhythm: row times, chord sizes and holds. Every row's columns are placed again by the Quick rules pattern engine (`patternize.ts`), using your style card, pattern mix and style tags. Chord sizes follow the style's rules: chordjack rows get at least two notes, and in jumpstream the beat rows of fast runs become chords. The pattern classifier then checks each requested tag, before and after. Lane steering and hand balance are skipped, so they cannot move the forced patterns. Some tags are judged on rhythm, not columns: the classifier's `skillset/tech` comes from rhythm variety and gap changes, so forcing (which keeps the AI's rhythm) cannot change it. For such a tag the report says so and gives the share of rows with its column shapes (jumptrill, split trill, bracket, anchor, chord roll) before and after, which is what forcing does change. Rhythm is never invented to satisfy a tag.
 
 Example, on a user's 4K Expert+ AI chart at 7.15★ (local, not committed):
 

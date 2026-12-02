@@ -962,7 +962,7 @@ export function initStudio(deps: StudioDeps) {
     if (a.model.length) lines.push(`Model: ${a.model.join('; ')}`);
     const g = a.cues.groups;
     lines.push(`Heard ${a.cues.count} sounds (estimated: drums ${g.drums}, bass ${g.bass}, vocals ${g.vocals}, melody ${g.melody})${a.cues.stereo ? '' : ', mono'} · ${a.cues.breaks.length} breaks${a.cues.breaks.length ? ` (${a.cues.breaks.slice(0, 6).map((b) => fmtT(b.t0)).join(', ')}${a.cues.breaks.length > 6 ? '…' : ''})` : ''}`);
-    if (a.patterns) lines.push(`Forced ${a.patterns.style} patterns on ${a.patterns.rows} rows (${a.patterns.notesBefore} → ${a.patterns.notesAfter} notes)${a.patterns.tags.length ? ' · ' + a.patterns.tags.map((t) => `${t.tag} ${t.after ? 'in the chart' : 'still not clear'}`).join(', ') : ''}`);
+    if (a.patterns) lines.push(`Forced ${a.patterns.style} patterns on ${a.patterns.rows} rows (${a.patterns.notesBefore} → ${a.patterns.notesAfter} notes)${a.patterns.tags.length ? ' · ' + a.patterns.tags.map((t) => `${t.tag} ${t.after ? 'in the chart' : t.shapes ? `judged on rhythm, which forcing keeps from the AI (its shapes: ${Math.round(t.shapes.before * 100)}% → ${Math.round(t.shapes.after * 100)}% of rows)` : 'still not clear'}`).join(', ') : ''}`);
     const done = Object.entries(a.refine).filter(([k, v]) => k !== 'rejected' && v).map(([k, v]) => `${k} ${v}`);
     if (done.length) lines.push(`Edits: ${done.join(', ')}`);
     for (const r of a.refine.rejected) lines.push(`Kept as generated (would be harder to play): ${r}`);

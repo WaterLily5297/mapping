@@ -106,7 +106,7 @@ export function advancedSession(raw: unknown, o: {
         const f = forcePatterns(map, { style: settings.patterns.style, mix: settings.patterns.mix, tags: settings.patterns.tags ?? requested, seed: 7 });
         map = f.map;
         patterns = f.report;
-        o.log?.(`advanced settings: forced ${f.report.style} patterns on ${f.report.rows} rows (${f.report.tags.map((t) => `${t.tag} ${t.before ? 'yes' : 'no'}→${t.after ? 'yes' : 'no'}`).join(', ') || 'no tags requested'})`);
+        o.log?.(`advanced settings: forced ${f.report.style} patterns on ${f.report.rows} rows (${f.report.tags.map((t) => `${t.tag} ${t.before ? 'yes' : 'no'}→${t.after ? 'yes' : 'no'}${t.shapes ? ` (judged on rhythm, which forcing keeps; its shapes ${Math.round(t.shapes.before * 100)}%→${Math.round(t.shapes.after * 100)}% of rows)` : ''}`).join(', ') || 'no tags requested'})`);
       }
       return map;
     },

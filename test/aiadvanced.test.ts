@@ -138,6 +138,16 @@ describe('forced patterns', () => {
     expect(r.report.tags[0].after).toBe(true);
     expect(getKeys(r.map)).toBe(4);
   });
+  it('a rhythm-judged tag (skillset/tech) reports its column shapes, since forcing keeps the rhythm', () => {
+    const m = chart(4, Array.from({ length: 160 }, (_, i) => makeNote(i * 100, 0)));
+    const r = forcePatterns(m, { style: 'tech', tags: ['skillset/tech', 'skillset/streams'] });
+    const [tech, streams] = r.report.tags;
+    expect(tech.judgedOn).toBe('rhythm');
+    expect(tech.shapes!.before).toBe(0);
+    expect(tech.shapes!.after).toBeGreaterThan(0);
+    expect(streams.judgedOn).toBeUndefined();
+    expect(streams.shapes).toBeUndefined();
+  });
   it('a style follows from the tags when none is set', () => {
     expect(styleFromTags(['style/chordjack'])).toBe('chordjack');
     expect(styleFromTags(['style/jumpstream'])).toBe('jumpstream');
