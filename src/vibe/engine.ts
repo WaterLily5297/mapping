@@ -1046,6 +1046,35 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
     return total;
   };
 
+  /**
+   * When a staggered harmonic partial or fundamental merges into an already-live event during the
+   * attack window (e.g. a 47 Hz fundamental entering 5 ms after its 4th harmonic at 195 Hz), add
+   * its uncovered frequency lobes to `target.lobes` so sustain tracking follows the full body
+   * instead of ending prematurely when the brief upper partial decays.
+   */
+  const absorbMergedLobes = (target: Live, hzs: number[], noisy: boolean, PL: Float32Array, PR: Float32Array) => {
+    const incoming = makeLobes(hzs, noisy, target.ev.stereo.pan);
+    let added = false;
+    const projNorm = Math.max(0.25, target.wl * target.wl + target.wr * target.wr);
+    for (const lb of incoming) {
+      if (target.lobes.some((old) => old.lo <= lb.hi && old.hi >= lb.lo)) continue;
+      let sL = 0, sR = 0;
+      for (let b = lb.lo; b <= lb.hi; b++) { sL += PL[b]; sR += PR[b]; }
+      lb.peakE = (target.wl * sL + target.wr * sR) / projNorm;
+      target.lobes.push(lb);
+      for (let b = lb.lo; b <= lb.hi; b++) target.bins.add(b);
+      if (target.ev.partialsHz.length < 24) target.ev.partialsHz.push(+lb.hz.toFixed(1));
+      added = true;
+    }
+    if (added) {
+      target.lobes.sort((p, q) => p.lo - q.lo);
+      const eNow = measureLiveEnergy(target, PL, PR);
+      target.peak = Math.max(target.peak, eNow);
+      target.minAfterPeak = target.peak;
+      target.recent = [];
+    }
+  };
+
   // Tracked lobes and stereo weights of every finished event (for the beat-null bridging pass)
   const trackOf = new Map<string, { lobes: TrackedLobe[]; wl: number; wr: number }>();
   const finish = (lv: Live, endMs: number, reason: EndReason, by?: string) => {
@@ -1628,6 +1657,8 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
           same.ev.joinedBecause.push(`${cid}: same place & pitch/bins (${pct}% shared) within sliding window`);
         }
         // Upgrade level & stereo whenever a later sliding-window frame captures more of the attack body
+        const prevF0 = same.f0;
+        let adoptedLowerF0 = false;
         if (c.e > same.first * 1.02) {
           same.first = c.e;
           same.peak = Math.max(same.peak, c.e);
@@ -1646,15 +1677,18 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
             };
           }
           if (c.f0 && (!same.f0 || c.clarity > same.ev.pitchClarity || (isHarmonicMultiple(same.f0, c.f0) && c.f0 < same.f0))) {
+            adoptedLowerF0 = prevF0 !== null && isHarmonicMultiple(prevF0, c.f0) && c.f0 < prevF0 * 0.75;
             same.f0 = c.f0;
             same.ev.pitchHz = +c.f0.toFixed(2);
             same.ev.pitchClarity = +c.clarity.toFixed(2);
           }
         } else if (c.f0 && same.f0 && isHarmonicMultiple(same.f0, c.f0) && c.f0 < same.f0 && c.e >= same.first * 0.25) {
           // Fundamental emerged shortly after an upper overtone: adopt the true fundamental
+          adoptedLowerF0 = c.f0 < same.f0 * 0.75;
           same.f0 = c.f0;
           same.ev.pitchHz = +c.f0.toFixed(2);
         }
+        if (adoptedLowerF0) absorbMergedLobes(same, c.lobesHz, c.noisy, PL, PR);
         for (const b of c.bins) same.bins.add(b);
         continue;
       }
@@ -1711,10 +1745,13 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
           refinedDup.wl = lv.wl;
           refinedDup.wr = lv.wr;
         }
+        let adoptedLowerF0 = false;
         if (lv.f0 && refinedDup.f0 && isHarmonicMultiple(refinedDup.f0, lv.f0) && lv.f0 < refinedDup.f0 && lv.first >= refinedDup.first * 0.25) {
+          adoptedLowerF0 = lv.f0 < refinedDup.f0 * 0.75;
           refinedDup.f0 = lv.f0;
           refinedDup.ev.pitchHz = +lv.f0.toFixed(2);
         }
+        if (adoptedLowerF0) absorbMergedLobes(refinedDup, c.lobesHz, c.noisy, PL, PR);
         for (const b of lv.bins) refinedDup.bins.add(b);
         continue;
       }

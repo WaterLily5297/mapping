@@ -287,4 +287,35 @@ describe('Vibe Mapping v2 — independent strict pipeline', () => {
     expect(preciseFrequency(x, rate, 441, 100, PRECISE_WIN_MS)).toBeCloseTo(450, 0);
     expect(preciseFrequency(x, rate, 660, 100, PRECISE_WIN_MS)).toBeCloseTo(650, 0);
   });
+
+  it('staggered harmonic fundamental merged into a brief upper partial keeps full sustain tracked', () => {
+    const rate = 22050;
+    const len = rate * 3;
+    const L = new Float32Array(len);
+    const R = new Float32Array(len);
+    // Brief 4th harmonic (200 Hz, 55 ms) arrives 8 ms before a sustained 50 Hz fundamental (1000 ms) at center pan
+    const sHi = Math.round(0.5 * rate);
+    const nHi = Math.round(0.055 * rate);
+    for (let i = 0; i < nHi; i++) {
+      const env = Math.min(1, i / (0.002 * rate), (nHi - i) / (0.01 * rate));
+      const v = 0.35 * env * Math.sin((2 * Math.PI * 200 * i) / rate);
+      L[sHi + i] += v;
+      R[sHi + i] += v;
+    }
+    const sLo = Math.round(0.508 * rate);
+    const nLo = Math.round(1.0 * rate);
+    for (let i = 0; i < nLo; i++) {
+      const env = Math.min(1, i / (0.004 * rate), (nLo - i) / (0.02 * rate));
+      const v = 0.45 * env * Math.sin((2 * Math.PI * 50 * i) / rate);
+      L[sLo + i] += v;
+      R[sLo + i] += v;
+    }
+    const res = runVibe2([{ name: 'staggered-f0', rate, left: L, right: R }], { keys: 7, holdFromMs: 100 });
+    expect(res.trace.events.length).toBe(1);
+    const ev = res.trace.events[0];
+    expect(ev.pitchHz).toBeLessThan(80);
+    // Must sustain ~1000 ms instead of cutting off after the 55 ms upper partial
+    expect(ev.endMs - ev.startMs).toBeGreaterThan(950);
+    expect(res.trace.exportVerification.ok).toBe(true);
+  });
 });
