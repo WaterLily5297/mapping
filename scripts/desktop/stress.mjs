@@ -83,7 +83,8 @@ function writeSong(path, seconds) {
 const q = (s) => (WIN && /[\s&()^]/.test(s) ? `"${s}"` : s);
 function run(id, argv, heapMb, { background = false } = {}) {
   const probeOut = join(work, `${id}.probe.json`);
-  const env = { ...process.env, MANIAMAP_PROBE_OUT: probeOut, NODE_OPTIONS: `--require "${probe}" --max-old-space-size=${heapMb}` };
+  // NODE_OPTIONS reads backslashes in quoted values as escapes: give it forward slashes (fine on Windows)
+  const env = { ...process.env, MANIAMAP_PROBE_OUT: probeOut, NODE_OPTIONS: `--require "${probe.replace(/\\/g, '/')}" --max-old-space-size=${heapMb}` };
   // a .cmd launcher needs the shell on Windows
   const child = spawn(WIN ? q(cmd) : cmd, WIN ? argv.map(q) : argv, { env, shell: WIN, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let log = '';
