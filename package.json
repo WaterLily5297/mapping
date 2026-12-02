@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build && npm run build:cli",
-    "build:cli": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/cli.mjs --banner:js=\"#!/usr/bin/env node\" && chmod +x dist/cli.mjs",
+    "build:cli": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/cli.mjs --banner:js=\"#!/usr/bin/env node\" && chmod +x dist/cli.mjs && esbuild src/vibe/pipeline-worker.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/vibe-worker.mjs",
     "preview": "vite preview",
     "cli": "tsx src/cli.ts",
     "test": "vitest run",

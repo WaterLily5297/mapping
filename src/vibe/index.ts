@@ -8,6 +8,7 @@
 import type { Beatmap } from '../core/beatmap';
 import type { StopReason } from '../core/guard';
 import { runEngine, isMonoSignal, classifyCenterKind } from './engine';
+import type { FrameFeedFactory } from './pipeline';
 import type { StemPlacement } from './stems';
 import { buildTrace, HOLD_FROM_MS, verifyVibeExportRoundTrip } from './chart';
 import type { Candidate, SoundEvent, SourceInfo, VibeSettings, VibeTrace } from './types';
@@ -42,6 +43,7 @@ export type {
 export { laneOf, HOLD_FROM_MS, CENTRE, COLLISION_RULE, verifyVibeExportRoundTrip } from './chart';
 export { isMonoSignal, classifyCenterKind, LOW_CONFIDENCE_PAN } from './engine';
 export { analyzeEvents, classifyEventInstrument } from './analysis';
+export type { FrameFeedFactory, FrameFeed, PipelineParams } from './pipeline';
 export { measureStemPlacement, stemInputs, panFromGains, type StemPlacement } from './stems';
 
 export function sourceInfo(x: VibeInput): SourceInfo {
@@ -72,7 +74,7 @@ export interface FoundSounds {
 export function findSounds(
   inputs: VibeInput[],
   endDropDb = 10,
-  opts: { maxMs?: number } = {},
+  opts: { maxMs?: number; frameFeed?: FrameFeedFactory } = {},
 ): FoundSounds {
   const sources = inputs.map(sourceInfo);
   const events: SoundEvent[] = [];
@@ -82,7 +84,7 @@ export function findSounds(
   inputs.forEach((x, i) => {
     const r = runEngine(
       { info: sources[i], left: x.left, right: x.right ?? null },
-      { endDropDb, maxMs: opts.maxMs },
+      { endDropDb, maxMs: opts.maxMs, frameFeed: opts.frameFeed },
     );
     const pl = x.placement;
     if (pl && sources[i].channels < 2) {
@@ -133,6 +135,7 @@ export function placeVibe(
 export function runVibe2(
   inputs: VibeInput[],
   s: Partial<VibeSettings> & { keys: number },
+  opts: { frameFeed?: FrameFeedFactory } = {},
 ): { trace: VibeTrace; map: Beatmap; osu: string } {
-  return placeVibe(findSounds(inputs, s.endDropDb, { maxMs: s.maxMs }), s);
+  return placeVibe(findSounds(inputs, s.endDropDb, { maxMs: s.maxMs, frameFeed: opts.frameFeed }), s);
 }

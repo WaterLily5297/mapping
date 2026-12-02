@@ -122,6 +122,105 @@ export function analyzer(rate: number, winMs = WIN_MS): Analyzer {
  * - For unpitched/broadband components: evaluates weighted L/R short-window energy in the band via
  *   the short analyzer on a 1 ms grid then refines to 0.5 ms.
  */
+/** Hann window of the short onset analysis (SHORT_WIN_MS) at a sample rate. */
+export function shortHannOf(rate: number): Float64Array {
+  const shortWin = Math.max(16, Math.round((SHORT_WIN_MS * rate) / 1000));
+  return Float64Array.from({ length: shortWin }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * (i + 0.5)) / shortWin));
+}
+
+/** Constants of the pitched onset curve of one component (partials, weights, rotations). */
+export interface OnsetSetup {
+  rate: number;
+  hzs: number[];
+  wl: number;
+  wr: number;
+  invSumW2: number;
+  shortHann: Float64Array;
+  omegas: number[];
+  cSteps: number[];
+  sSteps: number[];
+  rotC: Float64Array[];
+  rotS: Float64Array[];
+  bufL: Float64Array;
+  bufR: Float64Array;
+}
+
+export function onsetSetup(rate: number, hzs: number[], wl: number, wr: number, shortHann: Float64Array, invSumW2: number): OnsetSetup {
+  const shortWin = shortHann.length;
+  const omegas = hzs.map((hz) => (2 * Math.PI * hz) / rate);
+  const cSteps = omegas.map(Math.cos);
+  const sSteps = omegas.map(Math.sin);
+  // Rotations of a window lying inside the signal (i0 = 0), generated once with the same
+  // recurrence as the general loop (identical values).
+  const rotC: Float64Array[] = [], rotS: Float64Array[] = [];
+  for (let p = 0; p < hzs.length; p++) {
+    const c = new Float64Array(shortWin), sn = new Float64Array(shortWin);
+    let cr = Math.cos(omegas[p] * 0), si = Math.sin(omegas[p] * 0);
+    const cStep = cSteps[p], sStep = sSteps[p];
+    for (let i = 0; i < shortWin; i++) {
+      c[i] = cr;
+      sn[i] = si;
+      const ncr = cr * cStep - si * sStep;
+      si = cr * sStep + si * cStep;
+      cr = ncr;
+    }
+    rotC.push(c);
+    rotS.push(sn);
+  }
+  return { rate, hzs, wl, wr, invSumW2, shortHann, omegas, cSteps, sSteps, rotC, rotS, bufL: new Float64Array(shortWin), bufR: new Float64Array(shortWin) };
+}
+
+/** Projected energy of the component's partials in the short window centred at tMs. */
+export function onsetPoint(c: OnsetSetup, L: Float32Array, R: Float32Array, tMs: number): number {
+  const { rate, shortHann, wl, wr, invSumW2, bufL, bufR, rotC, rotS, omegas, cSteps, sSteps } = c;
+  const shortWin = shortHann.length;
+  const s0 = Math.round((tMs * rate) / 1000 - shortWin / 2);
+  let energy = 0;
+  const i0 = Math.max(0, -s0);
+  const i1 = Math.min(shortWin, L.length - s0);
+  if (i0 === 0) {
+    for (let i = 0; i < i1; i++) {
+      const w = shortHann[i];
+      bufL[i] = L[s0 + i] * w;
+      bufR[i] = R[s0 + i] * w;
+    }
+    for (let p = 0; p < omegas.length; p++) {
+      const cc = rotC[p], sn = rotS[p];
+      let reL = 0, imL = 0, reR = 0, imR = 0;
+      for (let i = 0; i < i1; i++) {
+        const lv = bufL[i], rv = bufR[i], cr = cc[i], si = sn[i];
+        reL += lv * cr;
+        imL -= lv * si;
+        reR += rv * cr;
+        imR -= rv * si;
+      }
+      energy += (wl * (reL * reL + imL * imL) + wr * (reR * reR + imR * imR)) * invSumW2;
+    }
+    return energy;
+  }
+  for (let p = 0; p < omegas.length; p++) {
+    const omega = omegas[p];
+    const cStep = cSteps[p], sStep = sSteps[p];
+    // Starting phasor at i0
+    let cr = Math.cos(omega * i0), si = Math.sin(omega * i0);
+    let reL = 0, imL = 0, reR = 0, imR = 0;
+    for (let i = i0; i < i1; i++) {
+      const w = shortHann[i];
+      const lv = L[s0 + i] * w;
+      const rv = R[s0 + i] * w;
+      reL += lv * cr;
+      imL -= lv * si;
+      reR += rv * cr;
+      imR -= rv * si;
+      const ncr = cr * cStep - si * sStep;
+      si = cr * sStep + si * cStep;
+      cr = ncr;
+    }
+    energy += (wl * (reL * reL + imL * imL) + wr * (reR * reR + imR * imR)) * invSumW2;
+  }
+  return energy;
+}
+
 export function refineStartMs(
   L: Float32Array,
   R: Float32Array,
@@ -143,38 +242,11 @@ export function refineStartMs(
   const invSumW2 = 1 / Math.max(shortSumW * shortSumW, 1e-12);
   // Top 3 strongest partials (continuous-frequency Hann-windowed DFT magnitude squared), chosen once
   const top = peaks.length <= 3 ? peaks : [...peaks].sort((a, b) => b.e - a.e).slice(0, 3);
-  const omegas = top.map((p) => (2 * Math.PI * p.hz) / rate);
-  const cSteps = omegas.map(Math.cos);
-  const sSteps = omegas.map(Math.sin);
+  const pitched = !noisy && peaks.length > 0;
+  const rs = pitched ? onsetSetup(rate, top.map((p) => p.hz), wl, wr, shortHann, invSumW2) : null;
   const evalPoint = (tMs: number): number => {
+    if (rs) return onsetPoint(rs, L, R, tMs);
     const s0 = Math.round((tMs * rate) / 1000 - shortWin / 2);
-    if (!noisy && peaks.length > 0) {
-      let energy = 0;
-      const len = L.length;
-      const i0 = Math.max(0, -s0);
-      const i1 = Math.min(shortWin, len - s0);
-      for (let p = 0; p < top.length; p++) {
-        const omega = omegas[p];
-        const cStep = cSteps[p], sStep = sSteps[p];
-        // Compute starting phasor at i0
-        let cr = Math.cos(omega * i0), si = Math.sin(omega * i0);
-        let reL = 0, imL = 0, reR = 0, imR = 0;
-        for (let i = i0; i < i1; i++) {
-          const w = shortHann[i];
-          const lv = L[s0 + i] * w;
-          const rv = R[s0 + i] * w;
-          reL += lv * cr;
-          imL -= lv * si;
-          reR += rv * cr;
-          imR -= rv * si;
-          const ncr = cr * cStep - si * sStep;
-          si = cr * sStep + si * cStep;
-          cr = ncr;
-        }
-        energy += (wl * (reL * reL + imL * imL) + wr * (reR * reR + imR * imR)) * invSumW2;
-      }
-      return energy;
-    }
     // Broadband / unpitched: short-window normalized spectral energy across component bins
     shortAn.powerStereo(L, R, s0, shortBufL, shortBufR);
     let e = 0;
@@ -183,15 +255,13 @@ export function refineStartMs(
     for (let b = lo; b <= hi; b++) e += wl * shortBufL[b] + wr * shortBufR[b];
     return e;
   };
+  const scan = (ts: number[]): number[] => ts.map(evalPoint);
 
   // Coarse 1 ms scan across window
   const coarseStep = 1.0;
   const times: number[] = [];
-  const curve: number[] = [];
-  for (let t = searchLoMs; t <= searchHiMs; t += coarseStep) {
-    times.push(t);
-    curve.push(evalPoint(t));
-  }
+  for (let t = searchLoMs; t <= searchHiMs; t += coarseStep) times.push(t);
+  const curve = scan(times);
   if (curve.length < 5) return { startMs: Math.max(0, tDetectMs), peakMs: Math.max(0, tDetectMs) };
 
   let peakIdx = 0;
@@ -214,11 +284,8 @@ export function refineStartMs(
   // Fine 0.25 ms refinement around coarseT (±3 ms)
   const fineStep = 0.25;
   const fTimes: number[] = [];
-  const fCurve: number[] = [];
-  for (let t = coarseT - 3; t <= coarseT + 3; t += fineStep) {
-    fTimes.push(t);
-    fCurve.push(evalPoint(t));
-  }
+  for (let t = coarseT - 3; t <= coarseT + 3; t += fineStep) fTimes.push(t);
+  const fCurve = scan(fTimes);
   let fBest = 0;
   let fSlope = -Infinity;
   for (let i = 2; i < fCurve.length - 2; i++) {

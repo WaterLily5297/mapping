@@ -35,6 +35,102 @@ export interface FineEnvelope {
   amp: Float64Array;
 }
 
+/** Per-envelope constants (window, partial rotations, scratch buffers) shared by all its points. */
+export interface EnvelopeSetup {
+  win: number;
+  w: Float64Array;
+  inv: number;
+  proj: number;
+  wl: number;
+  wr: number;
+  rate: number;
+  hzs: number[];
+  cosT: number[];
+  sinT: number[];
+  rotC: Float64Array[];
+  rotS: Float64Array[];
+  wL: Float64Array;
+  wR: Float64Array;
+}
+
+export function envelopeSetup(rate: number, partialsHz: number[], wl: number, wr: number, winMs: number): EnvelopeSetup {
+  const win = Math.max(8, Math.round((winMs * rate) / 1000));
+  const w = hannOf(win);
+  let sumW = 0;
+  for (let i = 0; i < win; i++) sumW += w[i];
+  const inv = 1 / Math.max(1e-12, sumW * sumW);
+  const proj = Math.max(0.25, wl * wl + wr * wr);
+  const hzs = partialsHz.filter((hz) => hz > 0 && hz < rate / 2);
+  const cosT = hzs.map((hz) => Math.cos((2 * Math.PI * hz) / rate));
+  const sinT = hzs.map((hz) => Math.sin((2 * Math.PI * hz) / rate));
+  // The rotation of a window that starts inside the signal (i0 = 0) is the same at every grid
+  // point: generate it once per partial with the same recurrence as the general loop (identical
+  // values); the windowed samples are then formed once per point for all partials.
+  const rotC: Float64Array[] = [], rotS: Float64Array[] = [];
+  for (let p = 0; p < hzs.length; p++) {
+    const c = new Float64Array(win), sn = new Float64Array(win);
+    let cr = Math.cos(0), si = Math.sin(0);
+    const cs = cosT[p], ss = sinT[p];
+    for (let i = 0; i < win; i++) {
+      c[i] = cr;
+      sn[i] = si;
+      const ncr = cr * cs - si * ss;
+      si = cr * ss + si * cs;
+      cr = ncr;
+    }
+    rotC.push(c);
+    rotS.push(sn);
+  }
+  return { win, w, inv, proj, wl, wr, rate, hzs, cosT, sinT, rotC, rotS, wL: new Float64Array(win), wR: new Float64Array(win) };
+}
+
+/** Amplitude of one fine-envelope point (window centre tc, signal ms). */
+export function envelopePoint(c: EnvelopeSetup, L: Float32Array, R: Float32Array, tc: number): number {
+  const { win, w, inv, proj, wl, wr, rate, hzs, cosT, sinT, wL, wR } = c;
+  const s0 = Math.round((tc * rate) / 1000 - win / 2);
+  const i0 = Math.max(0, -s0);
+  const i1 = Math.min(win, L.length - s0);
+  let e = 0;
+  if (i0 === 0) {
+    for (let i = 0; i < i1; i++) {
+      wL[i] = L[s0 + i] * w[i];
+      wR[i] = R[s0 + i] * w[i];
+    }
+    for (let p = 0; p < hzs.length; p++) {
+      const [reL, imL, reR, imR] = demodRotated(wL, wR, c.rotC[p], c.rotS[p], i1);
+      e += ((wl * (reL * reL + imL * imL) + wr * (reR * reR + imR * imR)) * inv) / proj;
+    }
+    return Math.sqrt(Math.max(0, e));
+  }
+  for (let p = 0; p < hzs.length; p++) {
+    const omega = (2 * Math.PI * hzs[p]) / rate;
+    let cr = Math.cos(omega * i0), si = Math.sin(omega * i0);
+    const cs = cosT[p], ss = sinT[p];
+    let reL = 0, imL = 0, reR = 0, imR = 0;
+    for (let i = i0; i < i1; i++) {
+      const lv = L[s0 + i] * w[i];
+      const rv = R[s0 + i] * w[i];
+      reL += lv * cr;
+      imL -= lv * si;
+      reR += rv * cr;
+      imR -= rv * si;
+      const ncr = cr * cs - si * ss;
+      si = cr * ss + si * cs;
+      cr = ncr;
+    }
+    e += ((wl * (reL * reL + imL * imL) + wr * (reR * reR + imR * imR)) * inv) / proj;
+  }
+  return Math.sqrt(Math.max(0, e));
+}
+
+/** Number of grid points of an envelope from t0 to t1. */
+export function envelopeCount(t0: number, t1: number, stepMs: number): number {
+  return Math.max(1, Math.floor((t1 - t0) / stepMs) + 1);
+}
+
+/** Same signature as `fineEnvelope`: lets a caller compute the points elsewhere (e.g. in parallel). */
+export type FineEnvelopeFn = typeof fineEnvelope;
+
 /**
  * Amplitude envelope of the given partials (Hz) between t0 and t1 (window centres, signal ms),
  * projected on the sound's stereo weights (wl, wr).
@@ -51,46 +147,34 @@ export function fineEnvelope(
   t1: number,
   stepMs = 1,
 ): FineEnvelope {
-  const win = Math.max(8, Math.round((winMs * rate) / 1000));
-  const w = hannOf(win);
-  let sumW = 0;
-  for (let i = 0; i < win; i++) sumW += w[i];
-  const inv = 1 / Math.max(1e-12, sumW * sumW);
-  const count = Math.max(1, Math.floor((t1 - t0) / stepMs) + 1);
+  const c = envelopeSetup(rate, partialsHz, wl, wr, winMs);
+  const count = envelopeCount(t0, t1, stepMs);
   const t = new Float64Array(count);
   const amp = new Float64Array(count);
-  const proj = Math.max(0.25, wl * wl + wr * wr);
-  const hzs = partialsHz.filter((hz) => hz > 0 && hz < rate / 2);
-  const cosT = hzs.map((hz) => Math.cos((2 * Math.PI * hz) / rate));
-  const sinT = hzs.map((hz) => Math.sin((2 * Math.PI * hz) / rate));
   for (let j = 0; j < count; j++) {
     const tc = t0 + j * stepMs;
     t[j] = tc;
-    const s0 = Math.round((tc * rate) / 1000 - win / 2);
-    const i0 = Math.max(0, -s0);
-    const i1 = Math.min(win, L.length - s0);
-    let e = 0;
-    for (let p = 0; p < hzs.length; p++) {
-      const omega = (2 * Math.PI * hzs[p]) / rate;
-      let cr = Math.cos(omega * i0), si = Math.sin(omega * i0);
-      const cs = cosT[p], ss = sinT[p];
-      let reL = 0, imL = 0, reR = 0, imR = 0;
-      for (let i = i0; i < i1; i++) {
-        const lv = L[s0 + i] * w[i];
-        const rv = R[s0 + i] * w[i];
-        reL += lv * cr;
-        imL -= lv * si;
-        reR += rv * cr;
-        imR -= rv * si;
-        const ncr = cr * cs - si * ss;
-        si = cr * ss + si * cs;
-        cr = ncr;
-      }
-      e += ((wl * (reL * reL + imL * imL) + wr * (reR * reR + imR * imR)) * inv) / proj;
-    }
-    amp[j] = Math.sqrt(Math.max(0, e));
+    amp[j] = envelopePoint(c, L, R, tc);
   }
   return { winMs, stepMs, t, amp };
+}
+
+const demodOut = new Float64Array(4);
+/** Demodulate pre-windowed samples with a precomputed rotation (same operation order as the recurrence loop). */
+function demodRotated(wL: Float64Array, wR: Float64Array, c: Float64Array, sn: Float64Array, n: number): Float64Array {
+  let reL = 0, imL = 0, reR = 0, imR = 0;
+  for (let i = 0; i < n; i++) {
+    const lv = wL[i], rv = wR[i], cr = c[i], si = sn[i];
+    reL += lv * cr;
+    imL -= lv * si;
+    reR += rv * cr;
+    imR -= rv * si;
+  }
+  demodOut[0] = reL;
+  demodOut[1] = imL;
+  demodOut[2] = reR;
+  demodOut[3] = imR;
+  return demodOut;
 }
 
 export interface StepRise {

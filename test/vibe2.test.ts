@@ -18,11 +18,13 @@ import { measureStemPlacement, stemInputs } from '../src/vibe/stems';
 import { fftComplex, fftPlan } from '../src/vibe/fft';
 import { analyzer } from '../src/vibe/spectra';
 import { fineEnvelope, fineWindowMs, preciseFrequency, PRECISE_WIN_MS, strongestStep } from '../src/vibe/envelope';
-import { isBeatNull, measureBeatNull } from '../src/vibe/engine';
+import { isBeatNull, measureBeatNull, runEngine } from '../src/vibe/engine';
+import { PipelineError, type FrameFeedFactory } from '../src/vibe/pipeline';
+import { execFileSync } from 'node:child_process';
 
 describe('Vibe Mapping v2 — independent strict pipeline', () => {
   it('hard independence: src/vibe never imports ranked models, AI, or legacy vibe/attack detectors', () => {
-    const files = ['types.ts', 'spectra.ts', 'engine.ts', 'analysis.ts', 'chart.ts', 'index.ts', 'fft.ts', 'frames.ts', 'envelope.ts', 'stems.ts'];
+    const files = ['types.ts', 'spectra.ts', 'engine.ts', 'analysis.ts', 'chart.ts', 'index.ts', 'fft.ts', 'frames.ts', 'envelope.ts', 'stems.ts', 'detect.ts', 'pipeline.ts', 'pipeline-node.ts', 'pipeline-worker.ts'];
     const forbidden = [
       'learnedlanes',
       'lane-model',
@@ -318,4 +320,52 @@ describe('Vibe Mapping v2 — independent strict pipeline', () => {
     expect(ev.endMs - ev.startMs).toBeGreaterThan(950);
     expect(res.trace.exportVerification.ok).toBe(true);
   });
+  it('parallel frame pipeline: worker threads give byte-identical events and candidates', () => {
+    // Worker threads cannot load TypeScript inside the test runner, so the check runs in tsx.
+    const root = join(__dirname, '..');
+    // tsx's own entry run by this Node (the .bin shim is a .cmd file on Windows)
+    const out = execFileSync(process.execPath, [join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs'), 'scripts/bench/vibe-parallel.ts', '--quick'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 120_000,
+    });
+    const lines = out.trim().split('\n').map((l) => JSON.parse(l));
+    const summary = lines[lines.length - 1];
+    expect(summary.workersStarted).toBe(true);
+    expect(summary.allIdentical).toBe(true);
+    for (const row of lines.slice(0, -1)) {
+      expect(row.identical, row.song).toBe(true);
+      expect(row.parallelInputs, row.song).toBe('1/1');
+    }
+  }, 150_000);
+
+  it('parallel frame pipeline: a failing feed falls back to the single-thread path with the same result', () => {
+    const o = overlapTestSong();
+    const src = { info: findSounds([{ name: 'o', rate: SR, left: o.L, right: o.R }]).sources[0], left: o.L, right: o.R };
+    const plain = runEngine(src, {});
+    let closed = 0;
+    const broken: FrameFeedFactory = () => ({
+      frame: () => { throw new PipelineError('test: worker failed'); },
+      slot: () => { throw new Error('unreachable'); },
+      peaks: () => [],
+      fineEnvelope,
+      spectra: () => [],
+      close: () => { closed++; },
+    });
+    const viaFallback = runEngine(src, { frameFeed: broken });
+    expect(closed).toBeGreaterThan(0);
+    expect(JSON.stringify(viaFallback.events)).toBe(JSON.stringify(plain.events));
+    expect(JSON.stringify(viaFallback.candidates)).toBe(JSON.stringify(plain.candidates));
+  });
+
+  it('browser safety: the engine and its public entry never import Node-only modules', () => {
+    for (const f of ['index.ts', 'engine.ts', 'pipeline.ts', 'detect.ts', 'frames.ts', 'spectra.ts', 'envelope.ts', 'fft.ts', 'stems.ts', 'chart.ts', 'analysis.ts', 'types.ts']) {
+      const text = readFileSync(join(__dirname, '..', 'src', 'vibe', f), 'utf8');
+      const imports = text.split('\n').filter((line) => /^\s*(?:import|export)\b.*\bfrom\b/.test(line));
+      for (const line of imports) {
+        expect(line, `src/vibe/${f}`).not.toMatch(/['"]node:|pipeline-node|pipeline-worker/);
+      }
+    }
+  });
 });
+
