@@ -84,8 +84,12 @@ export interface StereoEstimate {
   pan: number;
   /** 0 … 1: how consistently the sound's own components agree on the position */
   confidence: number;
-  /** 'components': from the sound's own spectral components; 'mono': no stereo information */
-  method: 'components' | 'mono';
+  /**
+   * 'components': from the sound's own spectral components; 'mono': no stereo information;
+   * 'stem-mix': a mono stem's position MEASURED in the stereo mix (stems.ts);
+   * 'stem-declared': a mono stem's position declared by the caller (their own session's pan)
+   */
+  method: 'components' | 'mono' | 'stem-mix' | 'stem-declared';
   /** distinguishes truly centered stereo from mono and from diffuse/low-confidence panning */
   centerKind: CenterKind;
 }

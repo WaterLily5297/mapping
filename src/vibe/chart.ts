@@ -252,7 +252,7 @@ export function buildTrace(
         centred: events.filter((e) => Math.abs(e.stereo.pan) < CENTRE).length,
         trueCentred: events.filter((e) => e.stereo.centerKind === 'true-center').length,
         lowConfidencePan: events.filter((e) => e.stereo.centerKind === 'low-confidence').length,
-        mono: sources.every((x) => x.channels < 2) || events.every((e) => e.stereo.method === 'mono'),
+        mono: events.length ? events.every((e) => e.stereo.method === 'mono') : sources.every((x) => x.channels < 2),
         perLane,
         endReasons,
       },

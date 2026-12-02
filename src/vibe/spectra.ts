@@ -11,7 +11,7 @@
  * zero-padded FFT length N. Integrating P_norm over a fixed Hz lobe half-width (LOBE_HALF_HZ)
  * yields identical sinusoidal energy across all sample rates.
  */
-import { fftInPlace } from '../automap/analysis';
+import { fftComplex, fftPlan, stereoPowerFromPacked } from './fft';
 
 export const WIN_MS = 46.4;
 export const HOP_MS = 5;
@@ -44,6 +44,11 @@ export interface Analyzer {
   lobeHalfBins: number;
   /** Parseval-normalized one-sided power spectrum starting at sample s0 (zero outside signal) */
   power(x: Float32Array, s0: number, out?: Float32Array): Float32Array;
+  /**
+   * Parseval-normalized power spectra of two channels at the same frame, computed with ONE packed
+   * complex FFT (identical to two `power` calls up to floating-point rounding).
+   */
+  powerStereo(l: Float32Array, r: Float32Array, s0: number, outL: Float32Array, outR: Float32Array): void;
   binOf(hz: number): number;
   hzOf(bin: number): number;
 }
@@ -58,6 +63,7 @@ export function analyzer(rate: number, winMs = WIN_MS): Analyzer {
   const norm = 2 / (n * Math.max(sumW2, 1e-12));
   const re = new Float64Array(n);
   const im = new Float64Array(n);
+  const plan = fftPlan(n);
   const bins = n >> 1;
   const hzPerBin = rate / n;
   const maxHz = Math.min(MAX_ANALYSIS_HZ, rate * 0.46);
@@ -80,9 +86,27 @@ export function analyzer(rate: number, winMs = WIN_MS): Analyzer {
       const start = Math.max(0, -s0);
       const end = Math.min(win, len - s0);
       for (let i = start; i < end; i++) re[i] = x[s0 + i] * w[i];
-      fftInPlace(re, im);
+      fftComplex(plan, re, im);
       for (let k = 0; k < bins; k++) out[k] = (re[k] * re[k] + im[k] * im[k]) * norm;
       return out;
+    },
+    powerStereo(l, r, s0, outL, outR) {
+      // Windowed samples are written straight to their bit-reversed positions (every position is
+      // written, zero outside the window/signal), so neither a clear nor a permutation pass is needed.
+      const rev = plan.rev;
+      const start = Math.max(0, -s0);
+      const end = Math.min(win, Math.min(l.length, r.length) - s0);
+      for (let i = 0; i < n; i++) {
+        const j = rev[i];
+        if (i >= start && i < end) {
+          re[j] = l[s0 + i] * w[i];
+          im[j] = r[s0 + i] * w[i];
+        } else {
+          re[j] = 0;
+          im[j] = 0;
+        }
+      }
+      stereoPowerFromPacked(plan, re, im, norm, bins, outL, outR, true);
     },
     binOf: (hz) => Math.max(0, Math.min(bins - 1, Math.round(hz / hzPerBin))),
     hzOf: (b) => b * hzPerBin,
@@ -117,18 +141,21 @@ export function refineStartMs(
 ): { startMs: number; peakMs: number } {
   const shortWin = shortHann.length;
   const invSumW2 = 1 / Math.max(shortSumW * shortSumW, 1e-12);
+  // Top 3 strongest partials (continuous-frequency Hann-windowed DFT magnitude squared), chosen once
+  const top = peaks.length <= 3 ? peaks : [...peaks].sort((a, b) => b.e - a.e).slice(0, 3);
+  const omegas = top.map((p) => (2 * Math.PI * p.hz) / rate);
+  const cSteps = omegas.map(Math.cos);
+  const sSteps = omegas.map(Math.sin);
   const evalPoint = (tMs: number): number => {
     const s0 = Math.round((tMs * rate) / 1000 - shortWin / 2);
     if (!noisy && peaks.length > 0) {
-      // Top 3 strongest partials (continuous-frequency Hann-windowed DFT magnitude squared)
-      const top = peaks.length <= 3 ? peaks : [...peaks].sort((a, b) => b.e - a.e).slice(0, 3);
       let energy = 0;
       const len = L.length;
       const i0 = Math.max(0, -s0);
       const i1 = Math.min(shortWin, len - s0);
       for (let p = 0; p < top.length; p++) {
-        const omega = (2 * Math.PI * top[p].hz) / rate;
-        const cStep = Math.cos(omega), sStep = Math.sin(omega);
+        const omega = omegas[p];
+        const cStep = cSteps[p], sStep = sSteps[p];
         // Compute starting phasor at i0
         let cr = Math.cos(omega * i0), si = Math.sin(omega * i0);
         let reL = 0, imL = 0, reR = 0, imR = 0;
@@ -149,8 +176,7 @@ export function refineStartMs(
       return energy;
     }
     // Broadband / unpitched: short-window normalized spectral energy across component bins
-    shortAn.power(L, s0, shortBufL);
-    shortAn.power(R, s0, shortBufR);
+    shortAn.powerStereo(L, R, s0, shortBufL, shortBufR);
     let e = 0;
     const lo = Math.max(shortAn.minBin, shortAn.binOf(Math.min(...peaks.map((p) => p.hz)) - 120));
     const hi = Math.min(shortAn.maxBin, shortAn.binOf(Math.max(...peaks.map((p) => p.hz)) + 120));
