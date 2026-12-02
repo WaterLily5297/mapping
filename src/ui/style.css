@@ -650,6 +650,16 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
   #modebar #mode-hint { display: none; }
 }
 #rightpanel .subtabs button.on { color: var(--ink); }
+
+/* read-only Feel-Scoring (Generate report and Editor patterns panel) */
+.feel-strip { display: flex; height: 10px; border-radius: 5px; overflow: hidden; margin: 4px 0 10px; background: var(--surface); cursor: pointer; }
+.feel-strip span { flex: 1; min-width: 1px; }
+.feel-spots { display: grid; gap: 4px; margin-top: 8px; }
+.feel-spots button { display: flex; gap: 8px; align-items: center; text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; color: inherit; font: inherit; cursor: pointer; }
+.feel-spots button i { width: 8px; height: 8px; border-radius: 4px; flex: none; }
+.feel-spots button { min-width: 0; }
+.feel-spots button span { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feel-badge { font-variant-numeric: tabular-nums; font-weight: 600; }
 /* Workbench: synced spectrogram + stereo-pan overlay, collision audition, playable draft fork */
 .vibe-spectro { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
 .spec-canvas { display: block; width: 100%; height: 180px; border-radius: 4px; background: #000; cursor: crosshair; }

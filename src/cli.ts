@@ -18,6 +18,7 @@ import { generateFromAnalysis, resolveDirection, loudnessForMap, type Difficulty
 import { generateForStars, generateBestOf, QR_CANDIDATES } from './automap/target';
 import { starRating } from './analysis/difficulty';
 import { scoreFeel } from './analysis/feel';
+import { feelSummary, feelLine } from './analysis/feelsummary';
 import { parseOsr } from './tools/osr';
 import { judge } from './tools/judge';
 import { fitDifficulty, rebirthToOfficial, officialToRebirth } from './tools/difficultyfit';
@@ -326,6 +327,11 @@ function printDirt(before: Beatmap, after: Beatmap) {
   console.log(`  fast jacks ${f(b.fastJacks)} -> ${f(d.fastJacks)}   jacks ${f(b.jacks)} -> ${f(d.jacks)}   hand overload ${f(b.handOverload)} -> ${f(d.handOverload)}   hand imbalance ${b.handImbalance.toFixed(2)} -> ${d.handImbalance.toFixed(2)}`);
   console.log(`  short LNs ${f(b.shortLNs)} -> ${f(d.shortLNs)}   tight releases ${f(b.tightReleases)} -> ${f(d.tightReleases)}   off-grid releases ${f(b.offGridReleases)} -> ${f(d.offGridReleases)}   locked holds ${f(b.lockedHolds)} -> ${f(d.lockedHolds)}`);
   console.log(`  dirt score ${f(b.score)} -> ${f(d.score)}`);
+}
+
+/** read-only Feel-Scoring line for generator output (non-strict engines only; never changes the chart) */
+function printFeel(map: Beatmap) {
+  if (map.notes.length) console.log(feelLine(feelSummary(map)));
 }
 
 function printInfo(map: Beatmap) {
@@ -949,6 +955,7 @@ async function runAi(input: string, a: Args) {
     post.map = f.map;
   }
   printInfo(post.map);
+  printFeel(post.map);
   const r = classifyPatterns(post.map);
   console.log(`\npatterns: ${r.category} — ${summarize(r, 4)}`);
   for (const c of post.styleCheck) console.log(`  requested ${c.tag.padEnd(22)} ${c.matched ? 'found' : 'NOT found'}${c.score !== undefined ? ` (score ${c.score.toFixed(2)})` : ''}`);
@@ -985,6 +992,7 @@ async function runSoundCli(input: string, keys: number, a: Args) {
       const r = generateFromMusic(music, opts);
       writeChart(r.map, input, out);
       console.log(`${r.stars} stars, ${r.report.notes} notes from ${r.report.chosen} of ${r.report.events} musical events (${r.report.holds} holds).`);
+      printFeel(r.map);
       console.log(`wrote ${out}`);
       return;
     } finally { if (work) rmSync(work, { recursive: true, force: true }); }
@@ -996,6 +1004,7 @@ async function runSoundCli(input: string, keys: number, a: Args) {
   writeChart(r.map, input, out);
   const d = r.report;
   console.log(`${r.stars} stars, ${r.map.notes.length} notes from ${d.chosen} of ${d.sounds} sounds (${d.chords} chords, ${d.holds} holds); direction kept on ${d.directionKept} of ${d.directionSteps} steps; ${d.moved} moved and ${d.dropped} left out for playability`);
+  printFeel(r.map);
   console.log(`wrote ${out}`);
 }
 
@@ -1050,6 +1059,7 @@ async function runMugCli(input: string, a: Args) {
     post.map = f.map;
   }
   printInfo(post.map);
+  printFeel(post.map);
   const r = classifyPatterns(post.map);
   console.log(`\npatterns: ${r.category} — ${summarize(r, 4)}`);
   writeChart(post.map, input, (a.o as string) ?? join(dirname(input), `${basename(input, extname(input))}.4k-mug.osz`));
@@ -1137,7 +1147,7 @@ async function main() {
             const errs = j.results.map((h) => (h.error !== null ? Math.abs(h.error) : NaN)).filter(Number.isFinite);
             const meanAbs = errs.length ? errs.reduce((s, v) => s + v, 0) / errs.length : 0;
             replay = { player: rep.player, accuracy: +(j.accuracy * 100).toFixed(2), misses: j.counts.miss, meanAbsErrorMs: +meanAbs.toFixed(1) };
-          } catch { /* replay mismatch */ }
+          } catch (e) { console.error(`replay not used for ${name}: ${(e as Error).message}`); }
         }
         return { name, version: m.metadata.get('Version') ?? '', ...f, ...(replay ? { replay } : {}) };
       });
@@ -1374,6 +1384,7 @@ async function main() {
         if (!r.reached) console.log(`  ${r.stars < targetStars ? `this song cannot go higher cleanly at ${keys}K (around ${r.stars.toFixed(1)} stars max); try more keys or a rate change` : 'could not go lower'}`);
       } else map = generateFromAnalysis(analysisOf(), genOpts);
       printInfo(map);
+      printFeel(map);
       if (genOpts.shapeMix) {
         const t = genOpts.shapeMix, tot = MIX_SHAPES.reduce((x, k) => x + Math.max(0, t[k] ?? 0), 0) || 1, got = shapeMixOf(analyzeShapes(map).share);
         const dist = MIX_SHAPES.reduce((x, k) => x + Math.abs(got[k] - Math.max(0, t[k] ?? 0) / tot), 0) / 2;

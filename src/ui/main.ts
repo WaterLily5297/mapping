@@ -26,6 +26,7 @@ import { initTimingDesign } from './timingdesign';
 import { MANIA_DESCRIPTORS } from '../ai/descriptors';
 import { Editor, defaultLayout, fmtTime } from './editor';
 import { classifyPatterns, notesOfType, summarize, describeTags, PATTERN_INFO, type PatternType } from '../analysis/patterns';
+import { feelSummary, feelColor, HOTSPOT_LABEL } from '../analysis/feelsummary';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const $$ = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)];
@@ -974,8 +975,15 @@ for (const t of ALL_TYPES) {
 let patternTimer = 0;
 const BIG_MAP = 15000;
 let bigMapNotified = false;
+/** the map changed without a new analysis: drop the feel overlay rather than show numbers for an older map */
+function staleFeel() {
+  if (!editor.feel) return;
+  editor.feel = null;
+  $('feel-ed-score').textContent = 'out of date: press Analyse';
+  $('feel-ed-score').style.color = '';
+}
 function schedulePatterns() {
-  if (!$<HTMLInputElement>('pat-auto').checked) return;
+  if (!$<HTMLInputElement>('pat-auto').checked) { staleFeel(); return; }
   // big maps: analysing on every edit would make editing stutter, so switch it off once
   if (editor.map.notes.length > BIG_MAP) {
     if (!bigMapNotified) {
@@ -983,6 +991,7 @@ function schedulePatterns() {
       $<HTMLInputElement>('pat-auto').checked = false;
       status(`Large map (${editor.map.notes.length} notes): pattern analysis now runs only when you press Analyse.`);
     }
+    staleFeel();
     return;
   }
   clearTimeout(patternTimer);
@@ -1029,6 +1038,44 @@ function runPatterns() {
     .map(([g, v]) => `<span class="chip">${g} ${Math.round(v! * 100)}%</span>`).join('');
 
   renderPatternList();
+  renderEditorFeel();
+}
+
+/** read-only Feel-Scoring of the whole map, shown in the Patterns panel and on the editor overview */
+function renderEditorFeel() {
+  const f = editor.map.notes.length ? feelSummary(editor.map, { maxHotspots: 12 }) : null;
+  editor.feel = f;
+  const score = $('feel-ed-score');
+  if (!f) {
+    score.textContent = '';
+    $('feel-ed-strip').replaceChildren();
+    $('feel-ed-subs').innerHTML = '';
+    $('feel-ed-spots').replaceChildren();
+    return;
+  }
+  score.textContent = `${f.score.toFixed(1)} / 100 · ${f.band}`;
+  score.style.color = feelColor(f.score);
+  $('feel-ed-strip').replaceChildren(...f.windows.map((w) => {
+    const s = document.createElement('span');
+    s.style.background = feelColor(w.score);
+    s.style.flex = String(Math.max(1, w.t1 - w.t0));
+    s.title = `${fmtTime(w.t0)}–${fmtTime(w.t1)}: ${w.score.toFixed(0)}`;
+    s.addEventListener('click', () => editor.seek(w.t0));
+    return s;
+  }));
+  const ss = f.subScores;
+  $('feel-ed-subs').innerHTML = ([['flow', ss.flow], ['jack comfort', ss.jackComfort], ['hand balance', ss.handBalance], ['LN independence', ss.lnIndependence], ['rhythm fit', ss.rhythmicCoherence], ['peak comfort', ss.peakComfort]] as const)
+    .map(([k, v]) => `<span class="chip">${k} ${v.toFixed(0)}</span>`).join('');
+  $('feel-ed-spots').replaceChildren(...f.hotspots.map((h) => {
+    const b = document.createElement('button');
+    const dot = document.createElement('i'); dot.style.background = feelColor(100 * (1 - Math.min(1, h.severity)));
+    const t = document.createElement('b'); t.textContent = fmtTime(h.timeMs);
+    const d = document.createElement('span'); d.textContent = `${HOTSPOT_LABEL[h.kind]} · ${h.detail}`;
+    b.append(dot, t, d);
+    b.title = 'Jump to this spot';
+    b.addEventListener('click', () => editor.seek(h.timeMs));
+    return b;
+  }));
 }
 
 function renderPatternList() {
@@ -1062,6 +1109,7 @@ $('pat-run').addEventListener('click', runPatterns);
 $('pat-min').addEventListener('input', renderPatternList);
 $('pat-filter').addEventListener('change', renderPatternList);
 $<HTMLInputElement>('pat-lane').addEventListener('change', (e) => { editor.showPatterns = (e.target as HTMLInputElement).checked; });
+$<HTMLInputElement>('feel-ed-show').addEventListener('change', (e) => { editor.showFeel = (e.target as HTMLInputElement).checked; });
 $('pat-select').addEventListener('click', () => {
   const r = editor.patterns ?? classifyPatterns(editor.map);
   const t = $<HTMLSelectElement>('pat-type').value as PatternType;

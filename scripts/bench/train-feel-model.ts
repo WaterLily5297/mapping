@@ -9,8 +9,22 @@
  *
  * Usage:
  *   npx tsx scripts/bench/train-feel-model.ts --out src/analysis/feel-params.json [--seed 42]
- *     [--corpus DIR_OR_JSONL ...] [--osr REPLAY.osr ...] [--epochs 500] [--lr 0.6] [--l2 0.015]
+ *     [--charts DIR|.osu|.osz|.jsonl ...] (alias --corpus) [--osr REPLAY.osr|DIR ...]
+ *     [--manifest identities.json] [--no-builtin] [--epochs 500] [--lr 0.6] [--l2 0.015]
+ *
+ * Grouping: charts that share a song, a recording or a mapper are one group (union-find over
+ * identity keys, src/analysis/feelsplit.ts), and the whole group is either trained on or held out.
+ * The run fails instead of writing parameters if any song / recording / mapper key appears on both
+ * sides. `--manifest` overrides identities per file: a JSON object mapping a chart path (or
+ * "path.osz:inner.osu") to { "song": ..., "recording": ..., "mapper": ... }.
+ *
+ * Replays (`--osr`) are matched to charts by the beatmap MD5 stored in the replay, judged per 8 s
+ * window, and used two ways: windows played at >= 95% with <= 1 miss become extra positive samples,
+ * and every window of a held-out chart is used to check whether the feel score tracks accuracy
+ * (Spearman, and high- vs low-accuracy window pairs within one chart), reported for 4K and multi-K.
+ * Without real charts or replays these sections say "not available": nothing is estimated.
  */
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { unzipSync, strFromU8 } from 'fflate';
@@ -23,15 +37,20 @@ import {
   type CorruptionKind,
   type FeelModelParams,
 } from '../../src/analysis/feelmodel';
+import { heldOutGroups, leakFreeGroups, replayWindows, splitLeaks, spearman, type ChartIdentity } from '../../src/analysis/feelsplit';
 import { parseOsr } from '../../src/tools/osr';
 import { judge } from '../../src/tools/judge';
 
 interface CleanSample {
   id: string;
+  /** filled in by leakFreeGroups once every sample is loaded */
   groupId: string;
+  identity: ChartIdentity;
   keys: number;
   source: string;
   map: Beatmap;
+  /** MD5 of the .osu bytes (what an .osr stores), for replay matching */
+  md5?: string;
 }
 
 interface Pair {
@@ -49,16 +68,6 @@ const CORRUPTIONS: CorruptionKind[] = [
   'staggered-ln',
   'awkward-stretch',
 ];
-
-/** Deterministic string hash for group splitting (by song/recording/mapper). */
-function hashStr(s: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
 
 /**
  * Built-in clean biomechanical reference structures across 4K, 5K, 6K, 7K, 8K, 10K
@@ -172,6 +181,7 @@ function buildCleanMultiKReferences(): CleanSample[] {
         out.push({
           id: `${K}k-${bpm}-${arch}`,
           groupId: `ref-song-${bi}-${arch}`,
+          identity: { group: `ref-song-${bi}-${arch}` },
           keys: K,
           source: 'synthetic-reference',
           map,
@@ -182,18 +192,29 @@ function buildCleanMultiKReferences(): CleanSample[] {
   return out;
 }
 
-/** Load any local `.osu`, `.osz`, or `.jsonl` chart files passed via `--corpus`. */
-function loadCorpusSamples(paths: string[]): CleanSample[] {
+type Manifest = Record<string, ChartIdentity>;
+
+const md5Of = (bytes: Uint8Array | string) => createHash('md5').update(bytes).digest('hex');
+
+/** Load any local `.osu`, `.osz`, or `.jsonl` chart files passed via `--charts` / `--corpus`. */
+function loadCorpusSamples(paths: string[], manifest: Manifest): CleanSample[] {
   const samples: CleanSample[] = [];
-  const ingestOsu = (osuText: string, id: string, groupHint?: string) => {
+  const ingestOsu = (bytes: Uint8Array | string, id: string, hint: ChartIdentity = {}) => {
     try {
+      const osuText = typeof bytes === 'string' ? bytes : strFromU8(bytes);
       const map = parseOsu(osuText);
       const K = getKeys(map);
       if (K < 2 || K > 18 || map.notes.length < 40) return;
-      const title = map.metadata.get('Title') ?? id;
-      const creator = map.metadata.get('Creator') ?? 'unknown';
-      const groupId = groupHint ?? `${title.toLowerCase().trim()}::${creator.toLowerCase().trim()}`;
-      samples.push({ id, groupId, keys: K, source: 'corpus', map });
+      const md = map.metadata;
+      const setId = Number(md.get('BeatmapSetID') ?? -1);
+      const identity: ChartIdentity = {
+        song: `${md.get('Artist') ?? ''}::${md.get('Title') ?? id}`,
+        recording: setId > 0 ? `set:${setId}` : hint.recording,
+        mapper: md.get('Creator') ?? hint.mapper,
+        ...Object.fromEntries(Object.entries(hint).filter(([, v]) => v !== undefined && v !== '')),
+        ...(manifest[id] ?? {}),
+      };
+      samples.push({ id, groupId: '', identity, keys: K, source: 'corpus', map, md5: md5Of(bytes) });
     } catch {
       // skip malformed chart
     }
@@ -203,23 +224,29 @@ function loadCorpusSamples(paths: string[]): CleanSample[] {
     if (!existsSync(p)) return;
     const st = statSync(p);
     if (st.isDirectory()) {
-      for (const entry of readdirSync(p)) walk(join(p, entry));
+      for (const entry of readdirSync(p).sort()) walk(join(p, entry));
       return;
     }
     const ext = extname(p).toLowerCase();
     if (ext === '.osu') {
-      ingestOsu(readFileSync(p, 'utf8'), p);
+      ingestOsu(new Uint8Array(readFileSync(p)), p, manifest[p]);
     } else if (ext === '.osz') {
       const z = unzipSync(readFileSync(p));
-      for (const [name, data] of Object.entries(z)) {
-        if (name.toLowerCase().endsWith('.osu')) ingestOsu(strFromU8(data), `${p}:${name}`, p);
+      for (const name of Object.keys(z).sort()) {
+        // every difficulty in one .osz shares its recording
+        if (name.toLowerCase().endsWith('.osu')) ingestOsu(z[name], `${p}:${name}`, { recording: `osz:${p}`, ...(manifest[p] ?? {}) });
       }
     } else if (ext === '.jsonl') {
       for (const [i, line] of readFileSync(p, 'utf8').split('\n').entries()) {
         if (!line.trim()) continue;
         try {
-          const obj = JSON.parse(line) as { content?: string; audio_hash?: string; creator_id?: number; beatmap_id?: number };
-          if (obj.content) ingestOsu(obj.content, `${p}#${i}`, `${obj.audio_hash ?? i}::${obj.creator_id ?? 0}`);
+          const obj = JSON.parse(line) as { content?: string; audio_hash?: string; creator_id?: number; beatmapset_id?: number };
+          if (obj.content) {
+            ingestOsu(obj.content, `${p}#${i}`, {
+              recording: obj.audio_hash ? `audio:${obj.audio_hash}` : obj.beatmapset_id ? `set:${obj.beatmapset_id}` : undefined,
+              mapper: obj.creator_id ? `id:${obj.creator_id}` : undefined,
+            });
+          }
         } catch {
           // skip bad jsonl row
         }
@@ -231,41 +258,64 @@ function loadCorpusSamples(paths: string[]): CleanSample[] {
   return samples;
 }
 
+interface ReplayEvalWindow {
+  chartId: string;
+  keys: number;
+  accuracy: number;
+  features: number[];
+}
+
 /**
- * Optional replay-verified positive segment extraction using `src/tools/osr.ts` & `src/tools/judge.ts`.
- * Segments where the player achieved >= 95% accuracy with <= 1 miss are kept as clean positive windows.
+ * Replays matched to charts by beatmap MD5 (never by trial and error). Windows played at >= 95% with at
+ * most one miss become positive samples; every judged window is kept for evaluation.
  */
-function loadReplaySegments(osrPaths: string[], chartPool: CleanSample[]): CleanSample[] {
-  const out: CleanSample[] = [];
-  for (const osrPath of osrPaths) {
-    if (!existsSync(osrPath)) continue;
+function loadReplays(osrPaths: string[], charts: CleanSample[]) {
+  const byMd5 = new Map<string, CleanSample>();
+  for (const c of charts) if (c.md5) byMd5.set(c.md5, c);
+  const positives: CleanSample[] = [];
+  const evalWindows: ReplayEvalWindow[] = [];
+  const stats = { files: 0, matched: 0, unmatched: 0, notMania: 0 };
+  const files: string[] = [];
+  const walk = (p: string) => {
+    if (!existsSync(p)) return;
+    if (statSync(p).isDirectory()) { for (const e of readdirSync(p).sort()) walk(join(p, e)); return; }
+    if (extname(p).toLowerCase() === '.osr') files.push(p);
+  };
+  for (const p of osrPaths) walk(p);
+  for (const osrPath of files) {
+    stats.files++;
     const bytes = new Uint8Array(readFileSync(osrPath));
-    for (const sample of chartPool) {
-      try {
-        const rep = parseOsr(bytes, sample.keys);
-        const res = judge(sample.map.notes, rep.events, 8);
-        if (res.accuracy < 0.95) continue;
-        // Slice into 8-second high-accuracy windows
-        const dur = sample.map.notes.reduce((m, n) => Math.max(m, n.endTime ?? n.time), 0);
-        for (let t0 = 0; t0 < dur; t0 += 8000) {
-          const segNotes = sample.map.notes.filter((n) => n.time >= t0 && n.time < t0 + 8000);
-          if (segNotes.length < 24) continue;
-          const segMap = createBeatmap({ keys: sample.keys, bpm: 120, offset: 0 });
-          segMap.notes = segNotes;
-          out.push({
-            id: `${sample.id}:osr@${t0}`,
-            groupId: sample.groupId,
-            keys: sample.keys,
-            source: 'osr-high-acc',
-            map: segMap,
-          });
-        }
-      } catch {
-        // replay does not match this chart/keycount
+    let hash = '';
+    try {
+      // the header is readable without knowing the key count; re-parse with the chart's keys below
+      hash = parseOsr(bytes, 18).beatmapHash.toLowerCase();
+    } catch {
+      stats.notMania++;
+      continue;
+    }
+    const chart = byMd5.get(hash);
+    if (!chart) { stats.unmatched++; continue; }
+    stats.matched++;
+    const rep = parseOsr(bytes, chart.keys);
+    const od = Number(chart.map.difficulty.get('OverallDifficulty') ?? 8);
+    const res = judge(chart.map.notes, rep.events, od);
+    for (const w of replayWindows(res.results, 8000, 24)) {
+      const segMap = createBeatmap({ keys: chart.keys, bpm: 120, offset: 0 });
+      segMap.notes = chart.map.notes.filter((n) => n.time >= w.t0 && n.time < w.t1);
+      evalWindows.push({ chartId: chart.id, keys: chart.keys, accuracy: w.accuracy, features: extractFeelFeatures(segMap).features.values });
+      if (w.accuracy >= 0.95 && w.misses <= 1) {
+        positives.push({
+          id: `${chart.id}:osr@${w.t0}`,
+          groupId: '',
+          identity: chart.identity,
+          keys: chart.keys,
+          source: 'osr-high-acc',
+          map: segMap,
+        });
       }
     }
   }
-  return out;
+  return { positives, evalWindows, stats };
 }
 
 const dot = (a: readonly number[], b: readonly number[]) => a.reduce((s, x, i) => s + x * b[i], 0);
@@ -321,14 +371,23 @@ function main() {
   const epochs = Number(getOpt('--epochs') ?? 500);
   const lr0 = Number(getOpt('--lr') ?? 0.6);
   const l2 = Number(getOpt('--l2') ?? 0.015);
-  const corpusPaths = getMulti('--corpus');
+  const corpusPaths = [...getMulti('--charts'), ...getMulti('--corpus')];
   const osrPaths = getMulti('--osr');
+  const manifestPath = getOpt('--manifest');
+  const manifest: Manifest = manifestPath ? JSON.parse(readFileSync(manifestPath, 'utf8')) : {};
+  const useBuiltIn = !argv.includes('--no-builtin');
 
-  // 1. Gather positive reference samples (built-in multi-K + optional corpus/replays)
-  const builtIn = buildCleanMultiKReferences();
-  const external = loadCorpusSamples(corpusPaths);
-  const replaySegs = loadReplaySegments(osrPaths, [...builtIn, ...external]);
+  // 1. Gather positive reference samples (built-in multi-K + optional real charts / replay windows)
+  const builtIn = useBuiltIn ? buildCleanMultiKReferences() : [];
+  const external = loadCorpusSamples(corpusPaths, manifest);
+  const replays = loadReplays(osrPaths, external);
+  const replaySegs = replays.positives;
   const allClean = [...builtIn, ...external, ...replaySegs];
+  if (allClean.length < 2) throw new Error('need at least two charts (use the built-in references or pass --charts)');
+
+  // strict song / recording / mapper grouping (built-in references keep their own fixed groups)
+  const groupOf = leakFreeGroups(allClean.map((s) => s.identity));
+  allClean.forEach((s, i) => { s.groupId = groupOf[i]; });
 
   // 2. Construct self-supervised contrastive pairs (strictly zero manual labels)
   const pairs: Pair[] = [];
@@ -345,8 +404,12 @@ function main() {
 
   // 3. Strict group-level split by recording/song/mapper (80% train / 20% held-out validation)
   const groups = [...new Set(pairs.map((p) => p.groupId))].sort();
-  const valGroupSet = new Set(groups.filter((g) => hashStr(`${seed}:${g}`) % 5 === 0));
-  if (valGroupSet.size === 0 && groups.length > 1) valGroupSet.add(groups[groups.length - 1]);
+  const valGroupSet = heldOutGroups(groups, seed);
+  const leaks = splitLeaks(allClean.map((s) => s.identity), allClean.map((s) => valGroupSet.has(s.groupId)));
+  if (leaks.length) throw new Error(`train / held-out leakage on ${leaks.length} identity keys, e.g. ${leaks.slice(0, 3).join(', ')}`);
+  const groupSizes = new Map<string, number>();
+  for (const s of allClean) groupSizes.set(s.groupId, (groupSizes.get(s.groupId) ?? 0) + 1);
+  const largestGroupShare = Math.max(...groupSizes.values()) / allClean.length;
 
   const trainPairs = pairs.filter((p) => !valGroupSet.has(p.groupId));
   const valPairs = pairs.filter((p) => valGroupSet.has(p.groupId));
@@ -420,12 +483,48 @@ function main() {
     byKind[kind] = { pairs: sub.length, acc: +evalPairs(sub, params.weights).acc.toFixed(4) };
   }
 
+  // 4K vs multi-K on held-out pairs, real charts only (synthetic references excluded)
+  const realVal = valPairs.filter((p) => !p.groupId.startsWith('ref-song-'));
+  const fam = (sub: Pair[]) => (sub.length ? { pairs: sub.length, acc: +evalPairs(sub, params.weights).acc.toFixed(4), auc: +evalPairs(sub, params.weights).auc.toFixed(4) } : 'not available');
+  const realCharts = {
+    note: external.length ? 'held-out real charts vs their own structure-broken versions' : 'not available: no real charts given (--charts)',
+    '4K': fam(realVal.filter((p) => p.keys === 4)),
+    multiK: fam(realVal.filter((p) => p.keys !== 4)),
+  };
+
+  // replay accuracy vs feel, held-out charts only (their windows were never trained on)
+  const valChartIds = new Set(allClean.filter((s) => s.source === 'corpus' && valGroupSet.has(s.groupId)).map((s) => s.id));
+  const replayEval = (filter: (w: ReplayEvalWindow) => boolean) => {
+    const ws = replays.evalWindows.filter((w) => valChartIds.has(w.chartId) && filter(w));
+    if (ws.length < 3) return 'not available';
+    const logits = ws.map((w) => dot(params.weights, w.features));
+    let hit = 0, tot = 0;
+    const byChart = new Map<string, number[]>();
+    ws.forEach((w, i) => (byChart.get(w.chartId) ?? byChart.set(w.chartId, []).get(w.chartId)!).push(i));
+    for (const idx of byChart.values()) {
+      for (const i of idx) for (const j of idx) {
+        if (ws[i].accuracy >= 0.95 && ws[j].accuracy < 0.85) { tot++; if (logits[i] > logits[j]) hit++; else if (logits[i] === logits[j]) hit += 0.5; }
+      }
+    }
+    return {
+      windows: ws.length,
+      spearmanFeelVsAccuracy: +spearman(logits, ws.map((w) => w.accuracy)).toFixed(4),
+      highVsLowPairs: tot,
+      highVsLowAcc: tot ? +(hit / tot).toFixed(4) : 'no high/low window pairs',
+    };
+  };
+  const replayValidation = osrPaths.length
+    ? { files: replays.stats, '4K': replayEval((w) => w.keys === 4), multiK: replayEval((w) => w.keys !== 4) }
+    : 'not available: no replays given (--osr)';
+
   console.log(
     JSON.stringify(
       {
         outPath,
         sources: { builtIn: builtIn.length, external: external.length, replaySegs: replaySegs.length },
-        groups: { total: groups.length, train: groups.length - valGroupSet.size, val: valGroupSet.size },
+        groups: { total: groups.length, train: groups.length - valGroupSet.size, val: valGroupSet.size, largestGroupShare: +largestGroupShare.toFixed(4), leaks: leaks.length },
+        realCharts,
+        replayValidation,
         pairs: { train: trainPairs.length, val: valPairs.length },
         valBeforeRandomInit: { loss: +beforeVal.loss.toFixed(4), acc: +beforeVal.acc.toFixed(4), auc: +beforeVal.auc.toFixed(4) },
         trainAfter: { loss: +afterTrain.loss.toFixed(4), acc: +afterTrain.acc.toFixed(4), auc: +afterTrain.auc.toFixed(4) },
