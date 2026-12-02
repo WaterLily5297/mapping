@@ -32,7 +32,7 @@ import type { ComposeOptions } from './composeworker';
 import { drawPreviewTimeline } from './previewtimeline';
 import { setupWorkbench } from './workbench';
 import { forkPlayableDraft, playabilityIssues, type DraftResult } from '../analysis/playabledraft';
-import { buildPairwisePreference, type PairwisePreferenceItem } from '../analysis/tourneyalign';
+import { buildPairwisePreference, evaluateTourneyAlignment, fitTourneyPreferenceWeights, type PairwisePreferenceItem } from '../analysis/tourneyalign';
 import type { VibeResult, VibeSound } from '../automap/vibemapping';
 import type { CentreRule, VibeInput, VibeTrace } from '../vibe';
 
@@ -644,7 +644,20 @@ export function initCompose(d: ComposeDeps) {
     if (j346) j346.hidden = (d.audio.durationMs || 0) < 226000;
     // Lightweight A/B preference review is strictly for non-strict playable previews (never Strict Vibe v2)
     const pb = $('gen-pair-box');
-    if (pb) pb.hidden = !!r.strict;
+    if (pb) {
+      pb.hidden = !!r.strict;
+      const ps = $('gen-pair-scores');
+      if (!r.strict && ps) {
+        const mkSeg = (ns: readonly Note[]) => {
+          const m = cloneBeatmap(ed.map);
+          m.notes = ns.filter((n) => n.time >= sc.lo - 2 && n.time <= sc.hi + 2).map((n) => ({ ...n }));
+          return evaluateTourneyAlignment(m);
+        };
+        const repA = mkSeg(ed.map.notes);
+        const repB = mkSeg(r.notes);
+        ps.textContent = `A/B align: A ${repA.alignmentScore.toFixed(1)} vs B ${repB.alignmentScore.toFixed(1)}`;
+      }
+    }
     if (expBtn) expBtn.hidden = !r.vibe2?.trace;
     drawBar();
   };
@@ -779,6 +792,15 @@ export function initCompose(d: ComposeDeps) {
   // Lightweight in-editor 2-choice A/B preference collection (exports JSON for scripts/bench/tourney-align.ts --fit-prefs)
   const recordedPairs: PairwisePreferenceItem[] = [];
   const pairExportBtn = $('gen-pair-export');
+  const pairFitBtn = $('gen-pair-fit');
+  const downloadJson = (filename: string, data: unknown) => {
+    const blob = new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
   const recordPairVote = (winner: 'A' | 'B') => {
     if (!preview || preview.strict) return;
     const { lo, hi } = preview.sc;
@@ -801,18 +823,20 @@ export function initCompose(d: ComposeDeps) {
       pairExportBtn.hidden = false;
       pairExportBtn.textContent = `Export pairs (${recordedPairs.length})`;
     }
+    if (pairFitBtn && recordedPairs.length >= 3) pairFitBtn.hidden = false;
     d.status(`Recorded A/B preference #${recordedPairs.length} (winner: ${winner === 'A' ? 'Current' : 'Preview'}${tags.length ? `, tag: ${tags[0]}` : ''}).`);
   };
   $('gen-pair-a')?.addEventListener('click', () => recordPairVote('A'));
   $('gen-pair-b')?.addEventListener('click', () => recordPairVote('B'));
   pairExportBtn?.addEventListener('click', () => {
     if (!recordedPairs.length) return;
-    const blob = new Blob([JSON.stringify(recordedPairs, null, 2) + '\n'], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `tourney-pairwise-prefs-${recordedPairs.length}.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    downloadJson(`tourney-pairwise-prefs-${recordedPairs.length}.json`, recordedPairs);
+  });
+  pairFitBtn?.addEventListener('click', () => {
+    if (recordedPairs.length < 3) return;
+    const fit = fitTourneyPreferenceWeights(recordedPairs, { seed: 42 });
+    downloadJson(`tourney-aligned-weights-${recordedPairs.length}pairs.json`, fit);
+    d.status(`Calibrated alignment weights on ${fit.pairsUsed} pairs (train acc ${(fit.trainAccuracy * 100).toFixed(1)}%).`);
   });
   for (const control of [$('gen-scope'), learnedLanes, $('gen-vibe-hold'), $('gen-vibe-from'), $('gen-vibe-engine'), $('gen-vibe-centre')].filter(Boolean)) {
     control.addEventListener('change', () => { clearPreview(); $('ps-list').innerHTML = ''; drawBar(); });

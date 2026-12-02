@@ -14,8 +14,19 @@ export function rowGeometry(keys: number, mask: number): RowGeometry {
   const middle = (keys - 1) / 2;
   const lanes: number[] = [];
   for (let i = 0; i < keys; i++) if (mask & (1 << i)) lanes.push(i);
-  const left = lanes.some((i) => i < middle);
-  const right = lanes.some((i) => i > middle);
+  let left: boolean;
+  let right: boolean;
+  if (keys > 10) {
+    // 2-player 4-hand coop (P1: 0..pSplit-1, P2: pSplit..keys-1): treat P1-L/P2-L as left hands, P1-R/P2-R as right hands
+    const pSplit = Math.floor(keys / 2);
+    const p1Mid = Math.floor(pSplit / 2);
+    const p2Mid = pSplit + Math.floor((keys - pSplit) / 2);
+    left = lanes.some((i) => i < p1Mid || (i >= pSplit && i < p2Mid));
+    right = lanes.some((i) => (i >= p1Mid && i < pSplit) || i >= p2Mid);
+  } else {
+    left = lanes.some((i) => i < middle);
+    right = lanes.some((i) => i > middle);
+  }
   let adj = 0;
   for (const i of lanes) if (mask & (1 << (i + 1))) adj++;
   return {

@@ -27,7 +27,7 @@ import { limits, LIMIT_SHARE, SYNC_LEAD_MS, type PriorityMark } from './sounddri
 import type { MusicMap, Part, PartSound, Role, RoleWindow, Instrument, DrumHit } from './musicmap';
 import { tensionAt, windowAt } from './musicmap';
 import type { MelodyNote } from './melody';
-import { arrangeLanes, hasLaneModel, type LaneLink, type LaneRule } from './learnedlanes';
+import { arrangeLanes, applyMusicChartMotifs, hasLaneModel, type LaneLink, type LaneRule } from './learnedlanes';
 import { timbreChange } from './timbre';
 
 export interface MusicChartOptions {
@@ -331,6 +331,10 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
   const map = createBeatmap({ keys: K, ...o.metadata, bpm: 120, offset: 0 });
   if (o.timing?.length) map.timingPoints = o.timing.map((l) => ({ time: Math.round(l.time), beatLength: l.beatLength, meter: l.meter ?? 4, sampleSet: 0, sampleIndex: 0, volume: 70, uninherited: true, effects: 0 }));
   const laneArrangement = modeledKeys ? arrangeLanes(rules, links, modeledKeys, lim.jackMs) : undefined;
+  if (modeledKeys && o.timing?.length && o.timing[0].beatLength > 0) {
+    const tp = o.timing[0];
+    applyMusicChartMotifs(rules, links, modeledKeys, lim.jackMs, tp.beatLength * Math.max(1, Math.round(tp.meter ?? 4)), tp.time);
+  }
   map.notes = sortNotes(notes);
   return { map, report: { events: ev.length, chosen: chosen.length, notes: notes.length, chords, holds, moved, dropped, byRole, byInstrument: byInst, melodySteps: steps, melodyDirectionKept: kept, leaps, leapsJumped: jumped, laneArrangement } };
 }

@@ -26,6 +26,7 @@ export interface MotifSymmetryReport {
   barsMirrored: number;
   barsLayered: number;
   barsBeamRefined: number;
+  barsPhraseFills: number;
   motifFamilies: number;
 }
 
@@ -504,7 +505,7 @@ export function applyMotifSymmetry(
   const K = opts.keys;
   const barMs = opts.barMs;
   if (K < 2 || !(barMs > 0) || rows.length < 8 || rows.length !== cols.length) {
-    return { barsTotal: 0, barsReused: 0, barsMirrored: 0, barsLayered: 0, barsBeamRefined: 0, motifFamilies: 0 };
+    return { barsTotal: 0, barsReused: 0, barsMirrored: 0, barsLayered: 0, barsBeamRefined: 0, barsPhraseFills: 0, motifFamilies: 0 };
   }
 
   const nHands = K > 10 ? 4 : 2;
@@ -524,6 +525,44 @@ export function applyMotifSymmetry(
   let barsMirrored = 0;
   let barsLayered = 0;
   let barsBeamRefined = 0;
+  let barsPhraseFills = 0;
+
+  const tryPhraseBoundaryFill = (barIdx: number, idx: number[]): boolean => {
+    if (K < 4 || idx.length < 4) return false;
+    const fillLen = Math.min(4, K, idx.length);
+    const tail = idx.slice(-fillLen);
+    // Require a contiguous single-note turnaround run in the closing half of the bar
+    for (let k = 0; k < tail.length; k++) {
+      if (rows[tail[k]].size !== 1) return false;
+      if (k > 0) {
+        const dt = rows[tail[k]].t - rows[tail[k - 1]].t;
+        if (dt <= 0 || dt > barMs * 0.28) return false;
+      }
+    }
+    const origBar = idx.map((i) => cols[i]);
+    const prefDir = Math.floor(barIdx / 4) % 2 === 0 ? 1 : -1;
+    const prevCol = idx.length > fillLen ? cols[idx[idx.length - fillLen - 1]][0] : cols[tail[0]][0];
+    for (const dir of [prefDir, -prefDir]) {
+      const startMin = dir > 0 ? 0 : fillLen - 1;
+      const startMax = dir > 0 ? K - fillLen : K - 1;
+      const start = Math.max(startMin, Math.min(startMax, prevCol + dir));
+      const fillCols = Array.from({ length: fillLen }, (_, k) => [start + k * dir]);
+      const candBar = [...origBar.slice(0, origBar.length - fillLen), ...fillCols];
+      if (fillCols.every((fc, k) => origBar[origBar.length - fillLen + k][0] === fc[0])) continue;
+      if (!checkBarEdgesSafe(idx, candBar, rows, cols, opts.jackLimit)) continue;
+      if (K >= 7) {
+        const mv = (bc: number[][]) => {
+          let s = 0;
+          for (let k = 1; k < bc.length; k++) s += Math.abs(bc[k][0] - bc[k - 1][0]) / (K - 1);
+          return s / Math.max(1, bc.length - 1);
+        };
+        if (mv(candBar) > mv(origBar) + 0.015) continue;
+      }
+      idx.forEach((i, k) => { cols[i] = [...candBar[k]]; });
+      return true;
+    }
+    return false;
+  };
 
   for (const b of barKeys) {
     const idx = groups.get(b)!;
@@ -638,6 +677,10 @@ export function applyMotifSymmetry(
           idx.forEach((i, k) => { cols[i] = refined[k]; });
           barsBeamRefined++;
         }
+        // Clean phrase-boundary turnaround fill on the closing bar of a 4-bar phrase
+        if (b >= 3 && (b + 1) % 4 === 0 && tryPhraseBoundaryFill(b, idx)) {
+          barsPhraseFills++;
+        }
       }
       // Store this bar as a new motif template for later repetitions
       motifs.push({
@@ -664,6 +707,7 @@ export function applyMotifSymmetry(
     barsMirrored,
     barsLayered,
     barsBeamRefined,
+    barsPhraseFills,
     motifFamilies: motifs.length,
   };
 }

@@ -6,7 +6,8 @@ import { createBeatmap, makeNote, sortNotes, type Note } from '../src/core/beatm
 import { analyze } from '../src/automap/analysis';
 import { generateFromAnalysis } from '../src/automap/generate';
 import { applyMotifSymmetry, alignLnReleases, applyChartMotifSymmetry } from '../src/automap/phrasemotif';
-import { arrangeLanes, hasLaneModel, laneWeightsFor, type LaneLink, type LaneRule } from '../src/automap/learnedlanes';
+import { arrangeLanes, applyMusicChartMotifs, hasLaneModel, laneWeightsFor, type LaneLink, type LaneRule } from '../src/automap/learnedlanes';
+import { rowGeometry } from '../src/automap/lanescore';
 import type { PlannedRow } from '../src/automap/patternize';
 import {
   aggregateDistributions,
@@ -287,5 +288,63 @@ describe('Tournament / Ranked alignment evaluator, distribution matching & pairw
     const fit = fitTourneyPreferenceWeights([item, { ...item, id: 'seg-2' }], { seed: 42 });
     expect(fit.pairsUsed).toBe(2);
     expect(fit.trainAccuracy).toBeGreaterThanOrEqual(0.5);
+  });
+
+  it('phrase-boundary turnaround fills fire safely on bar % 4 === 3 across 4K, 7K, 12K, 18K', () => {
+    const barMs = 1600;
+    for (const K of [4, 7, 12, 18]) {
+      const rows: PlannedRow[] = [];
+      const cols: number[][] = [];
+      // 4 distinct non-repeating bars; bar 3 ends with a denser 8-note single turnaround run
+      for (let b = 0; b < 4; b++) {
+        const count = b === 3 ? 8 : 4 + b;
+        for (let s = 0; s < count; s++) {
+          const t = b * barMs + Math.round((s * barMs) / count);
+          rows.push({ t, size: 1, centroid: 0.5, beatFrac: (s % 2) * 0.5, beatIndex: b * 4 + Math.floor(s / 2) });
+          cols.push([(b * 2 + s * 2) % K]);
+        }
+      }
+      const rep = applyMotifSymmetry(rows, cols, { keys: K, barMs, offset: 0, jackLimit: 110, stereo: false });
+      expect(rep.barsPhraseFills, `${K}K phrase turnaround fill`).toBeGreaterThanOrEqual(1);
+      // Verify the closing 4 notes of bar 3 form a clean directional adjacent staircase
+      const closing = cols.slice(-4).map((r) => r[0]);
+      const step = closing[1] - closing[0];
+      expect(Math.abs(step), `${K}K adjacent turnaround step`).toBe(1);
+      expect(closing[2] - closing[1]).toBe(step);
+      expect(closing[3] - closing[2]).toBe(step);
+    }
+  });
+
+  it('applyMusicChartMotifs reuses repeating bars while strictly preserving bands, links, and timing (4K, 7K, 12K, 18K)', () => {
+    const barMs = 1600;
+    for (const K of [4, 7, 12, 18]) {
+      const rules: LaneRule[] = [];
+      const links: LaneLink[] = [];
+      const voiceLo = Math.floor(K / 3);
+      for (let b = 0; b < 3; b++) {
+        let prevVoice: Note | null = null;
+        for (let s = 0; s < 4; s++) {
+          const t = b * barMs + s * 400;
+          // Voice note moving strictly upward inside [voiceLo, K - 1]
+          const c = Math.min(K - 1, voiceLo + Math.min(s, K - 1 - voiceLo));
+          const n = makeNote(t, c);
+          rules.push({ note: n, lo: voiceLo, hi: K - 1, anchor: 0.08 });
+          if (prevVoice && n.column > prevVoice.column) {
+            links.push({ before: prevVoice, after: n, direction: 1, distance: 1, kind: 'pitch' });
+          }
+          prevVoice = n;
+        }
+      }
+      const origTimes = rules.map((r) => r.note.time);
+      const reused = applyMusicChartMotifs(rules, links, K, 110, barMs, 0);
+      expect(reused, `${K}K musicchart reused bars`).toBeGreaterThanOrEqual(2);
+      expect(rules.map((r) => r.note.time), `${K}K exact timing kept`).toEqual(origTimes);
+      expect(rules.every((r) => r.note.column >= r.lo && r.note.column <= r.hi), `${K}K bands preserved`).toBe(true);
+      expect(links.every((l) => Math.sign(l.after.column - l.before.column) === l.direction), `${K}K zero link violations`).toBe(true);
+    }
+    // 4-hand coop geometry check for 12K: P1-L (lane 0) + P1-R (lane 4) is cross-hand split (split === 1)
+    const coopSplit = rowGeometry(12, (1 << 0) | (1 << 4));
+    expect(coopSplit.split).toBe(1);
+    expect(coopSplit.hand).toBe(0);
   });
 });

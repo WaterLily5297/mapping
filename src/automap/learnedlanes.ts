@@ -103,3 +103,152 @@ export function arrangeLanes(rules: LaneRule[], links: LaneLink[], keys: number,
     violations: links.filter((link) => !follows(link)).length,
   };
 }
+
+/**
+ * Band- and link-safe repeating-bar motif reuse for MusicChart (`2K..18K`):
+ * unifies repeated rhythmic bars while strictly keeping every note inside its `LaneRule` [lo, hi] band,
+ * preserving exact timestamps/LNs, preserving zero `LaneLink` pitch/leap violations, and avoiding
+ * jacks, LN overlaps, or 3+ simultaneous same-hand chords.
+ */
+export function applyMusicChartMotifs(
+  rules: LaneRule[],
+  links: LaneLink[],
+  keys: number,
+  jackMs: number,
+  barMs: number,
+  offset: number,
+): number {
+  if (keys < 2 || !(barMs > 0) || rules.length < 8) return 0;
+  const incident = new Map<Note, LaneLink[]>();
+  for (const link of links) {
+    for (const note of [link.before, link.after]) {
+      const list = incident.get(note) ?? [];
+      list.push(link);
+      incident.set(note, list);
+    }
+  }
+
+  // Group rules into rows (<= 8 ms) and bars
+  const rows: { time: number; items: LaneRule[] }[] = [];
+  for (const rule of rules) {
+    const prev = rows[rows.length - 1];
+    if (prev && Math.abs(rule.note.time - prev.time) <= 8) prev.items.push(rule);
+    else rows.push({ time: rule.note.time, items: [rule] });
+  }
+  const barGroups = new Map<number, number[]>();
+  for (let i = 0; i < rows.length; i++) {
+    const b = Math.floor((rows[i].time - offset) / barMs + 1e-6);
+    const list = barGroups.get(b) ?? [];
+    list.push(i);
+    barGroups.set(b, list);
+  }
+  const barKeys = [...barGroups.keys()].sort((a, b) => a - b);
+
+  interface BarMotif { relTimes: number[]; sizes: number[]; cols: number[][] }
+  const motifs: BarMotif[] = [];
+  let reused = 0;
+
+  for (const b of barKeys) {
+    const idx = barGroups.get(b)!;
+    if (idx.length < 3) continue;
+    const bStart = offset + b * barMs;
+    const relTimes = idx.map((i) => rows[i].time - bStart);
+    const sizes = idx.map((i) => rows[i].items.length);
+
+    let match: BarMotif | null = null;
+    for (let m = motifs.length - 1; m >= Math.max(0, motifs.length - 32); m--) {
+      const cand = motifs[m];
+      if (cand.relTimes.length !== relTimes.length) continue;
+      let ok = true;
+      for (let k = 0; k < relTimes.length; k++) {
+        if (Math.abs(relTimes[k] - cand.relTimes[k]) > 18 || sizes[k] !== cand.sizes[k]) { ok = false; break; }
+      }
+      if (ok) { match = cand; break; }
+    }
+
+    if (match) {
+      // Check band rules, unique columns per row, and 3+ same-hand chord cap before testing links & jacks
+      let valid = true;
+      for (let k = 0; k < idx.length && valid; k++) {
+        const items = rows[idx[k]].items;
+        const targetCols = match.cols[k];
+        let mask = 0;
+        for (let j = 0; j < items.length; j++) {
+          const c = targetCols[j];
+          if (c < items[j].lo || c > items[j].hi || (mask & (1 << c))) { valid = false; break; }
+          mask |= 1 << c;
+        }
+        if (valid && hasAvoidableThreeHandChord(mask, keys)) valid = false;
+      }
+
+      if (valid) {
+        // Check jackMs & LN non-overlap against preceding, intra-bar, and following rows
+        const first = idx[0], last = idx[idx.length - 1];
+        const laneStart = new Array<number>(keys).fill(-Infinity);
+        const laneEnd = new Array<number>(keys).fill(-Infinity);
+        for (let i = 0; i < first; i++) {
+          for (const r of rows[i].items) {
+            const n = r.note;
+            if (n.time > laneStart[n.column]) laneStart[n.column] = n.time;
+            const end = n.endTime ?? n.time;
+            if (end > laneEnd[n.column]) laneEnd[n.column] = end;
+          }
+        }
+        for (let k = 0; k < idx.length && valid; k++) {
+          const items = rows[idx[k]].items;
+          const targetCols = match.cols[k];
+          for (let j = 0; j < items.length; j++) {
+            const n = items[j].note;
+            const c = targetCols[j];
+            if (n.time - laneStart[c] < jackMs - 0.5 || laneEnd[c] > n.time - Math.min(40, jackMs * 0.5)) {
+              valid = false;
+              break;
+            }
+            laneStart[c] = n.time;
+            laneEnd[c] = n.endTime ?? n.time;
+          }
+        }
+        for (let i = last + 1; i < rows.length && valid; i++) {
+          if (rows[i].time - rows[last].time > 5000) break;
+          for (const r of rows[i].items) {
+            const n = r.note;
+            if (n.time - laneStart[n.column] < jackMs - 0.5 || laneEnd[n.column] > n.time - Math.min(40, jackMs * 0.5)) {
+              valid = false;
+              break;
+            }
+          }
+        }
+      }
+
+      if (valid) {
+        // Tentatively apply columns, verify 0 link violations, rollback if any link breaks
+        const saved: number[] = [];
+        for (let k = 0; k < idx.length; k++) {
+          rows[idx[k]].items.forEach((r, j) => { saved.push(r.note.column); r.note.column = match!.cols[k][j]; });
+        }
+        let linkOk = true;
+        for (let k = 0; k < idx.length && linkOk; k++) {
+          for (const r of rows[idx[k]].items) {
+            if (incident.get(r.note)?.some((link) => !follows(link))) { linkOk = false; break; }
+          }
+        }
+        if (linkOk) {
+          reused++;
+          continue;
+        }
+        // Rollback
+        let p = 0;
+        for (let k = 0; k < idx.length; k++) {
+          rows[idx[k]].items.forEach((r) => { r.note.column = saved[p++]; });
+        }
+      }
+    }
+
+    motifs.push({
+      relTimes,
+      sizes,
+      cols: idx.map((i) => rows[i].items.map((r) => r.note.column)),
+    });
+  }
+  return reused;
+}

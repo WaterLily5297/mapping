@@ -716,11 +716,12 @@
         <div class="row wrap"><button id="gen-preview">Preview</button><button id="gen-apply" class="primary">Regenerate</button><button id="gen-cancel">Clear</button></div>
         <p id="gen-note" class="muted small">Notes at the song's own sounds (to the millisecond), lanes following the sound's direction. Notes outside the scope and holds crossing its edges stay.</p>
         <div id="gen-pair-box" class="row wrap" hidden>
-          <span class="muted small">A/B review:</span>
+          <span id="gen-pair-scores" class="muted small">A/B review:</span>
           <button id="gen-pair-a" title="Record preference for the current chart segment (A)">Prefer Current (A)</button>
           <button id="gen-pair-b" title="Record preference for this generated preview (B)">Prefer Preview (B)</button>
           <select id="gen-pair-tag" title="Optional reason tag for preference calibration"><option value="">tag (optional)</option><option value="hand-flow">hand-flow</option><option value="readability">readability</option><option value="motif">motif</option><option value="ln-feel">ln-feel</option><option value="pacing">pacing</option></select>
           <button id="gen-pair-export" hidden title="Export recorded A/B pairs JSON for scripts/bench/tourney-align.ts --fit-prefs">Export pairs (0)</button>
+          <button id="gen-pair-fit" hidden title="Fit calibrated Bradley-Terry alignment weights from recorded pairs and download JSON">Calibrate weights</button>
         </div>
         <section id="gen-timeline" aria-label="Preview timeline" hidden>
           <h4>Preview timeline</h4>

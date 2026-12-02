@@ -16,6 +16,12 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, extname, basename } from 'node:path';
 import { unzipSync, strFromU8 } from 'fflate';
 import { type Beatmap, parseOsu } from '../../src/core/beatmap';
+import { analyze } from '../../src/automap/analysis';
+import { generateFromAnalysis } from '../../src/automap/generate';
+import { detectAttacks, describeAttacks } from '../../src/automap/attacks';
+import { generateSoundDriven } from '../../src/automap/sounddriven';
+import { buildMusicMap } from '../../src/automap/musicmap';
+import { generateFromMusic } from '../../src/automap/musicchart';
 import {
   aggregateDistributions,
   compareDistributions,
@@ -56,6 +62,72 @@ function getArg(args: string[], flag: string): string | undefined {
 }
 
 const args = process.argv.slice(2);
+if (args.includes('--bench-1k-18k')) {
+  // Song-agnostic 16s stereo verse+chorus synthetic track (140 BPM) across all 1K..18K
+  const sr = 22050, dur = 16, N = sr * dur;
+  const left = new Float32Array(N), right = new Float32Array(N), mono = new Float32Array(N);
+  const beat = 60 / 140;
+  for (let i = 0; i < N; i++) {
+    const t = i / sr;
+    const bIdx = Math.floor(t / (beat / 4));
+    const bPhase = (t % (beat / 4)) / (beat / 4);
+    const env = Math.exp(-bPhase * 9);
+    const chorus = t >= 8 ? 1.4 : 1.0;
+    const kick = bIdx % 4 === 0 ? Math.sin(2 * Math.PI * (120 * Math.exp(-bPhase * 12) + 45) * bPhase * (beat / 4)) * Math.exp(-bPhase * 14) * 0.55 * chorus : 0;
+    const snare = bIdx % 8 === 4 ? ((Math.sin(i * 12.9898) * 43758.5453) % 1) * Math.exp(-bPhase * 18) * 0.35 * chorus : 0;
+    const f = [261.6, 293.7, 329.6, 392.0, 440.0, 523.3, 493.9, 392.0][bIdx % 8] * (t >= 8 ? 1.25 : 1);
+    const mel = Math.sin(2 * Math.PI * f * t) * env * 0.28 * chorus;
+    const pan = 0.5 + 0.3 * Math.sin(t * 0.7);
+    left[i] = kick + snare + mel * (1 - pan * 0.5);
+    right[i] = kick + snare + mel * (0.5 + pan * 0.5);
+    mono[i] = 0.5 * (left[i] + right[i]);
+  }
+  const analysis = analyze(mono, sr);
+  const attacks = detectAttacks(mono, sr);
+  describeAttacks(attacks, mono, sr, left, right);
+  const music = buildMusicMap([{ instrument: 'other', source: 'mix-guess', pcm: mono, rate: sr, left, right }]);
+  const timing = [{ time: 0, beatLength: 60000 / 140, meter: 4 }];
+  const refTarget = getArg(args, '--ref');
+  const refByKey = new Map<number, ChartDistribution[]>();
+  if (refTarget) {
+    for (const { map } of collectBeatmaps(refTarget)) {
+      const rep = evaluateTourneyAlignment(map);
+      const list = refByKey.get(rep.keys) ?? [];
+      list.push(rep.distribution);
+      refByKey.set(rep.keys, list);
+    }
+  }
+  const rows = [];
+  for (let K = 1; K <= 18; K++) {
+    const qr = evaluateTourneyAlignment(generateFromAnalysis(analysis, { keys: K, targetStars: 3.5, bpm: 140, offset: 0, seed: 42 }));
+    const sd = evaluateTourneyAlignment(generateSoundDriven(attacks, { keys: K, stars: 3.5, timing }).map);
+    const mc = evaluateTourneyAlignment(generateFromMusic(music, { keys: K, stars: 3.5, timing }).map);
+    const refList = refByKey.get(K);
+    const refSim = refList?.length ? compareDistributions(qr.distribution, aggregateDistributions(refList)).similarity : null;
+    rows.push({
+      keys: `${K}K`,
+      quickRules: { align: qr.alignmentScore, feel: qr.dimensions.ergonomicFeel, motif: qr.dimensions.motifConsistency, read: qr.dimensions.visualReadability },
+      soundDriven: { align: sd.alignmentScore, feel: sd.dimensions.ergonomicFeel, motif: sd.dimensions.motifConsistency, read: sd.dimensions.visualReadability },
+      musicChart: { align: mc.alignmentScore, feel: mc.dimensions.ergonomicFeel, motif: mc.dimensions.motifConsistency, read: mc.dimensions.visualReadability },
+      ...(refSim !== null ? { refDistributionSimilarity: refSim } : {}),
+    });
+  }
+  const avg = (sel: (r: typeof rows[number]) => number) => +(rows.reduce((s, r) => s + sel(r), 0) / rows.length).toFixed(1);
+  console.log(JSON.stringify({
+    mode: 'bench-1k-18k',
+    averages: {
+      quickRulesAlign: avg((r) => r.quickRules.align),
+      quickRulesFeel: avg((r) => r.quickRules.feel),
+      soundDrivenAlign: avg((r) => r.soundDriven.align),
+      soundDrivenFeel: avg((r) => r.soundDriven.feel),
+      musicChartAlign: avg((r) => r.musicChart.align),
+      musicChartFeel: avg((r) => r.musicChart.feel),
+    },
+    perKey: rows,
+  }, null, 2));
+  process.exit(0);
+}
+
 const fitPrefsPath = getArg(args, '--fit-prefs');
 if (fitPrefsPath) {
   const raw = JSON.parse(readFileSync(fitPrefsPath, 'utf8')) as PairwisePreferenceItem[];
