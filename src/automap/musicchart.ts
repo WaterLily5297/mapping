@@ -21,16 +21,20 @@
  * - Playability last, with the limits measured on ranked charts per key count (sounddriven.ts).
  */
 import { type Beatmap, type Note, createBeatmap, sortNotes } from '../core/beatmap';
+import { LoopGuard } from '../core/guard';
 import { starRating } from '../analysis/difficulty';
 import { limits, LIMIT_SHARE, SYNC_LEAD_MS, type PriorityMark } from './sounddriven';
 import type { MusicMap, Part, PartSound, Role, RoleWindow, Instrument, DrumHit } from './musicmap';
 import { tensionAt, windowAt } from './musicmap';
 import type { MelodyNote } from './melody';
+import { arrangeLanes, hasLaneModel, type LaneLink, type LaneRule } from './learnedlanes';
+import { timbreChange } from './timbre';
 
 export interface MusicChartOptions {
   keys: number;
   stars: number;
   holds?: number;
+  learnedLanes?: boolean;
   timing?: { time: number; beatLength: number; meter?: number }[];
   metadata?: { title?: string; artist?: string; creator?: string; version?: string; audioFilename?: string };
   weights?: { attack?: number; timbre?: number; voice?: number };
@@ -44,6 +48,7 @@ export interface MusicEvent {
   inst: Instrument;
   role: Role;
   weight: number;
+  timbreChange?: number;
   midi: number | null;
   interval: number;
   kind: MelodyNote['kind'] | 'hit';
@@ -62,6 +67,7 @@ export interface MusicChartResult {
     events: number; chosen: number; notes: number; chords: number; holds: number; moved: number; dropped: number;
     byRole: Record<string, number>; byInstrument: Record<string, number>;
     melodySteps: number; melodyDirectionKept: number; leaps: number; leapsJumped: number;
+    laneArrangement?: ReturnType<typeof arrangeLanes>;
   };
 }
 
@@ -111,7 +117,10 @@ export function musicEvents(m: MusicMap, o: Pick<MusicChartOptions, 'weights' | 
     if (!prev || e.t - prev.t > 600) w += 0.12;
     // a change of timbre within the part (a new articulation, a new sound)
     const sp = prev?.sound, sc = e.sound;
-    if (sp && sc) w += wT * Math.min(0.1, Math.abs(sp.timbre.hardness - sc.timbre.hardness) * 0.1 + Math.abs(Math.log2((sp.timbre.centroid + 50) / (sc.timbre.centroid + 50))) * 0.05);
+    if (sp && sc) {
+      e.timbreChange = Math.min(0.1, timbreChange(sp.timbre, sc.timbre));
+      w += wT * e.timbreChange;
+    }
     for (const mk of o.priority ?? []) if (e.t >= mk.t0 && e.t <= mk.t1) {
       const f = mk.focus ?? 'any';
       const hit = f === 'any' || (f === 'drums' && e.inst === 'drums') || (f === 'voice' && e.inst === 'vocal') || (f === 'melody' && (e.role === 'main' || e.role === 'counter' || e.role === 'response'));
@@ -133,7 +142,12 @@ export function bands(roles: Role[], K: number): Map<Role, { lo: number; hi: num
   if (K <= 3 || uniq.length <= 1) { for (const r of uniq) out.set(r, { lo: 0, hi: K - 1 }); return out; }
   // lanes per role: one each, the main line the rest (at least half); too many roles share
   let roleList = uniq;
-  while (roleList.length > Math.max(2, K - Math.ceil(K / 2) + 1)) roleList = roleList.filter((r) => r !== (roleList.includes('accompaniment') ? 'accompaniment' : roleList.includes('doubling') ? 'doubling' : roleList[1]));
+  for (let guard = 0; guard < uniq.length && roleList.length > Math.max(2, K - Math.ceil(K / 2) + 1); guard++) {
+    const drop = roleList.includes('accompaniment') ? 'accompaniment' : roleList.includes('doubling') ? 'doubling' : roleList[1];
+    const next = roleList.filter((r) => r !== drop);
+    if (next.length >= roleList.length) break;
+    roleList = next;
+  }
   const main = roleList.includes('main') ? 'main' : roleList[roleList.length - 1];
   const others = roleList.filter((r) => r !== main);
   const each = Math.max(1, Math.floor((K - Math.ceil(K / 2)) / Math.max(1, others.length)));
@@ -177,7 +191,9 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
   };
   const notes: Note[] = [];
   const laneLast = new Array(K).fill(-Infinity), laneFree = new Array(K).fill(-Infinity);
-  const lastLane = new Map<Part, { lane: number; event: MusicEvent }>();
+  const lastLane = new Map<Part, { note: Note; event: MusicEvent }>();
+  const modeledKeys = limitBursts && o.learnedLanes !== false && hasLaneModel(K) ? K : undefined;
+  const rules: LaneRule[] = [], links: LaneLink[] = [];
   let moved = 0, dropped = 0, chords = 0, holds = 0, steps = 0, kept = 0, leaps = 0, jumped = 0;
   const byRole: Record<string, number> = {}, byInst: Record<string, number> = {};
   let rowT = -Infinity, rowCount = 0, rowLanes: number[] = [], oldest = 0;
@@ -213,13 +229,13 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
       lane = band.lo + Math.round(Math.max(0, Math.min(1, (e.midi - lo) / span)) * (bw - 1));
       if (delta !== null) {
         const steps = leap ? Math.max(2, Math.round(Math.abs(e.interval) / span * (bw - 1))) : Math.min(1, Math.abs(delta));
-        lane = prev!.lane + Math.sign(delta) * steps;
+        lane = prev!.note.column + Math.sign(delta) * steps;
       }
-    } else if (delta !== null) lane = prev!.lane + delta;
+    } else if (delta !== null) lane = prev!.note.column + delta;
     const free = (x: number) => !rowLanes.includes(x) && t - laneLast[x] >= lim.jackMs && laneFree[x] <= t;
     const inBand = (x: number) => x >= band.lo && x <= band.hi;
     const available = Array.from({ length: K }, (_, k) => k).filter(free);
-    const primary = available.filter((x) => delta === null || Math.sign(x - prev!.lane) === Math.sign(delta))
+    const primary = available.filter((x) => delta === null || Math.sign(x - prev!.note.column) === Math.sign(delta))
       .sort((a, b) => Number(!inBand(a)) - Number(!inBand(b)) || Math.abs(a - lane) - Math.abs(b - lane));
     if (e.inst === 'bass' && K > 3 && primary.length && primary[0] > Math.max(Math.ceil(K / 3) - 1, band.hi)) primary.length = 0;
     if (!primary.length || rowLanes.length >= lim.maxChord) { dropped++; continue; }
@@ -229,13 +245,23 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
     const placed = [head, ...extra.slice(0, Math.min(e.poly - 1, lim.maxChord - rowLanes.length - 1, noteSlots - 1))];
     if (e.midi !== null && delta) {
       steps++; kept++;
-      if (leap) { leaps++; if (Math.abs(head - prev!.lane) >= 2 || bw < 3) jumped++; }
+      if (leap) { leaps++; if (Math.abs(head - prev!.note.column) >= 2 || bw < 3) jumped++; }
     }
-    if (e.midi !== null || e.drum || e.sound) lastLane.set(e.part, { lane: head, event: e });
     const holdMin = 1250 - 1050 * holdsAmt;
     for (const c of placed) {
       const note: Note = { time: t, column: c } as Note;
       if (c === placed[0] && e.end !== undefined && e.end - e.t >= holdMin && (SUSTAINING.includes(e.inst) || e.inst === 'bass' || e.inst === 'piano')) { note.endTime = Math.round(e.end + lead); holds++; }
+      if (c === head && (e.midi !== null || e.drum || e.sound)) lastLane.set(e.part, { note, event: e });
+      if (modeledKeys) {
+        const fixed = !!e.drum || !inBand(c);
+        // An audible timbre change gives the sound's original lane more weight.
+        const anchor = 0.08 + (c === head ? 2 * (e.timbreChange ?? 0) : 0);
+        rules.push({ note, lo: fixed ? c : band.lo, hi: fixed ? c : band.hi, anchor });
+        if (c === head && delta !== null && prev) {
+          const distance = leap && Math.abs(head - prev.note.column) >= 2 ? 2 : 0;
+          links.push({ before: prev.note, after: note, direction: Math.sign(delta), distance, kind: e.midi !== null ? 'pitch' : 'brightness' });
+        }
+      }
       notes.push(note);
       laneLast[c] = t;
       laneFree[c] = note.endTime !== undefined ? note.endTime + lim.jackMs * 0.5 : t;
@@ -248,8 +274,9 @@ function build(ev: MusicEvent[], threshold: number, o: MusicChartOptions, m: Mus
   if (rowCount > 1) chords++;
   const map = createBeatmap({ keys: K, ...o.metadata, bpm: 120, offset: 0 });
   if (o.timing?.length) map.timingPoints = o.timing.map((l) => ({ time: Math.round(l.time), beatLength: l.beatLength, meter: l.meter ?? 4, sampleSet: 0, sampleIndex: 0, volume: 70, uninherited: true, effects: 0 }));
+  const laneArrangement = modeledKeys ? arrangeLanes(rules, links, modeledKeys, lim.jackMs) : undefined;
   map.notes = sortNotes(notes);
-  return { map, report: { events: ev.length, chosen: chosen.length, notes: notes.length, chords, holds, moved, dropped, byRole, byInstrument: byInst, melodySteps: steps, melodyDirectionKept: kept, leaps, leapsJumped: jumped } };
+  return { map, report: { events: ev.length, chosen: chosen.length, notes: notes.length, chords, holds, moved, dropped, byRole, byInstrument: byInst, melodySteps: steps, melodyDirectionKept: kept, leaps, leapsJumped: jumped, laneArrangement } };
 }
 
 /** Choose the strength threshold, then enforce the burst limit without admitting weaker events. */
@@ -257,12 +284,13 @@ export function generateFromMusic(m: MusicMap, o: MusicChartOptions): MusicChart
   const ev = musicEvents(m, o);
   let lo = 0, hi = 1.5, bestThreshold = 0, bestErr = Infinity;
   const rating = (map: Beatmap) => map.notes.length ? starRating(map).stars : 0;
-  for (let it = 0; it < 15; it++) {
+  const guard = new LoopGuard({ maxIterations: 15, maxMs: 30_000, convergenceEps: 1e-4, stagnationLimit: 4 });
+  for (let it = 0; it < 15 && guard.step(); it++) {
     const th = it === 0 ? 0 : (lo + hi) / 2;
     const st = rating(build(ev, th, o, m).map);
     const err = Math.abs(st - o.stars);
     if (err < bestErr) { bestThreshold = th; bestErr = err; }
-    if (err < 0.03) break;
+    if (err < 0.03 || guard.observe(bestErr)) break;
     if (it === 0) continue;
     if (st > o.stars) lo = th; else hi = th;
   }

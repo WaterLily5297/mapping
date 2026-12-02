@@ -73,24 +73,44 @@ try {
   let holds = 0, leftBass = 0, bass = 0, bandLead = 0, lead = 0;
   await page.click('[data-rp="generate"]');
   await page.locator('#gen-holds').press('End');
+  await page.selectOption('#gen-scope', 'song');
+  await page.click('#gen-preview');
+  await page.locator('#gen-timeline').waitFor({ state: 'visible', timeout: 60000 });
   if (music.suspectedJumps.length) {
-    await page.selectOption('#gen-scope', 'song');
-    await page.click('#gen-preview');
     const jump = page.getByRole('button', { name: /Listen to suspected pitch jump/ }).first();
     await jump.waitFor({ state: 'visible', timeout: 60000 });
     await jump.press('Enter');
     await page.waitForFunction(() => document.querySelector('#play')!.textContent === '❚❚');
     await page.click('#play');
-    await page.click('#gen-cancel');
-    assert(await page.locator('#gen-timeline').isHidden(), 'clearing the preview removes its markers');
     console.log('Suspected pitch jump plays from the preview timeline');
   }
+  const timbre = page.getByRole('button', { name: /Listen to timbre shift.*brightness.*attack/ }).first();
+  if (await timbre.count()) {
+    await timbre.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#play')!.textContent === '❚❚');
+    await page.click('#play');
+    console.log('Timbre shifts show brightness and attack and play from the preview timeline');
+  } else {
+    assert.equal(await page.locator('[data-preview-track="timbre"]').textContent(), 'No strong shifts');
+  }
+  await page.click('#gen-cancel');
+  assert(await page.locator('#gen-timeline').isHidden(), 'clearing the preview removes its markers');
+  await page.getByText('Generation settings', { exact: true }).click();
   for (let keys = 1; keys <= 18; keys++) {
     const map = createBeatmap({ keys, title: 'Instruments end to end', version: `${keys}K`, audioFilename: basename(song) });
     await page.setInputFiles('#open-map', { name: `${keys}K.osu`, mimeType: 'text/plain', buffer: Buffer.from(writeOsu(map)) });
     await page.waitForFunction((name) => document.querySelector('#status')!.textContent!.startsWith(`Opened ${name}.`), `${keys}K.osu`);
     await page.selectOption('#gen-scope', 'song');
     await page.check('#gen-instruments');
+    const learnedLanes = page.locator('#gen-learned-lanes');
+    assert.equal(await learnedLanes.isVisible(), keys === 4 || keys === 7);
+    if (keys === 4) {
+      await learnedLanes.uncheck();
+      await page.click('#gen-preview');
+      await page.locator('#gen-timeline').waitFor({ state: 'visible', timeout: 60000 });
+      await learnedLanes.check();
+      assert(await page.locator('#gen-timeline').isHidden(), 'switching layouts clears the prior preview');
+    }
     await page.click('#gen-apply');
     await page.waitForFunction(() => /^Regenerated|^Generation failed/.test(document.querySelector('#status')!.textContent!), null, { timeout: 180000 });
     assert.match((await page.textContent('#status'))!, /^Regenerated/);

@@ -22,6 +22,7 @@
  * Nothing here depends on the key count beyond the lanes themselves (1K to 18K).
  */
 import { type Beatmap, type Note, createBeatmap, sortNotes } from '../core/beatmap';
+import { LoopGuard } from '../core/guard';
 import type { Attack } from './attacks';
 import { starRating } from '../analysis/difficulty';
 
@@ -326,9 +327,10 @@ export function generateSoundDriven(atk: Attack[], o: SoundDrivenOptions): Sound
   // for each accent level, bisect the threshold to the target; then keep the one that reaches the
   // target with the fewest notes moved off their sound's lane or left out (the most faithful chart)
   let best: { b: Built; stars: number; score: number } | null = null;
+  const guard = new LoopGuard({ maxIterations: 36, maxMs: 30_000 });
   for (const accent of [0, 0.5, 1]) {
     let lo = 0, hi = 1, cand: { b: Built; stars: number; err: number } | null = null;
-    for (let it = 0; it < 12; it++) {
+    for (let it = 0; it < 12 && guard.step(); it++) {
       const th = (lo + hi) / 2;
       const b = _build(atk, w, pos, th, o, lim, accent);
       const st = b.map.notes.length ? starRating(b.map).stars : 0;
@@ -337,10 +339,12 @@ export function generateSoundDriven(atk: Attack[], o: SoundDrivenOptions): Sound
       if (err < 0.03) break;
       if (st > o.stars) lo = th; else hi = th;
     }
-    const r = cand!.b.report;
+    if (!cand) break;
+    const r = cand.b.report;
     const unfaithful = (r.moved + 3 * r.dropped + 0.5 * r.trimmed) / Math.max(1, r.chosen);
-    const score = cand!.err * 4 + unfaithful;
-    if (!best || score < best.score) best = { b: cand!.b, stars: cand!.stars, score };
+    const score = cand.err * 4 + unfaithful;
+    if (!best || score < best.score) best = { b: cand.b, stars: cand.stars, score };
+    if (guard.state().stoppedBy) break;
   }
   return { map: best!.b.map, stars: +best!.stars.toFixed(2), report: best!.b.report };
 }

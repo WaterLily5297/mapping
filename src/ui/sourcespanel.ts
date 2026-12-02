@@ -21,7 +21,8 @@ import { separateSong, separationStatus, SEPARATION_HEADERS as API, type Separat
 export interface SourcesDeps {
   editor: { map: Beatmap; seek(t: number): void; sourceMarks: { t0: number; t1: number; color: string; dim?: boolean }[] };
   samples(): { pcm: Float32Array; rate: number } | null;
-  decodeMono(bytes: Uint8Array): Promise<Float32Array>;
+  /** a stem decoded at the analysis rate: mono, and both channels when it is stereo */
+  decodeChannels(bytes: Uint8Array): Promise<{ mono: Float32Array; stereo: [Float32Array, Float32Array] | null }>;
   now(): number;
   durationMs(): number;
   setRange(lo: number, hi: number): void;
@@ -251,10 +252,11 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
       const found = [], tracks: SongTrack[] = [];
       const gap = gapMs(), model = `Demucs ${info?.model ?? (mode === 'voice' ? 'htdemucs_ft' : 'htdemucs_6s')}`;
       for (const [part, bytes] of Object.entries(files)) {
-        const pcm = await d.decodeMono(bytes);
+        const { mono: pcm, stereo } = await d.decodeChannels(bytes);
         const name = part === 'vocals' ? 'voice' : part;
+        // the separator writes stereo parts: both channels go on to the analysis (stereo position)
         const analysis = mode === 'instruments' && part !== 'background'
-          ? { instrument: instrumentName(part), pcm, rate: mix.rate, source: 'separated' as const } : undefined;
+          ? { instrument: instrumentName(part), pcm, rate: mix.rate, source: 'separated' as const, left: stereo?.[0], right: stereo?.[1] } : undefined;
         tracks.push({ name: `${name} (separated)`, bytes, type: 'audio/flac', analysis });
         const origin: Origin = { kind: 'separated', model, part };
         found.push({ origin, sources: [{ source: part, regions: separatedRegions(pcm, mix.pcm, mix.rate, { gapMs: gap }) }] });
@@ -331,16 +333,16 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
       d.status(`Reading stem ${f.name}…`);
       try {
         const raw = new Uint8Array(await f.arrayBuffer());
-        const pcm = await d.decodeMono(raw);
+        const { mono: pcm, stereo } = await d.decodeChannels(raw);
         const i = loadedStems.findIndex((t) => t.name === f.name);
         if (i >= 0) loadedStems.splice(i, 1);
         if (audio !== d.song()?.bytes) return;
         const r = analyzeStem(mix.pcm, pcm, mix.rate, { gapMs: gapMs() });
         const shift = Math.round(r.offsetMs * mix.rate / 1000);
-        const aligned = new Float32Array(mix.pcm.length);
-        const from = Math.max(0, -shift), to = Math.min(aligned.length, Math.max(0, shift));
-        aligned.set(pcm.subarray(from, from + aligned.length - to), to);
-        loadedStems.push({ name: f.name, bytes: raw, type: f.type || 'audio/wav', analysis: { instrument: instrumentName(stemName(f.name)), pcm: aligned, rate: mix.rate, source: 'stem' } });
+        const from = Math.max(0, -shift), to = Math.min(mix.pcm.length, Math.max(0, shift));
+        const align = (x: Float32Array) => { const y = new Float32Array(mix.pcm.length); y.set(x.subarray(from, from + y.length - to), to); return y; };
+        // a stereo stem keeps both channels, moved by the same offset, for its stereo position
+        loadedStems.push({ name: f.name, bytes: raw, type: f.type || 'audio/wav', analysis: { instrument: instrumentName(stemName(f.name)), pcm: align(pcm), rate: mix.rate, source: 'stem', left: stereo ? align(stereo[0]) : undefined, right: stereo ? align(stereo[1]) : undefined } });
         const origin: Origin = { kind: 'stem', file: f.name, offsetMs: r.offsetMs };
         next = replaceEvents(next, originKey(origin), [{ origin, sources: [{ source: stemName(f.name), regions: r.regions }] }]);
         const lenDiff = Math.abs((pcm.length / mix.rate) * 1000 - d.durationMs());

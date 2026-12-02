@@ -30,9 +30,12 @@ function fft(re: Float64Array, im: Float64Array) {
 
 /** median of buf[0..n) (partially reorders buf) */
 function median(buf: Float32Array, n: number): number {
+  if (n <= 0) return 0;
+  for (let m = 0; m < n; m++) if (!Number.isFinite(buf[m])) buf[m] = 0;
   const k = n >> 1;
-  let lo = 0, hi = n - 1;
-  while (lo < hi) {
+  let lo = 0, hi = n - 1, guard = 0;
+  const maxSteps = n * 4 + 16;
+  while (lo < hi && guard++ < maxSteps) {
     const pivot = buf[(lo + hi) >> 1];
     let i = lo, j = hi;
     while (i <= j) {

@@ -251,8 +251,9 @@ In Sources, **Separate all instruments (6 parts)** runs Demucs locally and makes
 piano, vocals and other available for playback, region review and analysis. Background is available
 for listening. The six-part weights download on first use and run from cache afterward. In the Compose Workbench,
 separate or load stems, audition them in the mixer, exclude individual parts, and preview or apply
-the chart. The preview timeline marks dense seconds and short pitch excursions rejected by the tracker.
-Click a marker to listen in the current mix. **Build from instruments** uses the selected stems. With just
+the chart. The preview timeline marks dense seconds, short pitch excursions rejected by the tracker,
+and strong changes in brightness or attack within a part. Timbre markers show both measurements for
+the two sounds and start playback at the earlier sound. **Build from instruments** uses the selected stems. With just
 the mix, timbre rules give labelled instrument guesses and the pitch tracker follows the dominant
 line. Synthesizers are part of Demucs' other stem. A named synth stem supplies an independent track.
 The standalone Generate screen uses the separated stems when Demucs is installed. The CLI offers
@@ -328,6 +329,153 @@ Run `npx tsx scripts/bench/instrument-chart-bench.ts STEM_DIR 4 3.5` to repeat t
 at 22.05 kHz mono, in little-endian float32 format. Generate the six stems with
 `scripts/sep/separate.py SONG --out STEM_DIR --parts instruments --shifts 0` in the Demucs Python
 environment and convert each FLAC with `ffmpeg -i INPUT.flac -ac 1 -ar 22050 -f f32le OUTPUT.f32`.
+
+#### Ranked lane placement for 4K and 7K
+
+The music analysis chooses the notes and their timing. Once that chart is complete, a small model
+scores playable lane alternatives using patterns learned from human Ranked rows. The pass preserves
+every start, hold release, chord size, and pitch or brightness direction. Instrument bands and
+playability limits still apply. Larger changes in brightness or attack hardness give the original
+lane more weight. In Compose, toggle **Ranked lane placement** under **Generation settings** and
+preview the same scope again. The model ships with the app and runs offline.
+
+Training used the first ten compressed partial-train Parquet shards (3,000 recording records) from
+the dataset below. The trainer selected osu!mania Ranked charts approved in 2014–2022, with a
+community rating of at least 8/10, rated 2.5–8★, and at least 180 notes. It kept one chart per
+recording hash per key count, capped each mapper at five charts, and held out mappers and their
+recordings by mapper ID. [project-riz/osu-beatmaps](https://huggingface.co/datasets/project-riz/osu-beatmaps)
+
+| Keys | Training recordings | Held-out recordings | Held-out loss, uniform → fitted (nats per row) |
+| --- | ---: | ---: | ---: |
+| 4K | 133 | 19 | 1.521 → 1.105 |
+| 7K | 34 | 7 | 2.620 → 2.232 |
+
+To reproduce the fit, read the Parquet `json` column, flatten each record's `beatmaps` array, and
+give each beatmap its parent record's `audio_hash`. Write the beatmaps as JSONL with non-finite
+metadata values converted to null. Run
+`npx tsx scripts/bench/train-lane-model.ts OUTPUT.json CHARTS.jsonl`. The repository ships the fitted
+weights only.
+
+For Falaise, both passes used the same separated stems and 3.5★ target. Mean travel is the distance
+between successive row centers as a fraction of keyboard width, for rows within 800 ms. Fast
+same-hand overload counts rows with three or more notes for one hand within a quarter beat of
+the preceding row (120 BPM benchmark timing).
+
+| Keys | Notes / holds | Mean travel | Fast same-hand overloads | Stars |
+| --- | ---: | ---: | ---: | ---: |
+| 4K | 1,173 / 20 | 0.391 → 0.384 | 0 → 0 | 3.14 → 3.14 |
+| 7K | 874 / 10 | 0.322 → 0.289 | 7 → 2 | 2.83 → 2.90 |
+
+All starts and releases matched, and the 580 pitch and brightness direction checks passed. Both
+layouts can be previewed in the Workbench for a hands-on comparison. To repeat the measurements,
+run `npx tsx scripts/bench/instrument-chart-bench.ts STEM_DIR 4 3.5 --compare-lanes`.
+
+The Falaise preview marked the other stem near 1:29.17, where spectral centroid rose from 896 to
+1,453 Hz and the measured attack shortened from 64 to 2 ms. Near 2:13.29, the drum stem's centroid
+fell from 3,200 to 383 Hz between two attacks. These are estimates from the separated audio.
+
+### Vibe Mapping (time, length and stereo position as heard)
+
+In Compose → Generate, **Vibe Mapping** is a choice separate from instrument building and the
+Ranked lane model. The chart is the song's sounds: each sound's start, its length and where it sits
+between the speakers. Nothing in `src/automap/vibemapping.ts` was fitted to charts. There is no grid,
+no sync lead, no thinning to a star target, no chord or jack reduction and no pattern. The star
+rating is reported, not chosen.
+
+**Sounds.** Attacks are found per frequency band (< 200 Hz, < 1 kHz, < 5 kHz, above) with the
+attack detector (`perBand`, `requireRise`):
+- The same sound reported by several detectors in one band within 12 ms is one attack.
+- Attacks in different bands stay apart until their positions are known; pieces within 12 ms at
+  the same place (|Δx| < 0.15) are then one sound across bands.
+- A per-band noise gate keeps quiet-passage flicker out: a band attack must stand 12 dB over the
+  band's local floor and within 50 dB of the song's loudest moment.
+- A weak attack within 30 ms before a stronger one in the same band, whose own frequencies did not
+  rise 10 dB, is the zero-phase band filter's echo of that sound and is dropped.
+
+**Position.** In the window after the attack (up to 46 ms, shorter when the band attacks again
+sooner) against the same window before it:
+- Each FFT bin in the bands that rose counts by the energy it gained, at its left/right balance
+  after the attack. Where the bin already held a quarter of that energy (another sound at the same
+  frequency), the balance of what each channel gained is used instead.
+- Each bin's position is x = asin((R − L)/(R + L)) · 2/π, the equal-power pan law inverted.
+- An energy-weighted histogram of x has one peak per source. Separate peaks are simultaneous sounds
+  at different places: at least 0.3 apart, each over 20% of the new energy, with a dip between them.
+- A sound's position is the energy-weighted mean x of the bins within ±0.15 of its peak.
+
+**Lane.** The keyboard splits −1…1 into equal parts. The centre rule is fixed:
+- |x| < 0.05 is centred.
+- An odd key count puts centred sounds in the middle lane.
+- An even key count, which has no middle lane, puts them in the lane just left of the centre.
+- Mono audio (one channel, or two identical ones) centres every sound.
+
+Loaded stereo stems and separated parts keep both channels through to analysis. Nothing is mixed
+down to mono first.
+
+**Length.** A sound lasting at least **hold from** (100 ms by default) is a hold to its measured
+end; the length is never changed for playability. The end is first the band level: 10 dB under the
+sound's peak, or the next sound in its band. When other sounds are involved, the sound is followed
+on its own frequencies instead:
+- **Who is followed:**
+  - a sound whose band was cut by a later sound;
+  - a sound starting while an earlier sound in its band still rings;
+  - a sound struck again.
+- **Signature bins:** the FFT bins where the sound at least doubled the energy at its attack.
+  They are weighted by the sound's own left/right shares and followed every 10 ms in 46 ms windows.
+- **End:** the sound ends where the signature energy (median of three frames) falls 10 dB under
+  its strongest frame in the first 60 ms. It also ends when it is back to twice what those
+  frequencies held just before the sound.
+- **A later sound at nearly the same place** (|Δx| < 0.5) takes away the bins where it doubled the
+  energy. A later sound elsewhere is told apart by the channels.
+- **Struck again:** a later sound at the same place in the same band that raises the sound's own
+  frequencies by 1.5 dB or more, while bringing little elsewhere, struck the same pitch again. The
+  earlier sound ends there, and the later one is followed on its frequencies.
+- **Masked:** if what is left of the sound is under 20% of its energy, a later sound took over its
+  frequencies. The sound ends at that start, marked `masked` (not separable in the mix alone).
+
+**Measured.**
+- **Synthetic overlaps** (`npx tsx scripts/bench/vibe-bench.ts overlap`): 7 cases covering
+  - the same or another place and pitch;
+  - a louder or quieter later sound;
+  - a later sound that outlasts the first;
+  - a pitch struck again.
+
+  With the band level alone, the first sound ended 300–1,100 ms early and the second ran up to
+  800 ms late. Followed, both starts are within 6 ms and both ends within 15 ms in every case.
+  One limit remains: the same pitch on the other side at the same moment is placed at 0.4 instead
+  of 0.8, because the two waves interfere in the shared bins.
+- **Real music** (`scripts/bench/vibe-stem-bench.ts`): 8 MUSDB18-HQ test songs, 60 s excerpts.
+  - The reference is the sounds found on each isolated stem, with band-level ends. Stem sounds
+    under 10% of the mix's energy are left out, as inaudible in the mix.
+  - Following overlapping sounds moved early LN ends (mix end over 50 ms before the stem's) from
+    55.1% to 52.8% of 672 matched holds, and the median end error from −69 to −60 ms. Late ends
+    went from 33 to 50.
+  - Places marked `masked` (not separable in the mix) went from 72 to 43 per minute.
+  - Following every sustained sound, not just those in an overlap, cut early ends to 44%. But it
+    made 809 of 2,377 short stem sounds into holds over 100 ms too long, against 315: a sound's
+    bins also carry other instruments' sustained energy. So only overlaps are followed.
+  - The mix finds about a third of the sounds found on the separate stems (3,049 matched of 8,776).
+    Most misses are bass and accompaniment under drums and voice, which the mix alone does not
+    separate.
+
+**What ended a sound.** The preview's sound table says how each end was found:
+- `level`: the band fell 10 dB;
+- `own-bins`: followed through later sounds;
+- `masked`: struck again, or not separable;
+- `audio-end`.
+
+**Collisions.** Sounds are taken in a fixed order: time, then lane, position, band, source. A sound
+whose lane is still held, or already has a note at that millisecond, cannot be written in a valid
+`.osu`. It is listed with the sound that blocked it on the preview's **Collisions** track; nothing is
+moved or shortened.
+
+**Preview.** The preview's **Sounds** table lists every sound in the scope:
+- detected and written start;
+- end and how it was found;
+- left/right shares;
+- position and lane;
+- written, or blocked by what.
+
+Clicking a row, a collision or a timbre or density marker plays the mix from just before it.
 
 ### Editor workspaces: Compose, Timing & SV, Design & Replay
 
@@ -799,6 +947,84 @@ test/                    vitest: round trip, every key pair 1..18, tempo detecti
 | [BeatLearning](https://github.com/sedthh/BeatLearning) | osu!standard only | HF | — | no mania |
 
 Research for 4K also includes *Time-based Chart Partitioning* (AIIDE 2025) and *Mania Archetype*; DDC / GenéLive! (StepMania, Love Live!) and TaikoNation (Taiko) target other games.
+
+## Drum hits against annotated data
+
+How well do the attack detector (`attacks.ts`) and the kick/snare/hat/tom rules (`drumHit` in `musicmap.ts`) agree with human-annotated drums, and does a small learned classifier do better? `npx tsx scripts/bench/drum-bench.ts "<MDB Drums>/" --cache hits.json` measures it, `scripts/bench/train-drum-class.ts hits.json [--write]` fits and cross-validates the classifier.
+
+**Data.** [MDB Drums](https://github.com/CarlSouthall/MDBDrums) (Southall et al., ISMIR 2017): 23 MedleyDB tracks (all "Music Delta" stems, rock, jazz, country, reggae, metal...), with a drum-only mix and the full mix per track and 7994 annotated onsets in 6 classes: KD 1539, SD 2654, HH 2639, CY 1002, TT 90, OT 70. Licence CC BY-NC-SA 4.0: research use only; the audio and annotations are never committed, the bench reads a local clone. Audio is decoded to 22.05 kHz stereo (as the app does) and analysed with the app's settings (`detect: 'both'`, `timeFrom: 'band'`, `timePoint: 'slope'`).
+
+**Scoring.** A detected attack matches an annotation within 30 ms, one to one (closest pairs first). Onset P/R/F1 count every detection and annotation; timing error is detected minus annotated. Classes are scored on matched hits: KD, SD, HH, TT as kick, snare, hat, tom; cymbals (CY) count as "hat" (the app has no cymbal kind); OT is shown in the confusion but not scored. On the full mix every attack is classified, without the "is it a drum" gate of `partsFromMix`.
+
+**Split.** Leave-one-track-out: each track is classified by a model fitted on the other 22 (both its versions held out together). Artists cannot be kept apart: all 23 tracks are from the same label. The L2 strength (0.01) was fixed before the runs; a `--balance` variant (class-weighted) was tried and was worse on the mix (46.6 % accuracy), so the default is unweighted.
+
+### Onsets (same for rules and learned)
+
+| audio | precision | recall | F1 | median abs error | p90 abs error | median signed error |
+|---|---|---|---|---|---|---|
+| drum-only | 87.8 % | 76.8 % | 81.9 % | 5.0 ms | 12.4 ms | -4.5 ms |
+| full mix | 60.3 % | 71.3 % | 65.3 % | 5.2 ms | 19.6 ms | -3.4 ms |
+
+Per track, drum-only F1 runs from 69 % (Grunge) to 88 % (Disco), mix F1 from 45 % (Country1) to 82 % (SpeedMetal). Detections come about 4 ms before the annotation. In the mix the precision drops because other instruments' attacks count as false positives.
+
+### Classes (held-out tracks), 4 kinds, over matched KD/SD/HH/CY/TT hits
+
+| audio | classifier | accuracy | macro-F1 kick/snare/hat | F1 kick | snare | hat | tom |
+|---|---|---|---|---|---|---|---|
+| drum-only | rules | 24.4 % | 17.2 % | 0.0 | 40.8 | 10.9 | 4.6 |
+| drum-only | learned | **76.1 %** | **76.6 %** | 77.4 | 80.9 | 71.5 | 0.0 |
+| full mix | rules | 11.4 % | 10.1 % | 0.5 | 29.7 | 0.1 | 2.5 |
+| full mix | learned | **61.6 %** | **61.2 %** | 56.7 | 61.5 | 65.5 | 0.0 |
+
+Confusion, drum-only (rows: annotated, columns: predicted), rules then learned:
+
+| | kick | snare | hat | tom | | kick | snare | hat | tom |
+|---|---|---|---|---|---|---|---|---|---|
+| KD | 0 | 702 | 0 | 454 | | 1085 | 25 | 45 | 1 |
+| SD | 0 | 1290 | 0 | 921 | | 82 | 1944 | 176 | 9 |
+| HH | 0 | 1663 | 49 | 222 | | 314 | 475 | 1145 | 0 |
+| CY | 0 | 434 | 102 | 162 | | 161 | 89 | 445 | 3 |
+| TT | 0 | 29 | 0 | 43 | | 7 | 63 | 2 | 0 |
+
+The rules were written for separated stems and do not transfer: in the hits inspected, a kick's spectral centroid after the attack is about 2-4 kHz (the beater click), not under 600 Hz, so a kick is never called a kick (it becomes a tom when its low thump reads as pitched, f0 about 55 Hz, otherwise a snare), and most hats fall through to "snare" because their treble is not 12 dB above the body. The learned classifier (`src/automap/drumclass.ts`, softmax regression on 24 features of `Attack` and `Timbre`: band levels relative to the loudest band, band rises, centroids, flatness, rise and sustain times, hardness, attack time, tilt, harmonicity, decay) separates kick from the rest well and confuses hat with snare and cymbals with hats. Toms (90 annotations) are too few to learn and are never predicted: `drumHit` should keep its tom rule or toms be dropped. Weights are in `src/automap/drum-model.json` (fitted on all 23 tracks); `classifyDrum(a, t)` is not wired into `musicmap.ts`.
+
+Limits: 23 tracks of one label and one drum-recording style, so the absolute numbers are optimistic for other music; no rule thresholds were re-tuned, so "rules" means the shipped rules only; the full-mix numbers skip the drum gate; onset recall is capped by what `detectAttacks` finds (23 % of annotated hits are missed even in the drum-only audio).
+
+### Independent Strict Vibe Mapping v2 (`src/vibe/`)
+
+To eliminate legacy coupling with `attacks.ts`, sample-rate-dependent fixed FFT lengths (`N = 1024/2048`), band-level premature LN cutoffs, and whole-mix panning bleed, `src/vibe/` implements a completely independent 7-stage strict pipeline (with legacy `src/automap/vibemapping.ts` kept intact for A/B comparison):
+
+1. **Audio loading & stereo timebase (`SourceInfo`)**: Preserves original L/R channels and records SHA-256 hash, original & analysis sample rates, duration, decode/resample provenance, decode delay, and explicit offset.
+2. **Sample-rate-invariant spectral analysis (`src/vibe/spectra.ts`)**: Window (`WIN_MS = 46.4 ms`) and hop (`HOP_MS = 5 ms`) are defined in milliseconds. Every FFT power bin is Parseval-normalized by `2 / (N * sum(w[i]^2))`, and energy is integrated over fixed Hz main-lobe half-widths (`±26 Hz`) capped at `min(10.5 kHz, 0.46 * rate)`. Onsets are refined to sub-millisecond precision using continuous-frequency 8 ms Hann heterodyning on top unmasked partials.
+3. **Per-event detection, stereo demixing & tracking (`src/vibe/engine.ts`)**:
+   - Detects new spectral energy on total L+R and on L and R channels independently (allowing same-pitch different-pan overlaps to trigger cleanly even when total L+R rises < 6 dB).
+   - Suppresses vibrato/chorus jitter using moving-bin neighbors (`post < 0.85 * pre`) so stationary ringing harmonics never mask new neighboring pitches.
+   - Estimates per-peak pan on already-occupied bins via amplitude-difference gain `max(0, sqrt(p) - sqrt(q))^2`, eliminating coherent cross-term pan bias (reducing `same pitch, other place` pan error from 0.40 in v1 to ≤ 0.01 in v2).
+   - Groups spectral peaks per stereo pan using a bounded harmonic sieve (`n <= 12`, `|p / f0 - n| <= min(0.18, n * 0.032)`) preceded by a broadband inverse-participation-ratio guard (`nEff >= 7.5`, `top.e < 0.16 * remTotal`) so broadband percussive bursts (snares, hats, claps) stay intact as a single unpitched event rather than shattering into spurious harmonic slices.
+   - Merges staggered harmonic partials (`1..4x` within 75 cents) emerging within the same attack window at the same pan, and upgrades pan estimates cleanly as the sliding window fills the onset body (achieving `F1 = 1.000`, `0` lane errors, and `panMax <= 0.002` across 22.05 / 44.1 / 48 kHz + mono + extended synthetic suites).
+   - Tracks simultaneous same-pitch different-pan sounds via exact 2×2 non-negative stereo power demixing, detects same-pitch re-articulations (`restruck`) on active sounds (with 1 ms `.osu` boundary separation), and classifies acoustic termination into `decay`, `release`, `reverb-tail`, `restruck`, `taken-over`, or `audio-end`.
+   - Distinguishes `mono`, `true-center`, `low-confidence`, and `off-center` stereo events explicitly, and enforces `LoopGuard` / `MAX_LIVE` / `MAX_CANDIDATES` safety bounds.
+   - **Acoustic-artifact separation (beat nulls, strike partials).** Two partials a few Hz apart inside one ±26 Hz lobe (layered/detuned sub-bass, chorus unisons, closely spaced room modes) interfere: their summed power dips by 10–20 dB once per beat period, which used to end the hold at every null and re-open a new same-lane note on the next rise. Each dip is now measured on the sound's own tracked lobes: an interference null is a slow, symmetric V (10–90 % fall and rise each `>= 34 ms`, asymmetry `<= 2.6x`, neighbouring maxima within ±6 dB, dip `>= 6 dB`), whereas a new strike rises within one analysis window (~20 ms 10–90 %) after a slower decay. Pitched sounds that "end" are followed for up to 350 ms; if the energy returns as a beat-null V they are revived and held through. A post pass re-joins same-pitch/same-place pairs (and re-emerging upper harmonics of a still-sounding note) split at such a null. Below ~104 Hz pitch equality also accepts two estimates inside one tracked lobe (`|Δf| < 26 Hz`), since a 46.4 ms window cannot resolve them (75 cents at 47.6 Hz is only 2 Hz). Short (`<= 80 ms`) pitched components that start within 2.5 ms of, at the same pan as (`|Δpan| <= 0.05`), and at least 6 dB under a longer harmonic body, and that lie above `1.5 f0` off its harmonic series, are absorbed as inharmonic strike partials of that body. No beat grid, tempo, pattern prior, LN shortening or pan override is involved; holds are only ever extended to a measured continuation. Measured on `npx tsx scripts/bench/vibe-bench.ts artifacts` (`scripts/bench/vibe-artifacts.ts`).
+4. **Extended musical analysis (`src/vibe/analysis.ts`)**: Purely descriptive read-only stage computing heuristic instrument/role labels with confidence, contrast-preserving dynamic floor/peak/range, and 4 s segment mood/energy with explicit uncertainty. Never mutates strict note timestamps, durations, or lanes.
+5. **Strict sound-direction lane map & deterministic collision handling (`src/vibe/chart.ts`)**: Maps `[-1, 1]` evenly across `0 .. (K-1)` with documented fixed centre rules (`odd-middle-even-left` default, optional `odd-middle-even-right`). Collided events are logged in `trace.collisions` with blocking note/LN and `selectionRule = "earliest-start-then-lane-then-pan-then-id"`; no note is moved and no LN is shortened. Star Rating Rebirth is computed post-hoc as a readout only.
+6. **Lossless `.osu` export, CLI (`maniamap vibe`), & round-trip verification (`verifyVibeExportRoundTrip`)**: Strictly separates acoustic analysis error from serialization/export error, verifying exact integer-ms match and zero shortened LNs across 1K–18K. Available headlessly via `maniamap vibe <song> --keys N [--rate 22050|44100|48000] [--hold-from 100] [--centre left|right] [--trace out.json] [-o out.osz|.osu]`.
+7. **Compose Workbench synced comparison & diagnostics (`src/ui/compose.ts`, `previewtimeline.ts`)**: Synced playback/seek/loop between Strict v2, Previous Vibe v1, and Ranked/Instruments, quick-jump markers (`3:25.17`, `3:46.00`), onset/LN/lane diff view, musical analysis track, per-event inspector, and full `VibeTrace` JSON export.
+
+**Hard independence guarantee:** Static tests in `test/vibe2.test.ts` verify `src/vibe/*` never imports `learnedlanes`, `lane-model.json`, `vibemapping`, `attacks`, `sounddriven`, `musicchart`, or `src/ai/*`.
+
+### Standalone Mathematical Feel-Scoring Module (`src/analysis/feelmodel.ts`, `src/analysis/feel.ts`, `maniamap feel`)
+
+Completely decoupled from strict Vibe Mapping and chart generation, `scoreFeel(map)` evaluates any 1K–18K chart standalone (and via CLI `maniamap feel <chart.osu|.osz> [--osr replay.osr] [--json]`):
+
+- **Zero manual feel labels:** Derives objective rhythmic prominence ("strong/weak" weighting $w_i$) directly from inter-key intervals ($\Delta t$), local median IOI ratio, chord density, and rhythmic transitions.
+- **Fine-grained biomechanical state model:** Assigns columns anatomically to left/right hands and fingers (dynamic lowest-fatigue hand assignment for odd-K center thumb) and tracks 12 dimensionless features: same-finger jack strain with exponential recovery ($\tau = 240\text{ ms}$), micro-jack rate ($\Delta t < 95\text{ ms}$), anchor & burst-to-LN load, cross-hand alternation flow, adjacent-finger roll/trill fluidity, multi-K awkward stretches & 3+ same-hand chords, windowed L/R hand imbalance, LN hold finger-independence interference, staggered LN release interference (12–75 ms same-hand offset), IOI-weighted transition smoothness, rhythmic coherence, and 95th-percentile peak fatigue spike.
+- **4K vs. multi-K structural awareness:** Smooth tightness factor $\kappa(K) = (1 + \exp((K - 5.5)/1.2))^{-1}$ ($\kappa(4) \approx 0.78$, $\kappa(7) \approx 0.22$, $\kappa(10) \approx 0.02$) weights 4K jack/anchor/burst-to-LN tightness higher while weighting multi-K finger stretches and 3+ same-hand chords higher on 7K/10K+.
+- **Single universal parameter vector (`FeelModelParams` in `src/analysis/feel-params.json`):** Trained from pure random initialization (`seed = 42`, zero manual labels, zero external weights) via self-supervised Bradley-Terry pairwise ranking (`scripts/bench/train-feel-model.ts`) contrasting clean multi-K reference charts (and optional `.osr` high-accuracy replay segments via `src/tools/osr.ts`) against 5 structure-corrupting negatives (`column-shuffle`, `micro-jack-inject`, `broken-alternation`, `staggered-ln`, `awkward-stretch`), strictly grouped by song/recording/mapper (held-out validation: 98.3% pairwise accuracy, 0.965 AUC).
+
+### Loop & OOM Safety Guards (`src/core/guard.ts`) and Ranked SQL Corpus Track (`scripts/bench/prepare-lane-corpus.py`)
+
+- `LoopGuard` enforces `maxIterations`, wall-clock `maxMs`, soft heap memory cap, and convergence guards across iterative search/refinement loops (`target.ts`, `ai/bestof.ts`, `sounddriven.ts`, `musicchart.ts`, `difficultyfit.ts`, `vibe/engine.ts`), always returning the best candidate found so far upon hitting a cap. `safeFoldBpm` and bounded guards also eliminate non-positive/NaN infinite-loop hazards in `analysis.ts`, `timingfix.ts`, `tempomap.ts`, `phrases.ts`, and `percussive.ts`.
+- As a separate non-blocking track for the 3,000-chart Ranked lane corpus, `scripts/bench/prepare-lane-corpus.py` implements a character-level SQL state-machine parser handling `CREATE TABLE` schema mapping, single/double quotes, backslash and doubled-quote escapes, binary/hex literals (`0x...`, `X'...'`, `_binary '...'`), and structured rejection logging (`--rejected-log`, verified by `--self-test`).
 
 ## Related projects worth studying
 

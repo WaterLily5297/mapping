@@ -21,13 +21,19 @@ import { SYNC_LEAD_MS } from '../automap/sounddriven';
 import { songSections, suggestPriority, type SongSection } from '../automap/songmap';
 import { feelOf } from '../analysis/feel';
 import { PATTERN_INFO } from '../analysis/patterns';
-import { parseOsu, getKeys, type Note, type Beatmap } from '../core/beatmap';
+import { parseOsu, getKeys, writeOsu, cloneBeatmap, osuFileName, type Note, type Beatmap } from '../core/beatmap';
 import { redLines } from '../core/timing';
 import { mergeRange } from '../tools/timingedit';
 import type { SongTrack } from './sourcespanel';
-import { tensionAt, windowAt, type MusicMap, type PartInput, type SuspectedPitchJump } from '../automap/musicmap';
+import { tensionAt, windowAt, type MusicMap, type PartInput } from '../automap/musicmap';
 import { musicRole } from '../automap/musicchart';
+import { hasLaneModel } from '../automap/learnedlanes';
+import type { ComposeOptions } from './composeworker';
 import { drawPreviewTimeline } from './previewtimeline';
+import { setupWorkbench } from './workbench';
+import { forkPlayableDraft, playabilityIssues, type DraftResult } from '../analysis/playabledraft';
+import type { VibeResult, VibeSound } from '../automap/vibemapping';
+import type { CentreRule, VibeInput, VibeTrace } from '../vibe';
 
 export interface ComposeDeps {
   editor: Editor;
@@ -144,6 +150,91 @@ export function initCompose(d: ComposeDeps) {
   };
 
   const instruments = $<HTMLInputElement>('gen-instruments');
+  const learnedLanes = $<HTMLInputElement>('gen-learned-lanes');
+  const vibeBox = $<HTMLInputElement>('gen-vibe');
+  const showLaneOption = () => { $('gen-learned-wrap').hidden = !instruments.checked || vibeBox.checked || !hasLaneModel(getKeys(ed.map)); };
+
+  // Vibe Mapping: every sound, its own millisecond and length, the lane of its stereo position
+  let vibeSent = '';
+  let vibe2Sent = '';
+  type VibeReply = { osu: string; stars: number; report: VibeResult['report']; sounds: VibeSound[] };
+  type Vibe2Reply = { osu: string; stars: number; trace: VibeTrace };
+  const vibeEngineChoice = () => ($<HTMLSelectElement>('gen-vibe-engine')?.value === 'v1' ? 'v1' : 'v2') as 'v1' | 'v2';
+  const vibeCentreRule = () => ($<HTMLSelectElement>('gen-vibe-centre')?.value === 'odd-middle-even-right' ? 'odd-middle-even-right' : 'odd-middle-even-left') as CentreRule;
+
+  const vibeSources = () => {
+    if ($<HTMLSelectElement>('gen-vibe-from').value === 'stems') {
+      const stems = d.sources.tracks().filter((t) => t.analysis && !excludedStems.has(t));
+      if (stems.length) return {
+        key: stems.map((t) => `${t.name}:${t.analysis!.pcm.length}:${t.analysis!.left ? 2 : 1}`).join(','),
+        audio: stems.map((t) => ({ name: t.name, pcm: t.analysis!.pcm, rate: t.analysis!.rate, left: t.analysis!.left, right: t.analysis!.right })),
+        v2Inputs: stems.map((t): VibeInput => ({
+          name: t.name,
+          rate: t.analysis!.rate,
+          left: t.analysis!.left ?? t.analysis!.pcm,
+          right: t.analysis!.right ?? null,
+          info: { kind: t.analysis!.source === 'stem' ? 'recorded-stem' : 'separated-stem', decode: `WebAudio stem ${t.analysis!.rate} Hz`, decodeDelayMs: 0, offsetMs: 0 },
+        })),
+      };
+      d.status('No stems are included in the mixer: using the mix.');
+    }
+    const L = d.audio.stereo?.[0] ?? d.audio.samples!;
+    const R = d.audio.stereo?.[1] ?? null;
+    return {
+      key: 'mix',
+      audio: [{ name: 'mix', pcm: d.audio.samples!, rate: 22050, left: d.audio.stereo?.[0], right: d.audio.stereo?.[1] }],
+      v2Inputs: [{
+        name: d.audio.fileName || 'mix',
+        rate: 22050,
+        left: L,
+        right: R,
+        info: {
+          sha256: d.audio.sha256 || undefined,
+          originalSampleRate: d.audio.originalSampleRate,
+          decode: d.audio.decodeInfo,
+          decodeDelayMs: d.audio.decodeDelayMs,
+          offsetMs: 0,
+          kind: 'mix',
+        },
+      }] as VibeInput[],
+    };
+  };
+
+  const runVibeV1 = async (sc: { lo: number; hi: number }): Promise<VibeReply> => {
+    const src = vibeSources(), sens = Number($<HTMLInputElement>('gen-sens').value);
+    const key = `${songKey()}|${sens}|${src.key}`;
+    const msg = {
+      type: 'vibe', key, sensitivity: sens,
+      opts: { keys: getKeys(ed.map), holdFromMs: Number($<HTMLInputElement>('gen-vibe-hold').value) || 100, range: sc, timing: redLines(ed.map).map((r) => ({ time: r.time, beatLength: r.beatLength, meter: r.meter })) },
+    };
+    if (vibeSent !== key) d.status('Finding every sound (Previous Vibe v1)…');
+    let r: VibeReply;
+    try { r = await call<VibeReply>(vibeSent === key ? msg : { ...msg, audio: src.audio }); }
+    catch (e) { if ((e as Error).message !== 'need-audio') throw e; r = await call<VibeReply>({ ...msg, audio: src.audio }); }
+    vibeSent = key;
+    return r;
+  };
+
+  const runVibeV2 = async (sc: { lo: number; hi: number }): Promise<Vibe2Reply> => {
+    const src = vibeSources();
+    const key = `${songKey()}|v2|${src.key}`;
+    const msg = {
+      type: 'vibe2', key, endDropDb: 10,
+      opts: {
+        keys: getKeys(ed.map),
+        holdFromMs: Number($<HTMLInputElement>('gen-vibe-hold').value) || 100,
+        centreRule: vibeCentreRule(),
+        range: sc,
+        timing: redLines(ed.map).map((r) => ({ time: r.time, beatLength: r.beatLength, meter: r.meter })),
+      },
+    };
+    if (vibe2Sent !== key) d.status('Analysing every sound independently (Strict Vibe Mapping v2)…');
+    let r: Vibe2Reply;
+    try { r = await call<Vibe2Reply>(vibe2Sent === key ? msg : { ...msg, inputs: src.v2Inputs }); }
+    catch (e) { if ((e as Error).message !== 'need-audio') throw e; r = await call<Vibe2Reply>({ ...msg, inputs: src.v2Inputs }); }
+    vibe2Sent = key;
+    return r;
+  };
   const findMusic = async (): Promise<boolean> => {
     const pcm = d.audio.samples;
     if (!pcm) { d.status('Open the song\'s audio first.'); return false; }
@@ -342,56 +433,323 @@ export function initCompose(d: ComposeDeps) {
   }));
 
   // ------------------------------------------------------------------ generation
-  const options = (sc: { lo: number; hi: number }): SoundDrivenOptions => ({
+  const options = (sc: { lo: number; hi: number }): ComposeOptions => ({
     keys: getKeys(ed.map),
     stars: Number($<HTMLInputElement>('gen-stars').value) || 4,
     holds: Number($<HTMLInputElement>('gen-holds').value),
+    learnedLanes: learnedLanes.checked,
     timing: redLines(ed.map).map((r) => ({ time: r.time, beatLength: r.beatLength, meter: r.meter })),
     weights: { attack: Number($<HTMLInputElement>('gen-wa').value), timbre: Number($<HTMLInputElement>('gen-wt').value), voice: Number($<HTMLInputElement>('gen-wv').value) },
     voiceRegions: d.sources.voiceRegions(),
     priority: state.marks,
     range: sc,
   });
-  type GenResult = { instruments: boolean; name: string; osu: string; stars: number; report: { chosen: number; directionKept: number; directionSteps: number; moved: number; dropped: number }; notes?: Note[] };
-  const generate = async (sc: { lo: number; hi: number }, variants?: { name: string; patch: Partial<SoundDrivenOptions> }[]) => {
-    const useMusic = instruments.checked;
+  type GenResult = {
+    instruments: boolean; name: string; osu: string; stars: number; notes?: Note[];
+    report: { chosen: number; directionKept: number; directionSteps: number; moved: number; dropped: number };
+    /** Previous Vibe Mapping v1 */
+    vibe?: { report: VibeResult['report']; sounds: VibeSound[] };
+    /** New Independent Strict Vibe Mapping v2 */
+    vibe2?: { trace: VibeTrace };
+    /** True for strict Vibe Mapping modes (never mutated by normal-mode auto-fixes/sync lead) */
+    strict?: boolean;
+    /** Playable draft forked from a Strict v2 preview (NOT strict; Strict v2 stays as generated) */
+    draft?: DraftResult & { from: VibeTrace };
+  };
+  type Generated = GenResult & { notes: Note[]; keys: number; targetStars: number; music: MusicMap | null; lead: number };
+
+  const buildVibeV2Generated = (r: Vibe2Reply, keys: number, sc: { lo: number; hi: number }): Generated => {
+    const s = r.trace.summary;
+    return {
+      name: 'Strict Vibe v2', instruments: true, strict: true, osu: r.osu, stars: r.stars, keys, targetStars: r.stars, music, lead: 0,
+      report: { chosen: s.written, directionKept: 0, directionSteps: 0, moved: 0, dropped: s.blocked },
+      vibe2: { trace: r.trace },
+      notes: parseOsu(r.osu).notes.filter((n) => n.time >= Math.round(sc.lo) && n.time <= Math.ceil(sc.hi) + 1),
+    };
+  };
+
+  const buildVibeV1Generated = (r: VibeReply, keys: number, sc: { lo: number; hi: number }): Generated => ({
+    name: 'Previous Vibe v1', instruments: true, strict: true, osu: r.osu, stars: r.stars, keys, targetStars: r.stars, music, lead: 0,
+    report: { chosen: r.report.notes, directionKept: 0, directionSteps: 0, moved: 0, dropped: r.report.collisions },
+    vibe: { report: r.report, sounds: r.sounds },
+    notes: parseOsu(r.osu).notes.filter((n) => n.time >= Math.round(sc.lo) && n.time <= Math.ceil(sc.hi) + 1),
+  });
+
+  const generate = async (sc: { lo: number; hi: number }, variants?: { name: string; patch: Partial<SoundDrivenOptions> }[]): Promise<Generated[] | null> => {
     const audio = d.audio.samples;
+    if (vibeBox.checked) {
+      if (!audio) { d.status('Open the song\'s audio first.'); return null; }
+      const keys = getKeys(ed.map);
+      if (vibeEngineChoice() === 'v1') {
+        const r = await runVibeV1(sc);
+        await findMusic().catch(() => false);
+        if (d.audio.samples !== audio || !vibeBox.checked || keys !== getKeys(ed.map)) return null;
+        d.status(`Previous Vibe v1: ${r.report.notes} notes from ${r.report.sounds} sounds${r.report.collisions ? `, ${r.report.collisions} collision${r.report.collisions === 1 ? '' : 's'} shown on the preview timeline` : ''}.`);
+        return [buildVibeV1Generated(r, keys, sc)];
+      }
+      const r = await runVibeV2(sc);
+      await findMusic().catch(() => false);
+      if (d.audio.samples !== audio || !vibeBox.checked || keys !== getKeys(ed.map)) return null;
+      const s = r.trace.summary;
+      d.status(`Strict Vibe v2: ${s.written} notes from ${s.events} sounds${s.blocked ? `, ${s.blocked} collision${s.blocked === 1 ? '' : 's'} shown on the preview timeline` : ''}${r.trace.exportVerification.ok ? ' · round-trip ok' : ' · round-trip warning'}.`);
+      return [buildVibeV2Generated(r, keys, sc)];
+    }
+    const useMusic = instruments.checked;
     if (!(await (useMusic ? findMusic() : findSounds())) || d.audio.samples !== audio) return null;
     const currentMusic = music;
     const opts = options(sc);
     const r = await call<{ results: GenResult[] }>({ type: 'generate', instruments: useMusic, opts, variants });
-    if (d.audio.samples !== audio || instruments.checked !== useMusic || (useMusic && currentMusic !== music)) return null;
-    return r.results.map((x) => ({ ...x, instruments: useMusic, keys: opts.keys, targetStars: opts.stars, jumps: useMusic ? currentMusic?.suspectedJumps : undefined, notes: parseOsu(x.osu).notes.filter((n) => n.time >= Math.round(sc.lo + SYNC_LEAD_MS) && n.time <= sc.hi) }));
+    if (d.audio.samples !== audio || instruments.checked !== useMusic || opts.keys !== getKeys(ed.map)
+      || (useMusic && (currentMusic !== music || opts.learnedLanes !== learnedLanes.checked))) return null;
+    return r.results.map((x) => ({ ...x, instruments: useMusic, keys: opts.keys, targetStars: opts.stars, music: useMusic ? currentMusic : null, lead: SYNC_LEAD_MS, notes: parseOsu(x.osu).notes.filter((n) => n.time >= Math.round(sc.lo + SYNC_LEAD_MS) && n.time <= sc.hi) }));
   };
-  const apply = (notes: Note[], sc: { lo: number; hi: number }, label: string, exactHolds: boolean) => {
+
+  const apply = (notes: Note[], sc: { lo: number; hi: number }, label: string, exactHolds: boolean, lead = SYNC_LEAD_MS, strict = false) => {
+    // Strict mode on whole-song scope replaces chart notes losslessly without mergeRange ever dropping/shortening LNs.
+    const wholeSong = strict && sc.lo <= 1 && sc.hi >= (d.audio.durationMs || sc.hi) - 5;
+    if (wholeSong) {
+      const next: Beatmap = { ...ed.map, notes: notes.map((n) => ({ ...n })) };
+      ed.commit(next, `${label}: ${notes.length} strict notes applied losslessly. Ctrl+Z undoes it.`);
+      ed.ghostNotes = [];
+      return;
+    }
     const gen: Beatmap = { ...ed.map, notes } as Beatmap;
-    const r = mergeRange(ed.map, gen, Math.round(sc.lo + SYNC_LEAD_MS), Math.round(sc.hi), 4, { exactHolds });
+    const r = mergeRange(ed.map, gen, Math.round(sc.lo + (strict ? 0 : lead)), Math.round(sc.hi), 4, { exactHolds: exactHolds || strict });
     ed.commit(r.map, `${label}: ${r.added} notes from the song's sounds${r.removed ? `, ${r.removed} replaced` : ''}${r.dropped ? `, ${r.dropped} left out where notes stay` : ''}. Ctrl+Z undoes it.`);
     ed.ghostNotes = [];
   };
+
   const timeline = $('gen-timeline');
-  let preview: { notes: Note[]; sc: { lo: number; hi: number }; instruments: boolean } | null = null;
+  let preview: { notes: Note[]; sc: { lo: number; hi: number }; instruments: boolean; lead: number; strict?: boolean; trace?: VibeTrace } | null = null;
+  type CompareKey = 'v2' | 'v1' | 'ranked' | 'draft';
+  let compareSlot: { v2?: Generated; v1?: Generated; ranked?: Generated; draft?: Generated; active: CompareKey } = { active: 'v2' };
+  const workbench = setupWorkbench({ audio: d.audio, seek: (ms) => ed.seek(ms), fmtTime: d.fmtTime, status: d.status });
   let previewRequest = 0;
+
   const clearPreview = () => {
     previewRequest++;
     if (preview) $('gen-note').textContent = '';
     preview = scope = null;
+    compareSlot = { active: 'v2' };
     ed.ghostNotes = [];
     timeline.hidden = true;
     timeline.style.setProperty('--preview-cursor-visible', 'hidden');
+    const ds = $('vibe-diff-summary'); if (ds) ds.hidden = true;
+    const dl = $('vibe-diff-list'); if (dl) { dl.hidden = true; dl.replaceChildren(); }
+    workbench.clear();
+    $('vibe-cmp-draft').hidden = true;
+    $('draft-save').hidden = true;
+    $('draft-note').textContent = '';
+    $('draft-log').hidden = true;
+    $('draft-log').replaceChildren();
   };
-  const describe = (x: GenResult) => `${x.notes?.length ?? 0} notes (★ ${x.stars.toFixed(2)} for these notes alone), direction kept ${x.report.directionSteps ? Math.round((x.report.directionKept / x.report.directionSteps) * 100) : 100}%`;
-  const showPreview = (r: GenResult & { notes: Note[]; keys: number; targetStars: number; jumps?: SuspectedPitchJump[] }, sc: { lo: number; hi: number }) => {
-    preview = { notes: r.notes, sc, instruments: r.instruments };
+
+  const describeVibe2 = (tr: VibeTrace) => {
+    const s = tr.summary, K = s.perLane.length;
+    const centre = K % 2 ? `lane ${(K + 1) / 2}` : tr.settings.centreRule === 'odd-middle-even-right' ? `lane ${K / 2 + 1}, right of centre` : `lane ${K / 2}, left of centre`;
+    const pctC = s.events ? Math.round((s.centred / s.events) * 100) : 0;
+    return `${s.written} notes from ${s.events} sounds (★ ${tr.stars.toFixed(2)}, readout only), ${s.holds} holds; `
+      + `${s.centred} centred (${pctC}%, ${s.trueCentred} true-center, ${s.lowConfidencePan} low-conf) → ${centre}${s.mono ? ' [MONO]' : ''}; `
+      + `${s.blocked ? `${s.blocked} collision${s.blocked === 1 ? '' : 's'} logged` : 'no collisions'}`;
+  };
+  const describeDraft = (x: NonNullable<GenResult['draft']>) => {
+    const s = x.stats;
+    return `Playable draft (NOT strict; forked from Strict v2, which stays as generated): ${s.draftNotes} notes from ${s.strictNotes} Strict notes; `
+      + `${s['jack-moved']} jacks moved, ${s['jack-dropped']} left out, ${s['release-shortened']} holds shortened, ${s['hold-to-tap']} holds to taps`
+      + `${s['blocked-rehomed'] + s['blocked-skipped'] ? `, ${s['blocked-rehomed']} collided sounds placed (${s['blocked-skipped']} without a free lane)` : ''}`;
+  };
+  const describe = (x: GenResult) => x.draft ? describeDraft(x.draft) : x.vibe2 ? describeVibe2(x.vibe2.trace) : x.vibe ? describeVibe(x.vibe.report, x.notes?.length ?? 0, x.stars) : `${x.notes?.length ?? 0} notes (★ ${x.stars.toFixed(2)} for these notes alone), direction kept ${x.report.directionSteps ? Math.round((x.report.directionKept / x.report.directionSteps) * 100) : 100}%`;
+  const describeVibe = (s: VibeResult['report'], notes: number, stars: number) => {
+    const K = s.perLane.length;
+    const centre = K % 2 ? `lane ${(K + 1) / 2}` : `lane ${K / 2}, left of the centre (no middle lane in ${K}K)`;
+    return `${notes} notes from ${s.sounds} sounds (★ ${stars.toFixed(2)}, not targeted), ${s.holds} holds at their measured length; `
+      + `${s.centred} centred → ${centre}${s.mono ? '. Mono audio: no stereo position, so every sound is centred' : ''}; `
+      + `${s.collisions ? `${s.collisions} sound${s.collisions === 1 ? '' : 's'} not written: ${s.collisions === 1 ? 'its' : 'their'} lane was still taken (Collisions on the timeline)` : 'no collisions'}`;
+  };
+
+  /** Compute onset/end/lane diff between two generated previews on the same scope. */
+  const renderCompareDiff = (a: Generated, b: Generated) => {
+    const ds = $('vibe-diff-summary'), dl = $('vibe-diff-list');
+    if (!ds || !dl) return;
+    let matched = 0, laneDiffs = 0, lnDiffs = 0;
+    const rows: { t: number; text: string }[] = [];
+    const usedB = new Set<number>();
+    for (const na of a.notes) {
+      // nearest start within 25 ms; at equal distance the same lane wins, so unchanged chords match themselves
+      let best = -1, bestCost = Infinity;
+      for (let j = 0; j < b.notes.length; j++) {
+        if (usedB.has(j)) continue;
+        const dt = Math.abs(b.notes[j].time - na.time);
+        if (dt > 25) continue;
+        const cost = dt * 2 + (b.notes[j].column === na.column ? 0 : 1);
+        if (cost < bestCost) { bestCost = cost; best = j; }
+      }
+      if (best < 0) continue;
+      usedB.add(best);
+      matched++;
+      const nb = b.notes[best];
+      if (na.column !== nb.column) {
+        laneDiffs++;
+        if (rows.length < 120) rows.push({ t: na.time, text: `${d.fmtTime(na.time)} · lane ${na.column + 1} → ${nb.column + 1} (Δt=${nb.time - na.time}ms)` });
+      }
+      if (na.endTime !== undefined && nb.endTime !== undefined && Math.abs(na.endTime - nb.endTime) >= 40) {
+        lnDiffs++;
+        const dLen = (nb.endTime - nb.time) - (na.endTime - na.time);
+        if (rows.length < 120) rows.push({ t: na.time, text: `${d.fmtTime(na.time)} · LN len Δ ${dLen >= 0 ? '+' : ''}${dLen} ms (col ${na.column + 1})` });
+      }
+    }
+    const holdsA = a.notes.filter((n) => n.endTime !== undefined).length;
+    const holdsB = b.notes.filter((n) => n.endTime !== undefined).length;
+    ds.textContent = `Diff (${a.name} vs ${b.name}): notes ${a.notes.length} vs ${b.notes.length} · holds ${holdsA} vs ${holdsB} · matched ${matched} · lane diffs ${laneDiffs} · LN end diffs (>=40ms) ${lnDiffs}`;
+    ds.hidden = false;
+    dl.replaceChildren(...rows.map((r) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = r.text;
+      btn.addEventListener('click', () => { ed.seek(Math.max(0, r.t - 200)); });
+      return btn;
+    }));
+    dl.hidden = rows.length === 0;
+  };
+
+  const updateCompareButtons = () => {
+    for (const [id, k] of [['vibe-cmp-v2', 'v2'], ['vibe-cmp-v1', 'v1'], ['vibe-cmp-ranked', 'ranked'], ['vibe-cmp-draft', 'draft']] as const) {
+      const el = $(id);
+      if (el) el.classList.toggle('on', compareSlot.active === k);
+    }
+  };
+
+  const showPreview = (r: Generated, sc: { lo: number; hi: number }) => {
+    const trace = r.vibe2?.trace ?? r.draft?.from;
+    preview = { notes: r.notes, sc, instruments: r.instruments, lead: r.lead, strict: r.strict, trace };
     scope = sc;
     ed.ghostNotes = r.notes;
+    if (r.draft) { compareSlot.draft = r; compareSlot.active = 'draft'; }
+    else if (r.vibe2) { compareSlot.v2 = r; compareSlot.active = 'v2'; }
+    else if (r.vibe) { compareSlot.v1 = r; compareSlot.active = 'v1'; }
+    else { compareSlot.ranked = r; compareSlot.active = 'ranked'; }
+    updateCompareButtons();
     $('gen-note').textContent = `Preview ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}: ${describe(r)}. Outlined in the lanes; Regenerate puts it in.`;
-    drawPreviewTimeline(timeline, sc, r.notes, r.keys, r.targetStars, r.jumps, d.fmtTime, (time) => {
+    drawPreviewTimeline(timeline, sc, r.notes, r.keys, r.targetStars, r.music, d.fmtTime, (time) => {
       ed.seek(Math.max(0, time));
       if (!d.audio.playing) void d.audio.toggle().catch((err: Error) => d.status(err.message));
-    });
+    }, r.vibe?.sounds, trace, (ev) => workbench.selectEvent(ev));
+    workbench.setPreview(sc, trace ?? null, r.keys);
+    $('vibe-cmp-draft').hidden = !compareSlot.draft;
+    $('draft-save').hidden = !compareSlot.draft;
+    const j325 = $('vibe-jump-325'), j346 = $('vibe-jump-346'), expBtn = $('vibe-export-json');
+    if (j325) j325.hidden = (d.audio.durationMs || 0) < 205170;
+    if (j346) j346.hidden = (d.audio.durationMs || 0) < 226000;
+    if (expBtn) expBtn.hidden = !r.vibe2?.trace;
     drawBar();
   };
+
+  const switchCompare = async (target: CompareKey) => {
+    const sc = preview?.sc ?? scopeFor($<HTMLSelectElement>('gen-scope').value);
+    if (!sc || !d.audio.samples) return;
+    const base = compareSlot.v2 ?? compareSlot.v1 ?? compareSlot.ranked;
+    try {
+      let chosen = compareSlot[target];
+      if (!chosen && target === 'draft') return;
+      if (!chosen) {
+        const keys = getKeys(ed.map);
+        if (target === 'v2') chosen = buildVibeV2Generated(await runVibeV2(sc), keys, sc);
+        else if (target === 'v1') chosen = buildVibeV1Generated(await runVibeV1(sc), keys, sc);
+        else {
+          if (!(await findMusic())) return;
+          const opts = { ...options(sc), learnedLanes: hasLaneModel(keys) };
+          const r = await call<{ results: GenResult[] }>({ type: 'generate', instruments: true, opts });
+          const x = r.results[0];
+          chosen = { ...x, name: 'Ranked / Instruments', instruments: true, keys, targetStars: opts.stars, music, lead: SYNC_LEAD_MS, notes: parseOsu(x.osu).notes.filter((n) => n.time >= Math.round(sc.lo + SYNC_LEAD_MS) && n.time <= sc.hi) };
+        }
+        compareSlot[target] = chosen;
+      }
+      compareSlot.active = target;
+      showPreview(chosen, sc);
+      if (base && base !== chosen) renderCompareDiff(base, chosen);
+    } catch (e) {
+      d.status(`Comparison failed: ${(e as Error).message}`);
+    }
+  };
+
+  $('vibe-cmp-v2')?.addEventListener('click', () => { void switchCompare('v2'); });
+  $('vibe-cmp-v1')?.addEventListener('click', () => { void switchCompare('v1'); });
+  $('vibe-cmp-ranked')?.addEventListener('click', () => { void switchCompare('ranked'); });
+  $('vibe-cmp-draft').addEventListener('click', () => { void switchCompare('draft'); });
+
+  // ------------------------------------------------------------------ Strict-to-Playable draft fork
+  // A separate copy: Strict v2's notes and trace are read, never changed, and stay the reference.
+  const draftOptions = () => ({
+    minJackMs: Math.max(0, Number($<HTMLInputElement>('draft-jack').value) || 0),
+    minReleaseGapMs: Math.max(0, Number($<HTMLInputElement>('draft-gap').value) || 0),
+    maxLaneShift: Math.max(0, Math.round(Number($<HTMLInputElement>('draft-shift').value) || 0)),
+    rehomeBlocked: $<HTMLInputElement>('draft-rehome').checked,
+  });
+  const renderDraftLog = (x: NonNullable<GenResult['draft']>) => {
+    const log = $('draft-log');
+    const shown = x.changes.slice(0, 400);
+    log.replaceChildren(...shown.map((c) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = `${d.fmtTime(c.timeMs)} · ${c.kind} · lane ${c.fromLane + 1}${c.toLane !== undefined ? ` → ${c.toLane + 1}` : ''} · ${c.detail}`;
+      b.addEventListener('click', () => ed.seek(Math.max(0, c.timeMs - 200)));
+      return b;
+    }));
+    if (x.changes.length > shown.length) { const more = document.createElement('span'); more.textContent = `… ${x.changes.length - shown.length} more`; log.append(more); }
+    log.hidden = !x.changes.length;
+  };
+  $('draft-fork').addEventListener('click', () => {
+    const strict = compareSlot.v2;
+    const tr = strict?.vibe2?.trace;
+    const sc = preview?.sc;
+    if (!strict || !tr || !sc) { $('draft-note').textContent = 'Preview with Strict v2 first: the draft is forked from it.'; return; }
+    const opts = draftOptions();
+    const blocked = tr.events
+      .filter((e) => e.status === 'blocked' && e.startMs >= sc.lo && e.startMs <= sc.hi)
+      .map((e) => ({ id: e.id, timeMs: e.startMs, endMs: e.endMs, lane: e.lane, pan: e.stereo.pan }));
+    const res = forkPlayableDraft(strict.notes, strict.keys, opts, blocked, tr.settings.holdFromMs);
+    const draft: Generated = {
+      ...strict, name: 'Playable draft', strict: true, vibe2: undefined, osu: '',
+      notes: res.notes, draft: { ...res, from: tr },
+      report: { ...strict.report, chosen: res.notes.length, dropped: res.stats['jack-dropped'] },
+    };
+    compareSlot.draft = draft;
+    const before = playabilityIssues(strict.notes, strict.keys, opts.minJackMs, opts.minReleaseGapMs);
+    const after = playabilityIssues(res.notes, strict.keys, opts.minJackMs, opts.minReleaseGapMs);
+    showPreview(draft, sc);
+    renderCompareDiff(strict, draft);
+    renderDraftLog(draft.draft!);
+    $('draft-note').textContent = `${res.changes.length} change${res.changes.length === 1 ? '' : 's'} from Strict v2. Same-lane jacks under ${opts.minJackMs} ms: ${before.jacks} → ${after.jacks}; tight releases: ${before.tightReleases} → ${after.tightReleases}; overlaps: ${before.overlaps} → ${after.overlaps}. Strict v2 is unchanged (switch back with "Strict v2").`;
+  });
+  $('draft-save').addEventListener('click', () => {
+    const x = compareSlot.draft, sc = preview?.sc;
+    if (!x || !sc) return;
+    const wholeSong = sc.lo <= 1 && sc.hi >= (d.audio.durationMs || sc.hi) - 5;
+    const base = cloneBeatmap(ed.map);
+    const map = wholeSong ? { ...base, notes: x.notes.map((n) => ({ ...n })) } : mergeRange(base, { ...base, notes: x.notes } as Beatmap, Math.round(sc.lo), Math.round(sc.hi), 4, { exactHolds: true }).map;
+    map.metadata = new Map(map.metadata);
+    map.metadata.set('Version', `${map.metadata.get('Version') || `${x.keys}K`} (Playable draft)`);
+    map.metadata.set('BeatmapID', '0');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([writeOsu(map)], { type: 'text/plain' }));
+    a.download = osuFileName(map);
+    a.click();
+    URL.revokeObjectURL(a.href);
+    d.status(`Saved the playable draft as a new difficulty (${map.metadata.get('Version')}). The open chart is unchanged.`);
+  });
+  $('vibe-jump-325')?.addEventListener('click', () => { ed.seek(205170); });
+  $('vibe-jump-346')?.addEventListener('click', () => { ed.seek(226000); });
+  $('vibe-export-json')?.addEventListener('click', () => {
+    const tr = preview?.trace ?? compareSlot.v2?.vibe2?.trace;
+    if (!tr) return;
+    const blob = new Blob([JSON.stringify(tr, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(d.audio.fileName || 'vibe').replace(/\.[^.]+$/, '')}-${tr.settings.keys}k-vibe2-trace.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+
   $('gen-preview').addEventListener('click', async () => {
     const sc = scopeFor($<HTMLSelectElement>('gen-scope').value); if (!sc) return;
     clearPreview();
@@ -407,12 +765,21 @@ export function initCompose(d: ComposeDeps) {
     try {
       const result = preview ?? (await generate(sc))?.[0];
       if (!result?.notes) return;
-      apply(result.notes, sc, `Regenerated ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, result.instruments);
+      const label = `Regenerated ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}${preview && compareSlot.active === 'draft' ? ' (playable draft, not strict)' : ''}`;
+      apply(result.notes, sc, label, result.instruments, result.lead, !!result.strict);
       clearPreview(); drawBar();
     } catch (e) { d.status(`Generation failed: ${(e as Error).message}`); }
   });
   $('gen-cancel').addEventListener('click', () => { clearPreview(); drawBar(); });
-  $('gen-scope').addEventListener('change', () => { clearPreview(); drawBar(); });
+  for (const control of [$('gen-scope'), learnedLanes, $('gen-vibe-hold'), $('gen-vibe-from'), $('gen-vibe-engine'), $('gen-vibe-centre')].filter(Boolean)) {
+    control.addEventListener('change', () => { clearPreview(); $('ps-list').innerHTML = ''; drawBar(); });
+  }
+  vibeBox.addEventListener('change', () => {
+    if (vibeBox.checked && instruments.checked) { instruments.checked = false; }
+    $('gen-vibe-opts').hidden = !vibeBox.checked;
+    $('gen-target').hidden = vibeBox.checked;
+    showLaneOption(); clearPreview(); $('ps-list').innerHTML = ''; drawBar();
+  });
   $('gen-find').addEventListener('click', () => { attacksFor = ''; void findSounds(); });
   for (const id of ['gen-wa', 'gen-wt', 'gen-wv']) $(id).addEventListener('input', () => { $(`${id}-v`).textContent = Number($<HTMLInputElement>(id).value).toFixed(1); });
 
@@ -425,6 +792,7 @@ export function initCompose(d: ComposeDeps) {
   ];
   $('ps-cands').addEventListener('click', async () => {
     const sc = scopeFor('size'); if (!sc) return;
+    if (vibeBox.checked) { $('ps-list').textContent = 'Vibe Mapping has one result, every sound as heard: use Preview on the Generate tab.'; return; }
     scope = sc; drawBar();
     $('ps-scope').textContent = `${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`;
     const list = $('ps-list');
@@ -440,7 +808,7 @@ export function initCompose(d: ComposeDeps) {
         const pv = document.createElement('button'); pv.textContent = 'Preview';
         pv.addEventListener('click', (e) => { e.stopPropagation(); previewRequest++; showPreview(r, sc); list.querySelectorAll('.cand').forEach((x) => x.classList.toggle('on', x === row)); });
         const use = document.createElement('button'); use.textContent = 'Use';
-        use.addEventListener('click', (e) => { e.stopPropagation(); apply(r.notes, sc, `${r.name} for ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, r.instruments); clearPreview(); drawBar(); });
+        use.addEventListener('click', (e) => { e.stopPropagation(); apply(r.notes, sc, `${r.name} for ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}`, r.instruments, r.lead); clearPreview(); drawBar(); });
         row.append(t, pv, use);
         row.addEventListener('click', () => ed.seek(sc.lo));
         list.append(row);
@@ -483,7 +851,11 @@ export function initCompose(d: ComposeDeps) {
     const f = feelOf(ed.map, sc.lo, sc.hi);
     $('feel-scope').textContent = `${sc.what}: ${d.fmtTime(Math.max(0, sc.lo))}–${d.fmtTime(sc.hi)}`;
     const cell = (k: string, v: string) => `<div><b>${v}</b><span>${k}</span></div>`;
+    const fs = f.feelScore;
     $('feel-nums').innerHTML = [
+      cell('feel score', `${fs.score.toFixed(1)} / 100`),
+      cell('flow / jack', `${fs.subScores.flow} / ${fs.subScores.jackComfort}`),
+      cell('LN indep / bal', `${fs.subScores.lnIndependence} / ${fs.subScores.handBalance}`),
       cell('notes', String(f.notes)), cell('shortest gap', f.minRowGapMs === null ? '–' : `${Math.round(f.minRowGapMs)} ms`),
       cell('shortest lane repeat', f.minLaneRepeatMs === null ? '–' : `${Math.round(f.minLaneRepeatMs)} ms`), cell('chords', `${Math.round(f.chordShare * 100)}%`),
       cell('left / right hand', `${Math.round(f.hands.left * 100)} / ${Math.round(f.hands.right * 100)}${f.hands.middle ? ` (+${Math.round(f.hands.middle * 100)} middle)` : ''}`),
@@ -600,6 +972,8 @@ export function initCompose(d: ComposeDeps) {
     music = null; musicPending = null; $('gen-music').textContent = '';
   };
   instruments.addEventListener('change', () => {
+    if (instruments.checked && vibeBox.checked) { vibeBox.checked = false; $('gen-vibe-opts').hidden = true; $('gen-target').hidden = false; }
+    showLaneOption();
     clearPreview();
     if (instruments.checked && d.audio.samples) void findMusic().catch((e: Error) => d.status(e.message));
   });
@@ -610,7 +984,7 @@ export function initCompose(d: ComposeDeps) {
   d.sources.onTracks(() => {
     const current = d.sources.tracks();
     for (const track of excludedStems) if (!current.includes(track)) excludedStems.delete(track);
-    buffers.clear(); envelopes.clear(); renderStems(); refreshMusic();
+    buffers.clear(); envelopes.clear(); renderStems(); showLaneOption(); refreshMusic();
   });
   const showMusic = () => {
     if (!music) return;
@@ -631,17 +1005,23 @@ export function initCompose(d: ComposeDeps) {
     drawBar(); renderFeel(); showMusic();
     if (preview) {
       const { lo, hi } = preview.sc, t = d.audio.now();
+      const loopBox = $<HTMLInputElement>('vibe-loop');
+      if (loopBox?.checked && d.audio.playing && hi > lo + 100 && (t >= hi || t < lo - 50)) {
+        ed.seek(lo);
+      }
       const inside = t >= lo && t < hi;
       timeline.style.setProperty('--preview-cursor-visible', inside ? 'visible' : 'hidden');
-      if (inside) timeline.style.setProperty('--preview-cursor', `${(t - lo) * 100 / (hi - lo)}%`);
+      if (inside) timeline.style.setProperty('--preview-cursor', `${(t - lo) * 100 / Math.max(1, hi - lo)}%`);
+      if (!d.audio.playing) workbench.repaint();
     }
   }, 250);
   let startMode: EditorMode = 'compose';
   try { const m = localStorage.getItem('maniamap.editorMode'); if (m === 'timing' || m === 'design') startMode = m; } catch { /* none */ }
   setMode(startMode);
+  showLaneOption();
 
   return {
-    refresh: () => { loadIfNew(); renderMarks(); renderStems(); drawBar(); lastFeel = ''; renderFeel(); },
+    refresh: () => { loadIfNew(); showLaneOption(); renderMarks(); renderStems(); drawBar(); lastFeel = ''; renderFeel(); },
     setMode,
     exportState: (): ComposeState | null => (state.sections || state.marks.length ? state : null),
     importState: (j: unknown) => { loadIfNew(); state = sanitize(j); save(); marksChanged(); drawBar(); },

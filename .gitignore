@@ -6,3 +6,4 @@ screenshot*.png
 __pycache__/
 *.pyc
 release/
+.cache/

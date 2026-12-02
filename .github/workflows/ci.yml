@@ -13,6 +13,10 @@ on:
         description: 'Also set up voice and background separation (CPU, about 1.3 GB) on Linux and Windows and separate a clip'
         type: boolean
         default: false
+      train_feel:
+        description: 'Run reproducible self-supervised Feel-Scoring training and verify byte-exact reproducibility'
+        type: boolean
+        default: false
 
 jobs:
   test:
@@ -26,12 +30,29 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: Vibe v2 synthetic 12-regime benchmark (22.05 / 44.1 / 48 kHz + mono)
+        run: npx tsx scripts/bench/vibe-bench.ts v2-suite --json release-vibe-v2-suite.json
+      - name: Ranked SQL corpus parser self-test
+        run: python3 scripts/bench/prepare-lane-corpus.py --self-test
       - run: npm run build
       - run: scripts/release.sh
+      - name: Vibe Mapping and read-only Feel in the editor (Chromium)
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.63.0
+          npx playwright install --with-deps chromium
+          node dist/cli.mjs editor --port 4197 --no-open &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:4197/ > /dev/null && break; sleep 1; done
+          npx tsx scripts/e2e/editor-vibe.ts http://127.0.0.1:4197
+          npx tsx scripts/e2e/editor-feel.ts http://127.0.0.1:4197
       - uses: actions/upload-artifact@v4
         with:
           name: release
           path: release/*
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vibe-v2-suite
+          path: release-vibe-v2-suite.json
           retention-days: 7
 
   # the unit tests from source on Windows
@@ -94,6 +115,10 @@ jobs:
           maniamap automap "$env:RUNNER_TEMP\song.wav" --keys 7 --stars 4 -o "$env:RUNNER_TEMP\song.osz"
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$env:RUNNER_TEMP\song.osz")) { throw 'automap failed' }
           maniamap sr "$env:RUNNER_TEMP\song.osz"
+          maniamap feel "$env:RUNNER_TEMP\song.osz"
+          if ($LASTEXITCODE -ne 0) { throw 'feel failed' }
+          maniamap vibe "$env:RUNNER_TEMP\song.wav" --keys 7 --trace "$env:RUNNER_TEMP\vibe-trace.json" -o "$env:RUNNER_TEMP\song-vibe.osz"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$env:RUNNER_TEMP\song-vibe.osz") -or -not (Test-Path "$env:RUNNER_TEMP\vibe-trace.json")) { throw 'vibe failed' }
       - name: Start the app (no browser) and check it answers
         shell: pwsh
         run: |
@@ -118,6 +143,41 @@ jobs:
         run: |
           & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:APPDIR\install.ps1" -Uninstall
           if (Test-Path "$env:LOCALAPPDATA\maniamap\bin\maniamap.cmd") { throw 'still installed' }
+
+  # native desktop packages (bundled Node.js runtime): build, sign when configured, install, stress, uninstall
+  desktop:
+    uses: ./.github/workflows/desktop.yml
+    permissions:
+      contents: read
+    secrets: inherit
+
+  # Strict Vibe v2 on open-license real recordings (downloaded at a pinned commit, SHA-256 checked,
+  # never committed): round trip, determinism, loop guard, runtime and memory gates; numbers vs baseline
+  real-audio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: .cache/real-audio
+          key: real-audio-${{ hashFiles('scripts/bench/real-audio/manifest.json') }}
+      - run: npm ci
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+      - name: Real-audio benchmark (6 open-license recordings, 22.05 / 44.1 kHz, 4K / 7K)
+        run: npx tsx scripts/bench/real-audio-bench.ts --json real-audio-bench.json --md real-audio-bench.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-audio-bench
+          path: |
+            real-audio-bench.json
+            real-audio-bench.md
+          retention-days: 14
 
   # on demand (Actions > CI > Run workflow > AI): the PowerShell AI setup and one AI chart on the CPU
   windows-ai:
@@ -181,3 +241,30 @@ jobs:
           node dist/cli.mjs separate "$RUNNER_TEMP/clip.wav" --out "$RUNNER_TEMP/stems"
           ls -la "$RUNNER_TEMP/stems"
           test -s "$RUNNER_TEMP/stems/vocals.flac" && test -s "$RUNNER_TEMP/stems/background.flac"
+
+  # on demand (Actions > CI > Run workflow > train_feel): reproducible self-supervised Feel-Scoring training
+  feel-train:
+    if: github.event_name == 'workflow_dispatch' && inputs.train_feel
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: .cache/feel-train
+          key: feel-train-${{ hashFiles('src/analysis/feelmodel.ts', 'src/analysis/feelsplit.ts', 'scripts/bench/train-feel-model.ts') }}
+      - run: npm ci
+      - name: Train FeelModelParams from random initialization and verify reproducibility
+        run: |
+          mkdir -p .cache/feel-train
+          npx tsx scripts/bench/train-feel-model.ts --out .cache/feel-train/feel-params.json --seed 42
+          diff -u src/analysis/feel-params.json .cache/feel-train/feel-params.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: feel-params
+          path: .cache/feel-train/feel-params.json
+          retention-days: 14

@@ -1,4 +1,5 @@
 import type { Beatmap } from '../core/beatmap';
+import { LoopGuard } from '../core/guard';
 import type { Analysis } from '../automap/analysis';
 import { detectOnsets } from '../automap/analysis';
 import { chartQuality } from '../automap/quality';
@@ -6,6 +7,8 @@ import type { AiOptions, AiJob } from './mapperatorinator';
 
 /** seeds of the candidates are this far apart */
 export const SEED_STEP = 7919;
+/** hard ceiling on AI best-of-N candidates to prevent runaway loops / OOM */
+export const MAX_AI_CANDIDATES = 16;
 
 /**
  * AI best of N: run the model N times with seeds spaced apart and keep the result with the best
@@ -21,22 +24,29 @@ export async function aiBestOf<P extends { map: Beatmap }>(n: number, opts: AiOp
   /** the song's analysis (undefined: no scoring possible, one candidate is made) */
   analyze: () => Analysis | undefined;
   log?: (line: string) => void; cancelled?: () => boolean;
+  maxIterations?: number; maxMs?: number;
 }): Promise<{ best: P; scores: number[]; picked: number }> {
   const log = o.log ?? (() => {});
-  const an = n > 1 ? o.analyze() : undefined;
+  const cap = Math.max(1, Math.min(o.maxIterations ?? MAX_AI_CANDIDATES, Math.floor(n)));
+  const an = cap > 1 ? o.analyze() : undefined;
   if (!an) return { best: o.post((await o.start(opts).done).osuText), scores: [], picked: 0 };
   const base = opts.seed ?? Math.floor(Math.random() * 1e6);
   const onsets = detectOnsets(an, 0.6);
+  const guard = new LoopGuard({ maxIterations: cap, maxMs: o.maxMs ?? 15 * 60_000 });
   let best: P | undefined, picked = 0;
   const scores: number[] = [];
-  for (let k = 0; k < n; k++) {
+  for (let k = 0; k < cap; k++) {
     if (o.cancelled?.()) throw new Error('cancelled');
-    log(`candidate ${k + 1}/${n}`);
+    if (!guard.step()) {
+      log(`stopping early (${guard.state().stoppedBy}); returning best candidate so far`);
+      break;
+    }
+    log(`candidate ${k + 1}/${cap}`);
     const res = await o.start({ ...opts, seed: base + k * SEED_STEP }).done;
     const p = o.post(res.osuText);
     const q = chartQuality(p.map, an, targetStars, { onsets }).total;
     scores.push(q);
-    log(`candidate ${k + 1}/${n}: quality ${q.toFixed(2)}`);
+    log(`candidate ${k + 1}/${cap}: quality ${q.toFixed(2)}`);
     if (!best || q > scores[picked]) { best = p; picked = k; }
   }
   return { best: best!, scores, picked };

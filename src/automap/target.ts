@@ -8,6 +8,7 @@
  *   4. polish with fitDifficulty (clean note removal / addition) to get within the tolerance
  */
 import { type Beatmap, sortNotes } from '../core/beatmap';
+import { LoopGuard } from '../core/guard';
 import type { Analysis } from './analysis';
 import { type AutoMapOptions, type Difficulty, generateFromAnalysis, songStyleProbs, loudnessForMap, _setChordByEnergy, withScratch, measureShapeMix, songShapeMixOf } from './generate';
 import { STYLE_MODEL } from './stylemodel';
@@ -58,42 +59,45 @@ export function _setEnergyChordsAfterSearch(on: boolean) { ENERGY_CHORDS_AFTER_S
 
 export function generateForStars(
   a: Analysis,
-  opts: AutoMapOptions & { targetStars: number; tolerance?: number; fit?: boolean },
+  opts: AutoMapOptions & { targetStars: number; tolerance?: number; fit?: boolean; maxIterations?: number; maxMs?: number; _depth?: number },
 ): TargetResult {
+  const depth = opts._depth ?? 0;
+  const maxDepth = 4;
   const target = opts.targetStars;
   // 8K N+1: the star search runs on the 7K part (so the difficulty fit never touches the scratch
   // lane); the scratch notes are added after, and the stars reported are the full chart's
-  if (opts.layout === 'scratch' && opts.keys === 8) {
-    let r = generateForStars(a, { ...opts, keys: 7, layout: 'standard' });
+  if (opts.layout === 'scratch' && opts.keys === 8 && depth < maxDepth) {
+    let r = generateForStars(a, { ...opts, keys: 7, layout: 'standard', _depth: depth + 1 });
     let map = withScratch(a, r.map), stars = starRating(map).stars;
     // the scratch lane adds a little: search once more with the 7K part's target lowered by that much
     if (Math.abs(stars - target) > (opts.tolerance ?? 0.1)) {
-      const r2 = generateForStars(a, { ...opts, keys: 7, layout: 'standard', targetStars: Math.max(0.5, target - (stars - r.stars)) });
+      const r2 = generateForStars(a, { ...opts, keys: 7, layout: 'standard', targetStars: Math.max(0.5, target - (stars - r.stars)), _depth: depth + 1 });
       const map2 = withScratch(a, r2.map), stars2 = starRating(map2).stars;
       if (Math.abs(stars2 - target) < Math.abs(stars - target)) { r = r2; map = map2; stars = stars2; }
     }
     return { ...r, map, stars, target, reached: Math.abs(stars - target) <= (opts.tolerance ?? 0.1) };
   }
   // co-op: two half-width charts side by side, one per player, each at the target stars
-  if (opts.layout === 'coop' && opts.keys % 2 === 0 && opts.keys >= 8) {
+  if (opts.layout === 'coop' && opts.keys % 2 === 0 && opts.keys >= 8 && depth < maxDepth) {
     const half = opts.keys / 2;
-    const p1 = generateForStars(a, { ...opts, keys: half, layout: 'standard' });
-    const p2 = generateForStars(a, { ...opts, keys: half, layout: 'standard', seed: (opts.seed ?? 7) + 101 });
+    const p1 = generateForStars(a, { ...opts, keys: half, layout: 'standard', _depth: depth + 1 });
+    const p2 = generateForStars(a, { ...opts, keys: half, layout: 'standard', seed: (opts.seed ?? 7) + 101, _depth: depth + 1 });
     const map = { ...p1.map, difficulty: new Map(p1.map.difficulty), notes: sortNotes([...p1.map.notes, ...p2.map.notes.map((n) => ({ ...n, column: n.column + half }))]) };
     map.difficulty.set('CircleSize', String(opts.keys));
     const stars = (p1.stars + p2.stars) / 2;
     return { ...p1, map, stars, reached: p1.reached && p2.reached, tries: p1.tries + p2.tries };
   }
   // (speedBias undefined = not decided yet; 0 = decided against speed)
-  if (opts.style === 'auto' && opts.speedBias === undefined && !opts.jackBias && target >= speedFirstAt(opts.keys)) {
+  if (opts.style === 'auto' && opts.speedBias === undefined && !opts.jackBias && target >= speedFirstAt(opts.keys) && depth < maxDepth) {
     const probs = songStyleProbs(a, opts.keys, target, opts.bpm, opts.offset);
-    if (probs[STYLE_MODEL.classes.indexOf('chordjack')] >= CHORDJACK_CUTOFF) return generateForStars(a, { ...opts, speedBias: 0 });
-    const speedy = generateForStars(a, { ...opts, speedBias: 1 });
+    if (probs[STYLE_MODEL.classes.indexOf('chordjack')] >= CHORDJACK_CUTOFF) return generateForStars(a, { ...opts, speedBias: 0, _depth: depth + 1 });
+    const speedy = generateForStars(a, { ...opts, speedBias: 1, _depth: depth + 1 });
     if (speedy.reached) return speedy;
-    const plain = generateForStars(a, { ...opts, speedBias: 0 });
+    const plain = generateForStars(a, { ...opts, speedBias: 0, _depth: depth + 1 });
     return Math.abs(speedy.stars - target) <= Math.abs(plain.stars - target) ? speedy : { ...plain, tries: plain.tries + speedy.tries };
   }
   const tol = opts.tolerance ?? 0.1;
+  const searchGuard = new LoopGuard({ maxIterations: opts.maxIterations ?? 32, maxMs: opts.maxMs ?? 45_000, convergenceEps: 1e-4, stagnationLimit: 4 });
   let tries = 0;
   const gen = (difficulty: Difficulty, density: number, intensity = 1) => {
     tries++;
@@ -102,10 +106,11 @@ export function generateForStars(
   };
 
   let ti = TIERS.indexOf(opts.difficulty ?? tierFor(target));
+  if (ti < 0) ti = 0;
   let hiRun = gen(TIERS[ti], 1);
   let loRun = gen(TIERS[ti], 0.05);
   // walk tiers until the target is inside [sparsest, densest] of one tier
-  for (let guard = 0; guard < TIERS.length; guard++) {
+  for (let guard = 0; guard < TIERS.length && searchGuard.step(); guard++) {
     if (hiRun.stars < target && ti < TIERS.length - 1) { ti++; hiRun = gen(TIERS[ti], 1); loRun = gen(TIERS[ti], 0.05); continue; }
     if (loRun.stars > target && ti > 0) { ti--; hiRun = gen(TIERS[ti], 1); loRun = gen(TIERS[ti], 0.05); continue; }
     break;
@@ -115,10 +120,11 @@ export function generateForStars(
 
   let lo = 0.05, hi = 1;
   if (hiRun.stars >= target && loRun.stars <= target) {
-    for (let i = 0; i < 9 && Math.abs(best.stars - target) > tol / 2; i++) {
+    for (let i = 0; i < 9 && Math.abs(best.stars - target) > tol / 2 && searchGuard.step(); i++) {
       const mid = (lo + hi) / 2;
       const r = gen(diff, mid);
       if (Math.abs(r.stars - target) < Math.abs(best.stars - target)) best = r;
+      if (searchGuard.observe(best.stars)) break;
       if (r.stars < target) lo = mid; else hi = mid;
     }
   }
@@ -126,15 +132,16 @@ export function generateForStars(
   // the densest expert chart is still too easy: raise intensity (more onsets, bigger chords, streams)
   // (speed mode goes further: up to 4x the detected onsets, as dense as the hardest ranked streams)
   const maxIntensity = opts.speedBias ? 3 : 2;
-  if (diff === 'expert' && hiRun.stars < target - tol) {
+  if (diff === 'expert' && hiRun.stars < target - tol && searchGuard.step()) {
     const top = gen(diff, 1, maxIntensity);
     if (Math.abs(top.stars - target) < Math.abs(best.stars - target)) best = top;
     if (top.stars > target) {
       let lo2 = 1, hi2 = maxIntensity;
-      for (let i = 0; i < 8 && Math.abs(best.stars - target) > tol / 2; i++) {
+      for (let i = 0; i < 8 && Math.abs(best.stars - target) > tol / 2 && searchGuard.step(); i++) {
         const mid = (lo2 + hi2) / 2;
         const r = gen(diff, 1, mid);
         if (Math.abs(r.stars - target) < Math.abs(best.stars - target)) best = r;
+        if (searchGuard.observe(best.stars)) break;
         if (r.stars < target) lo2 = mid; else hi2 = mid;
       }
     }
@@ -145,13 +152,13 @@ export function generateForStars(
     _setChordByEnergy(true);
     try { const r = gen(best.difficulty, best.density, best.intensity); map = r.map; stars = r.stars; } finally { _setChordByEnergy(false); }
   }
-  if (opts.fit !== false && Math.abs(stars - target) > tol) {
+  if (opts.fit !== false && Math.abs(stars - target) > tol && searchGuard.state().stoppedBy !== 'timeout' && searchGuard.state().stoppedBy !== 'memory') {
     const f = fitDifficulty(map, target, { tolerance: tol, seed: opts.seed, loudness: loudnessForMap(a, map) });
     if (Math.abs(f.stars - target) < Math.abs(stars - target)) { map = f.map; stars = f.stars; }
   }
   // auto style that cannot reach a high target cleanly: let loud sections become chordjack
-  if (opts.style === 'auto' && !opts.jackBias && !opts.speedBias && stars < target - tol) {
-    const again = generateForStars(a, { ...opts, jackBias: 1 });
+  if (opts.style === 'auto' && !opts.jackBias && !opts.speedBias && stars < target - tol && depth < maxDepth && !searchGuard.state().stoppedBy) {
+    const again = generateForStars(a, { ...opts, jackBias: 1, _depth: depth + 1 });
     if (Math.abs(again.stars - target) < Math.abs(stars - target)) return { ...again, tries: again.tries + tries };
   }
   return { map, stars, target, reached: Math.abs(stars - target) <= tol, difficulty: best.difficulty, density: best.density, intensity: best.intensity, tries };
@@ -190,14 +197,18 @@ export function generateBestOf(
     const t = mixTarget.reduce((x, y) => x + y, 0) || 1, got = shapeMixOf(analyzeShapes(map).share);
     return MIX_SHAPES.reduce((acc, s, i) => acc + Math.abs(got[s] - mixTarget[i] / t), 0) / 2;
   };
+  const count = Math.max(1, Math.min(24, Math.floor(n)));
+  const guard = new LoopGuard({ maxIterations: count, maxMs: 90_000 });
   let best: (TargetResult & { quality: number }) | null = null;
-  for (let k = 0; k < Math.max(1, n); k++) {
+  let ran = 0;
+  for (let k = 0; k < count && guard.step(); k++) {
     const r = generateForStars(a, { ...opts, seed: base + k * 7919 });
     // with a shape mix the candidate closest to it counts too (distance 0..1)
     const q = chartQuality(r.map, a, opts.targetStars, { onsets }).total - (mixTarget ? mixDistance(r.map) : 0);
+    ran++;
     if (!best || q > best.quality) best = { ...r, quality: q };
   }
-  return { ...best!, candidates: Math.max(1, n) };
+  return { ...best!, candidates: ran };
 }
 
 /**
@@ -216,14 +227,16 @@ export function calibrateShapeMix(
   const target = want.map((v) => v / tw);
   let w = [...target];
   let best: { weights: Partial<ShapeMix>; mix: ShapeMix; distance: number } | null = null;
-  for (let r = 0; r <= rounds; r++) {
+  const maxRounds = Math.max(0, Math.min(10, Math.floor(rounds)));
+  const guard = new LoopGuard({ maxIterations: maxRounds + 1, maxMs: 60_000, convergenceEps: 1e-3, stagnationLimit: 2 });
+  for (let r = 0; r <= maxRounds && guard.step(); r++) {
     const weights = Object.fromEntries(MIX_SHAPES.map((s, i) => [s, w[i]])) as Partial<ShapeMix>;
     const res = generateForStars(a, { ...opts, shapeWeights: weights });
     const mix = shapeMixOf(analyzeShapes(res.map).share);
     const got = MIX_SHAPES.map((s) => mix[s]);
     const distance = got.reduce((acc, v, i) => acc + Math.abs(v - target[i]), 0) / 2;
     if (!best || distance < best.distance) best = { weights, mix, distance };
-    if (distance < 0.05) break;
+    if (distance < 0.05 || guard.observe(best.distance)) break;
     // multiplicative correction (damped); shapes asked for but never made get a push
     w = w.map((v, i) => (target[i] > 0 ? Math.max(1e-3, v) * Math.pow(target[i] / Math.max(got[i], 0.02), 0.7) : 0));
     const s = w.reduce((x, y) => x + y, 0) || 1;

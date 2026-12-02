@@ -10,6 +10,7 @@
  */
 import type { Analysis } from './analysis';
 import type { TimingPoint } from '../core/beatmap';
+import { safeFoldBpm } from '../core/guard';
 import { estimateTempo, phaseOffset, detectOnsets, ONSET_LATENCY } from './analysis';
 
 export interface RedLine { time: number; beatLength: number }
@@ -50,7 +51,7 @@ export function sliceAnalysis(a: Analysis, t0: number, t1: number): Analysis {
   };
 }
 
-const fold = (bpm: number, ref: number) => { let b = bpm; while (b > ref * 1.42) b /= 2; while (b < ref / 1.42) b *= 2; return b; };
+const fold = (bpm: number, ref: number) => safeFoldBpm(bpm, ref, 1.42);
 const same = (x: number, y: number) => Math.abs(x / y - 1) <= SAME;
 
 /** how well a grid (beat `beatMs`, a beat at `anchor`) fits the onset envelope between t0 and t1, at 1/2-beat resolution */

@@ -623,6 +623,20 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
 .preview-track::after { content: ""; position: absolute; inset-block: 0; left: var(--preview-cursor, 0); visibility: var(--preview-cursor-visible, hidden); width: 1px; background: var(--text); pointer-events: none; }
 .preview-track button { position: absolute; top: 3px; bottom: 3px; min-height: 0; min-width: 14px; padding: 0; border: 0; border-radius: 3px; background: var(--warn); }
 .preview-track[data-preview-track="pitch"] button { background: var(--info); }
+.preview-track[data-preview-track="timbre"] button { background: var(--ok); }
+.preview-track[data-preview-track="collisions"] button { background: var(--bad, #e2626f); }
+[data-preview-row][hidden] { display: none; }
+#gen-sounds summary { cursor: pointer; font-size: 12px; margin-top: 6px; }
+.sound-table { max-height: 260px; overflow: auto; font: 11px/1.5 ui-monospace, monospace; }
+.sound-table button { display: grid; grid-template-columns: 7ch 13ch 5ch 11ch 4ch 1fr; gap: 0 6px; width: 100%; min-height: 0; padding: 1px 4px; border: 0; border-radius: 3px; text-align: left; background: none; color: var(--text); font: inherit; }
+.sound-table button:nth-child(odd) { background: var(--surface-2); }
+.sound-table button.blocked { color: var(--bad); }
+.sound-table .head { color: var(--muted); font-weight: 600; }
+.vibe-tools { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.vibe-tools button.on { background: var(--accent, #6f8cff); color: #0b0e14; }
+.vibe-inspector { margin: 6px 0; padding: 6px 8px; border-radius: 4px; background: var(--surface-2); font: 11px/1.45 ui-monospace, monospace; white-space: pre-wrap; color: var(--text); max-height: 180px; overflow: auto; }
+.vibe-diff { padding: 4px 6px; border-radius: 4px; background: var(--surface-2); font: 11px/1.4 ui-monospace, monospace; }
+.vibe-diff-list { max-height: 140px; }
 .preview-track button:hover, .preview-track button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; z-index: 1; }
 .preview-times { grid-column: 2; display: flex; justify-content: space-between; color: var(--muted); font-variant-numeric: tabular-nums; }
 .workbench-details { border-top: 1px solid var(--line-2); padding: 7px 0; }
@@ -636,3 +650,26 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-fa
   #modebar #mode-hint { display: none; }
 }
 #rightpanel .subtabs button.on { color: var(--ink); }
+
+/* read-only Feel-Scoring (Generate report and Editor patterns panel) */
+.feel-strip { display: flex; height: 10px; border-radius: 5px; overflow: hidden; margin: 4px 0 10px; background: var(--surface); cursor: pointer; }
+.feel-strip span { flex: 1; min-width: 1px; }
+.feel-spots { display: grid; gap: 4px; margin-top: 8px; }
+.feel-spots button { display: flex; gap: 8px; align-items: center; text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; color: inherit; font: inherit; cursor: pointer; }
+.feel-spots button i { width: 8px; height: 8px; border-radius: 4px; flex: none; }
+.feel-spots button { min-width: 0; }
+.feel-spots button span { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feel-badge { font-variant-numeric: tabular-nums; font-weight: 600; }
+/* Workbench: synced spectrogram + stereo-pan overlay, collision audition, playable draft fork */
+.vibe-spectro { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.spec-canvas { display: block; width: 100%; height: 180px; border-radius: 4px; background: #000; cursor: crosshair; }
+.spec-pan-strip { display: block; width: 100%; height: 56px; border-radius: 4px; background: #101320; cursor: crosshair; }
+#spec-readout { font: 11px/1.4 ui-monospace, monospace; }
+.vibe-audition, .vibe-draft { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border-radius: 4px; background: var(--surface-2); }
+.vibe-audition[data-playing] #aud-stop { outline: 1px solid var(--accent, #6f8cff); }
+.vibe-audition button.on, .vibe-draft button.on { background: var(--accent, #6f8cff); color: #0b0e14; }
+.vibe-draft input[type="number"] { width: 4.5em; }
+#draft-log { max-height: 180px; overflow: auto; }
+.draft-log { max-height: 180px; overflow: auto; font: 11px/1.5 ui-monospace, monospace; }
+.draft-log button { display: block; width: 100%; min-height: 0; padding: 1px 4px; border: 0; border-radius: 3px; text-align: left; background: none; color: var(--text); font: inherit; }
+.draft-log button:nth-child(odd) { background: var(--surface); }

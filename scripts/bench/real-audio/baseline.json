@@ -1,0 +1,286 @@
+{
+  "about": "Real-audio benchmark snapshot. Regenerate with: npx tsx scripts/bench/real-audio-bench.ts --update-baseline. Deltas against it are reported, not gated.",
+  "source": {
+    "repository": "https://github.com/librosa/data",
+    "commit": "5285c94e33c74bbe97501f5c9fa95e5e2ce55d48",
+    "urlTemplate": "https://raw.githubusercontent.com/librosa/data/5285c94e33c74bbe97501f5c9fa95e5e2ce55d48/audio/{file}"
+  },
+  "tracks": {
+    "vibe-ace": {
+      "22050/4K": {
+        "keys": 4,
+        "events": 625,
+        "written": 515,
+        "holds": 248,
+        "collisions": 110,
+        "exportPct": 82.4,
+        "centredPct": 11.1,
+        "roundTrip": true,
+        "osuSha256": "f519c590ac9d14effca35828076ca36090b86647ea79da81a9014856132eafb7"
+      },
+      "22050/7K": {
+        "keys": 7,
+        "events": 625,
+        "written": 551,
+        "holds": 257,
+        "collisions": 74,
+        "exportPct": 88.2,
+        "centredPct": 10.3,
+        "roundTrip": true,
+        "osuSha256": "d0f020ef92b6b8fd44b7befe609ec5248abe6782f15b6edff90db9d29069126a"
+      },
+      "44100/4K": {
+        "keys": 4,
+        "events": 632,
+        "written": 525,
+        "holds": 256,
+        "collisions": 107,
+        "exportPct": 83.1,
+        "centredPct": 10.7,
+        "roundTrip": true,
+        "osuSha256": "14c014ecac13a4846a7cd7195b3b179e3e057b4a6a1c223fa3f37d8cc9a533a6"
+      },
+      "44100/7K": {
+        "keys": 7,
+        "events": 632,
+        "written": 550,
+        "holds": 268,
+        "collisions": 82,
+        "exportPct": 87,
+        "centredPct": 10.2,
+        "roundTrip": true,
+        "osuSha256": "84947d6f32479f9643cfaf1d3a61b3dbcfbc7a04dbff0f4b67b4a4a1e6de4034"
+      }
+    },
+    "lets-go-fishin": {
+      "22050/4K": {
+        "keys": 4,
+        "events": 1828,
+        "written": 1379,
+        "holds": 583,
+        "collisions": 449,
+        "exportPct": 75.4,
+        "centredPct": 51.6,
+        "roundTrip": true,
+        "osuSha256": "a755cc4a670fb3b6419927f33cbb203f3cd29d02d7c7749f1a3da11f0085633b"
+      },
+      "22050/7K": {
+        "keys": 7,
+        "events": 1828,
+        "written": 1456,
+        "holds": 624,
+        "collisions": 372,
+        "exportPct": 79.6,
+        "centredPct": 48.9,
+        "roundTrip": true,
+        "osuSha256": "a56909b2e9ee526a8b2c459aa2d4b163238e2a5fe025e65981759eaaa68aab13"
+      },
+      "44100/4K": {
+        "keys": 4,
+        "events": 1836,
+        "written": 1349,
+        "holds": 559,
+        "collisions": 487,
+        "exportPct": 73.5,
+        "centredPct": 53,
+        "roundTrip": true,
+        "osuSha256": "8414a3759b233b86a104b670a7820fbefcc858075b24f86f7594c43d79e18552"
+      },
+      "44100/7K": {
+        "keys": 7,
+        "events": 1836,
+        "written": 1440,
+        "holds": 588,
+        "collisions": 396,
+        "exportPct": 78.4,
+        "centredPct": 49.7,
+        "roundTrip": true,
+        "osuSha256": "a050e4c61d2b3b8a00812e3402671c4ee316d0a27c981274c7c537d5163c2dcf"
+      }
+    },
+    "sugar-plum": {
+      "22050/4K": {
+        "keys": 4,
+        "events": 1772,
+        "written": 1027,
+        "holds": 677,
+        "collisions": 745,
+        "exportPct": 58,
+        "centredPct": 14.1,
+        "roundTrip": true,
+        "osuSha256": "a144e90ab6c30c0b63e147bae7d64e5939cf01a25e2835c69b2c3d02810d32ce"
+      },
+      "22050/7K": {
+        "keys": 7,
+        "events": 1772,
+        "written": 1268,
+        "holds": 829,
+        "collisions": 504,
+        "exportPct": 71.6,
+        "centredPct": 11.4,
+        "roundTrip": true,
+        "osuSha256": "ffb0783e99805907b1d81f95ee2ce4f84d361dbf6e44e5a4b1a4c3e757835d4e"
+      },
+      "44100/4K": {
+        "keys": 4,
+        "events": 1753,
+        "written": 996,
+        "holds": 658,
+        "collisions": 757,
+        "exportPct": 56.8,
+        "centredPct": 15.8,
+        "roundTrip": true,
+        "osuSha256": "2f251dfad0eb9e69310e561f07c11e11393ca8a3e040e0a66496d98be31bee80"
+      },
+      "44100/7K": {
+        "keys": 7,
+        "events": 1753,
+        "written": 1244,
+        "holds": 818,
+        "collisions": 509,
+        "exportPct": 71,
+        "centredPct": 12.6,
+        "roundTrip": true,
+        "osuSha256": "ddd7f4c4377e6aeaf49e154b7896e818f77903d452d23597bd48b89c37a2eb84"
+      }
+    },
+    "hungarian-dance-5": {
+      "22050/4K": {
+        "keys": 4,
+        "events": 821,
+        "written": 513,
+        "holds": 221,
+        "collisions": 308,
+        "exportPct": 62.5,
+        "centredPct": 22.8,
+        "roundTrip": true,
+        "osuSha256": "bfe20ee36195896bfba58c9dd9232d5149e213fd954f2c727f0661fd2ad84fe7"
+      },
+      "22050/7K": {
+        "keys": 7,
+        "events": 821,
+        "written": 606,
+        "holds": 254,
+        "collisions": 215,
+        "exportPct": 73.8,
+        "centredPct": 19.3,
+        "roundTrip": true,
+        "osuSha256": "a98797e3be564fe3b2ef4936a0488928b0dce236f8b47d70ac984c9e6eae7f07"
+      },
+      "44100/4K": {
+        "keys": 4,
+        "events": 845,
+        "written": 506,
+        "holds": 209,
+        "collisions": 339,
+        "exportPct": 59.9,
+        "centredPct": 25.1,
+        "roundTrip": true,
+        "osuSha256": "5b0a6b41830e9fd483ab794e037b7d7098cd99c752e7cb392f0845022b767777"
+      },
+      "44100/7K": {
+        "keys": 7,
+        "events": 845,
+        "written": 598,
+        "holds": 243,
+        "collisions": 247,
+        "exportPct": 70.8,
+        "centredPct": 21.2,
+        "roundTrip": true,
+        "osuSha256": "89dcffce07b0506fa7d45a4b4afa2846ac7afc67870c14fd3a12422b0cfa767f"
+      }
+    },
+    "solo-trumpet": {
+      "22050/4K": {
+        "keys": 4,
+        "events": 37,
+        "written": 27,
+        "holds": 15,
+        "collisions": 10,
+        "exportPct": 73,
+        "centredPct": 74.1,
+        "roundTrip": true,
+        "osuSha256": "258b61ec83781265ab58d26c276dbc2b3c9f9ad8d3e6ed6b63d5c1fa29c67d9a"
+      },
+      "22050/7K": {
+        "keys": 7,
+        "events": 37,
+        "written": 22,
+        "holds": 11,
+        "collisions": 15,
+        "exportPct": 59.5,
+        "centredPct": 90.9,
+        "roundTrip": true,
+        "osuSha256": "3535ec93e2eeb7fc6edb789960fd96273e23afc9764cf1d0717f42de8cd569d9"
+      },
+      "44100/4K": {
+        "keys": 4,
+        "events": 37,
+        "written": 26,
+        "holds": 13,
+        "collisions": 11,
+        "exportPct": 70.3,
+        "centredPct": 73.1,
+        "roundTrip": true,
+        "osuSha256": "db9058e1e4cb62a7c5ffe9a3bbf4739425762f334a2a4ee4d38639783089c4a9"
+      },
+      "44100/7K": {
+        "keys": 7,
+        "events": 37,
+        "written": 22,
+        "holds": 10,
+        "collisions": 15,
+        "exportPct": 59.5,
+        "centredPct": 86.4,
+        "roundTrip": true,
+        "osuSha256": "0e2e0444dd1e3442b350899a3dec0f5590f842f2f762eccae102a0ddedea0194"
+      }
+    },
+    "drese-stems": {
+      "22050/4K": {
+        "keys": 4,
+        "events": 434,
+        "written": 104,
+        "holds": 65,
+        "collisions": 330,
+        "exportPct": 24,
+        "centredPct": 417.3,
+        "roundTrip": true,
+        "osuSha256": "3f433fccd64cc1a15999a2054559e0a12a8c1a29981da0ca4651fecc9506fbe1"
+      },
+      "22050/7K": {
+        "keys": 7,
+        "events": 434,
+        "written": 104,
+        "holds": 65,
+        "collisions": 330,
+        "exportPct": 24,
+        "centredPct": 417.3,
+        "roundTrip": true,
+        "osuSha256": "c4f2da6d248de5db0ce1d8a391384a5873011343c83f4cbe2b1a4a60948b56f2"
+      },
+      "44100/4K": {
+        "keys": 4,
+        "events": 453,
+        "written": 81,
+        "holds": 50,
+        "collisions": 372,
+        "exportPct": 17.9,
+        "centredPct": 559.3,
+        "roundTrip": true,
+        "osuSha256": "d5aea6d5bceb4a2197cbb0d073ad579cd85f0a7d6e0bb438ed19e173e97d1c60"
+      },
+      "44100/7K": {
+        "keys": 7,
+        "events": 453,
+        "written": 81,
+        "holds": 50,
+        "collisions": 372,
+        "exportPct": 17.9,
+        "centredPct": 559.3,
+        "roundTrip": true,
+        "osuSha256": "9f9db907e2b9e9111ef2fe78a5fd9c4f6432a6d5a3a69d7b6f5e88ee831d3b83"
+      }
+    }
+  }
+}

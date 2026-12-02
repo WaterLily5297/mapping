@@ -26,6 +26,7 @@ import type { Report, GenRequest, WorkerIn } from './worker';
 import type { PartInput } from '../automap/musicmap';
 import { INSTRUMENT_PARTS, instrumentName } from '../automap/instrumentparts';
 import { separateSong, separationStatus } from './separationclient';
+import { feelColor, HOTSPOT_LABEL } from '../analysis/feelsummary';
 
 export interface StudioDeps {
   audio: AudioPlayer;
@@ -652,6 +653,40 @@ export function initStudio(deps: StudioDeps) {
   $<HTMLCanvasElement>('st-wave').addEventListener('click', (e) => seekFromCanvas($<HTMLCanvasElement>('st-wave'), e));
   $<HTMLCanvasElement>('r-graph').addEventListener('click', (e) => seekFromCanvas($<HTMLCanvasElement>('r-graph'), e));
 
+  // read-only Feel-Scoring of the finished chart (the report computes it after generation; nothing here edits notes)
+  const renderFeelCard = (rep: Report) => {
+    const f = rep.feel;
+    const card = $('r-feel-card');
+    card.hidden = !f || !rep.notes;
+    if (card.hidden) return;
+    $('r-feel-sub').innerHTML = `<span class="feel-badge" style="color:${feelColor(f.score)}">${f.score.toFixed(1)} / 100</span> · ${f.band}`;
+    const strip = $('r-feel-strip');
+    strip.replaceChildren(...f.windows.map((w) => {
+      const s = document.createElement('span');
+      s.style.background = feelColor(w.score);
+      s.style.flex = String(Math.max(1, w.t1 - w.t0));
+      s.title = `${fmt(w.t0)}–${fmt(w.t1)}: ${w.score.toFixed(0)}`;
+      s.addEventListener('click', () => audio.seek(w.t0));
+      return s;
+    }));
+    const ss = f.subScores;
+    const cell = (label: string, v: number) => `<div class="check ${v >= 55 ? 'ok' : 'warn'}"><svg><use href="#i-${v >= 55 ? 'check' : 'alert'}"/></svg><span>${label}</span><b>${v.toFixed(0)}</b></div>`;
+    $('r-feel').innerHTML = [
+      cell('Flow', ss.flow), cell('Jack comfort', ss.jackComfort), cell('Hand balance', ss.handBalance),
+      cell('LN independence', ss.lnIndependence), cell('Rhythm fit', ss.rhythmicCoherence), cell('Peak comfort', ss.peakComfort),
+    ].join('');
+    $('r-feel-spots').replaceChildren(...f.hotspots.slice(0, 5).map((h) => {
+      const b = document.createElement('button');
+      const dot = document.createElement('i'); dot.style.background = feelColor(100 * (1 - Math.min(1, h.severity)));
+      const t = document.createElement('b'); t.textContent = fmt(h.timeMs);
+      const d = document.createElement('span'); d.textContent = `${HOTSPOT_LABEL[h.kind]} · ${h.detail}`;
+      b.append(dot, t, d);
+      b.title = 'Jump to this spot';
+      b.addEventListener('click', () => audio.seek(h.timeMs));
+      return b;
+    }));
+  };
+
   // ------------------------------------------------------------ generate
   const versionName = (stars: number) => `${tierName(stars)} ${state.keys}K${state.style !== 'balanced' && state.style !== 'auto' ? ` ${STYLES[state.style].label}` : ''}`;
   const request = (stars = state.stars, seed = state.seed): GenRequest => {
@@ -889,6 +924,7 @@ export function initStudio(deps: StudioDeps) {
       check(d.tightReleases < 1, 'LN releases', d.tightReleases < 1 ? 'clean' : `${d.tightReleases.toFixed(0)} tight`),
       check(Math.abs(rep.stars - res.req.stars) <= 0.15, 'Star target', `${rep.stars.toFixed(2)} / ${res.req.stars.toFixed(2)}`),
     ].join('');
+    renderFeelCard(rep);
     drawGraph();
     // pattern timeline under the graph (same time axis as the curve)
     const tl = $('r-timeline');

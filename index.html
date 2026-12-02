@@ -235,6 +235,13 @@
                 <div class="card-title">Clean check</div>
                 <div class="checks" id="r-clean"></div>
               </div>
+              <div class="card" id="r-feel-card">
+                <div class="card-title">Feel <span class="hint" id="r-feel-sub"></span></div>
+                <div class="feel-strip" id="r-feel-strip" title="Local feel over time: green smooth, red rough. Click to seek"></div>
+                <div class="checks" id="r-feel"></div>
+                <div class="feel-spots" id="r-feel-spots" aria-label="Roughest spots"></div>
+                <p class="muted small">Standalone Feel-Scoring, shown for reference only. It is computed after the chart is made and never changes or picks notes.</p>
+              </div>
             </div>
           </div>
           <div class="card mapset">
@@ -319,7 +326,7 @@
         <button data-tab="sources">Sources</button>
         <button data-tab="check">Check</button>
         <button data-tab="sv">SV</button>
-        <button data-tab="design">Playtest         <button data-tab="design">Design &amp; Replay</button>amp; Replay</button>
+        <button data-tab="design">Playtest &amp; Replay</button>
         <button data-tab="help">Keys</button>
       </nav>
 
@@ -600,6 +607,12 @@
         </div>
         <div id="pat-summary" class="muted"></div>
         <div id="pat-category" class="category"></div>
+        <h3>Feel <span id="feel-ed-score" class="feel-badge"></span></h3>
+        <div class="row wrap"><label class="chk"><input id="feel-ed-show" type="checkbox" checked /> show feel on the overview and beside the lanes</label></div>
+        <div id="feel-ed-strip" class="feel-strip" title="Local feel over time: green smooth, red rough. Click to seek"></div>
+        <div id="feel-ed-subs" class="chips"></div>
+        <div id="feel-ed-spots" class="feel-spots" aria-label="Roughest spots"></div>
+        <p class="muted small">Standalone Feel-Scoring (read-only). It updates with the pattern analysis and never changes notes.</p>
         <h3>Suggested osu! user tags</h3>
         <div id="pat-tags" class="tags"></div>
         <p class="muted small">Tag rules adapted from Columnist (validated on osu! user-tag votes) plus this classifier's section analysis. Treat them as suggestions.</p>
@@ -682,12 +695,19 @@
           <div class="row"><button id="wb-separate" hidden>Separate instruments</button><button id="wb-load-stems">Load stems</button><button id="wb-cancel" hidden>Cancel</button></div>
           <p id="wb-sep-note" class="muted small" role="status"></p>
           <label class="chk"><input type="checkbox" id="gen-instruments" /> Build from instruments</label>
+          <label class="chk" title="Every detected sound is a note at its own millisecond and length, in the lane of its left/right position. No trained model, grid, thinning or patterns."><input type="checkbox" id="gen-vibe" /> Vibe Mapping (time, length and stereo position as heard)</label>
+          <div id="gen-vibe-opts" class="row wrap" hidden>
+            <label title="Independent strict Vibe Mapping v2 engine, or previous PR #15 v1 engine for A/B comparison">engine <select id="gen-vibe-engine"><option value="v2" selected>Strict v2 (independent)</option><option value="v1">Previous v1 (PR #15)</option></select></label>
+            <label title="A sound lasting at least this long becomes a hold ending where it ends">hold from <input id="gen-vibe-hold" type="number" min="20" max="2000" step="10" value="100" /> ms</label>
+            <label title="Fixed centre rule for even key counts">even centre <select id="gen-vibe-centre"><option value="odd-middle-even-left" selected>left of centre</option><option value="odd-middle-even-right">right of centre</option></select></label>
+            <label title="The song's mix, or the stems included in the mixer (each with its own left and right channels)">sounds from <select id="gen-vibe-from"><option value="mix">the mix</option><option value="stems">included stems</option></select></label>
+          </div>
           <p id="gen-music" class="small muted" aria-live="polite"></p>
         </div>
         <div class="row wrap">
           <label>Scope <select id="gen-scope"><option value="size">Pattern Size at the cursor</option><option value="range">auto-map range</option><option value="priority">Sound Priority marks</option><option value="song">whole song</option></select></label>
         </div>
-        <div class="row wrap">
+        <div id="gen-target" class="row wrap">
           <label>★ <input id="gen-stars" type="number" min="1" max="12" step="0.1" value="4" /></label>
           <label title="How readily a lasting sound becomes a hold">holds <input id="gen-holds" type="range" min="0" max="1" step="0.05" value="0.5" /></label>
         </div>
@@ -698,8 +718,83 @@
           <div class="preview-tracks">
             <span>Density</span><div class="preview-track" data-preview-track="density"></div>
             <span>Pitch jumps</span><div class="preview-track" data-preview-track="pitch"></div>
+            <span>Timbre shifts</span><div class="preview-track" data-preview-track="timbre"></div>
+            <span data-preview-row="musical" hidden>Musical</span><div class="preview-track" data-preview-track="musical" data-preview-row="musical" hidden></div>
+            <span data-preview-row="collisions" hidden>Collisions</span><div class="preview-track" data-preview-track="collisions" data-preview-row="collisions" hidden></div>
             <div class="preview-times"><span data-preview-start></span><span data-preview-end></span></div>
           </div>
+          <div id="vibe-spectro" class="vibe-spectro" data-preview-row="musical" hidden>
+            <div class="row wrap">
+              <span class="small muted">Spectrogram (mix)</span>
+              <label>view <select id="spec-mode"><option value="scope">whole scope</option><option value="follow">follow playhead (6 s)</option></select></label>
+              <label class="chk" title="Colour each time–frequency cell by its stereo position"><input type="checkbox" id="spec-pan" checked /> stereo-pan colour</label>
+              <label class="chk" title="Draw the Strict v2 sounds at their pitch; red crosses are collisions"><input type="checkbox" id="spec-events" checked /> sounds</label>
+              <span id="spec-readout" class="small muted" aria-live="off"></span>
+            </div>
+            <canvas id="spec-canvas" class="spec-canvas" title="Click to seek" aria-label="Spectrogram of the preview scope, coloured by stereo position"></canvas>
+            <canvas id="spec-pan-strip" class="spec-pan-strip" title="Each sound's stereo position (left at the top) against the lane boundaries. Click to seek" aria-label="Stereo position of each sound against the lane boundaries"></canvas>
+            <p class="small muted">Brightness is level; colour is where the energy sits, left (blue), centre (grey) or right (orange). The strip shows each sound's position against the lane boundaries (dashed: centre). Read-only: nothing here changes Strict v2.</p>
+          </div>
+          <div id="vibe-tools" class="vibe-tools" data-preview-row="collisions" hidden>
+            <div class="row wrap">
+              <label class="chk" title="Loop playback across the active preview scope"><input type="checkbox" id="vibe-loop" /> Loop scope</label>
+              <button type="button" id="vibe-jump-325" class="small" title="Quick jump to 3:25.17">3:25.17</button>
+              <button type="button" id="vibe-jump-346" class="small" title="Quick jump to 3:46.00">3:46.00</button>
+              <button type="button" id="vibe-export-json" class="small" title="Export full Vibe v2 event trace, collisions, and musical analysis as JSON">Export JSON</button>
+              <button type="button" id="vibe-audition-open" class="small" title="Listen to each collision: the blocked sound, the note blocking it, both, or the mix around them" hidden>Audition collisions</button>
+            </div>
+            <div id="vibe-audition" class="vibe-audition" hidden>
+              <div class="row wrap">
+                <button type="button" id="aud-prev" class="small" title="Previous collision" aria-label="Previous collision">◀</button>
+                <span id="aud-title" class="small grow"></span>
+                <button type="button" id="aud-next" class="small" title="Next collision" aria-label="Next collision">▶</button>
+              </div>
+              <div class="row wrap">
+                <button type="button" id="aud-blocked" class="small" title="The sound Strict could not write, cut from the song">Blocked sound</button>
+                <button type="button" id="aud-blocker" class="small" title="The sound whose note holds the lane">Blocking note</button>
+                <button type="button" id="aud-ab" class="small">Blocking → blocked</button>
+                <button type="button" id="aud-context" class="small" title="The full mix around both, with a low tick at the blocking note and a high tick at the blocked sound">In context</button>
+                <button type="button" id="aud-stop" class="small">Stop</button>
+                <label class="chk" title="Keep only the band holding the sound's measured partials"><input type="checkbox" id="aud-band" checked /> isolate band</label>
+                <label class="chk"><input type="checkbox" id="aud-ticks" checked /> onset ticks</label>
+              </div>
+              <div class="row wrap">
+                <span class="muted small">Verdict:</span>
+                <button type="button" class="small" data-verdict="independent" title="A real, separate onset">independent onset</button>
+                <button type="button" class="small" data-verdict="artifact" title="Reverb retrigger, split transient, beating, …">artifact</button>
+                <button type="button" class="small" data-verdict="unsure">unsure</button>
+                <button type="button" id="aud-export" class="small" title="Download the verdicts as JSON (diagnostic only, never used for generation or training)">Export audit</button>
+              </div>
+              <p id="aud-status" class="small muted" aria-live="polite"></p>
+            </div>
+            <div class="row wrap" id="vibe-compare-bar">
+              <span class="muted small">Compare:</span>
+              <button type="button" id="vibe-cmp-v2" class="small on">Strict v2</button>
+              <button type="button" id="vibe-cmp-v1" class="small">Prev v1</button>
+              <button type="button" id="vibe-cmp-ranked" class="small">Ranked</button>
+              <button type="button" id="vibe-cmp-draft" class="small" hidden>Playable draft</button>
+            </div>
+            <div id="vibe-draft" class="vibe-draft" data-preview-row="musical" hidden>
+              <div class="row wrap">
+                <button type="button" id="draft-fork" class="small" title="Make a separate, non-strict copy of the Strict v2 preview that is easier to play. Strict v2 itself stays as generated">Fork playable draft</button>
+                <label title="Same-lane notes closer than this move to a free neighbouring lane, or are left out">min jack <input id="draft-jack" type="number" min="0" max="1000" step="5" value="70" /> ms</label>
+                <label title="A hold ending closer than this to the next note in its lane is shortened">release gap <input id="draft-gap" type="number" min="0" max="1000" step="5" value="40" /> ms</label>
+                <label title="How many lanes a note may move sideways">lane shift <input id="draft-shift" type="number" min="0" max="8" step="1" value="1" /></label>
+                <label class="chk" title="Also place sounds Strict could not write (collisions) in the nearest free lane"><input type="checkbox" id="draft-rehome" /> place collided sounds</label>
+                <button type="button" id="draft-save" class="small" title="Download the draft as a new difficulty (.osu); the open chart is not changed" hidden>Save draft as new difficulty</button>
+              </div>
+              <p id="draft-note" class="small muted" aria-live="polite"></p>
+              <div id="draft-log" class="draft-log" hidden></div>
+            </div>
+            <div id="vibe-diff-summary" class="vibe-diff small muted" hidden></div>
+            <div id="vibe-diff-list" class="sound-table vibe-diff-list" hidden></div>
+          </div>
+          <details id="gen-sounds" data-preview-row="collisions" hidden>
+            <summary>Sounds</summary>
+            <p class="muted small">Each sound: start and end as detected and as written, what ended it, its left/right energy and lane. Click a row to listen and inspect.</p>
+            <pre id="vibe-inspector" class="vibe-inspector" hidden></pre>
+            <div class="sound-table" role="table" aria-label="Sounds in the preview"></div>
+          </details>
         </section>
         <details id="wb-stems" class="workbench-details">
           <summary>Stem mixer</summary>
@@ -713,6 +808,7 @@
         </details>
         <details class="workbench-details">
           <summary>Generation settings</summary>
+          <label id="gen-learned-wrap" class="chk" hidden><input id="gen-learned-lanes" type="checkbox" checked /> Ranked lane placement (4K and 7K)</label>
           <div class="slider-row"><span title="w_A: how hard a sound hits and how much it stands out">w<sub>A</sub> attack</span><input id="gen-wa" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wa-v">1.0</span></div>
           <div class="slider-row"><span title="w_T: a change of the kind of sound">w<sub>T</sub> timbre</span><input id="gen-wt" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wt-v">1.0</span></div>
           <div class="slider-row"><span title="w_V: pitched sounds, and sounds where the voice sings (Sources)">w<sub>V</sub> voice</span><input id="gen-wv" type="range" min="0" max="2" step="0.1" value="1" /><span id="gen-wv-v">1.0</span></div>

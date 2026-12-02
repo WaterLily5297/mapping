@@ -17,6 +17,10 @@ import { classifyPatterns, PATTERN_INFO, summarize, describeTags, type PatternTy
 import { generateFromAnalysis, resolveDirection, loudnessForMap, type Difficulty, STYLES, type StyleChoice } from './automap/generate';
 import { generateForStars, generateBestOf, QR_CANDIDATES } from './automap/target';
 import { starRating } from './analysis/difficulty';
+import { scoreFeel } from './analysis/feel';
+import { feelSummary, feelLine } from './analysis/feelsummary';
+import { parseOsr } from './tools/osr';
+import { judge } from './tools/judge';
 import { fitDifficulty, rebirthToOfficial, officialToRebirth } from './tools/difficultyfit';
 import { analyze, analyzeStereo, estimateTempo, stereoWidth } from './automap/analysis';
 import { aiBestOf } from './ai/bestof';
@@ -48,6 +52,7 @@ import { generateFromMusic } from './automap/musicchart';
 import { INSTRUMENT_PARTS, instrumentName, separationMode } from './automap/instrumentparts';
 import { defaultSeparationDir, findSeparationInstall, runSeparation, type SeparationJob, type SeparationResult } from './ai/separation';
 import { findMugInstall, runMug, mugPatternsForStyle, type MugOptions, type MugJob } from './ai/mug';
+import { runVibe2, type CentreRule } from './vibe';
 
 const HELP = `maniamap ${VERSION} — osu!mania mapping tools for any key count (1K-18K)
 
@@ -66,6 +71,9 @@ map tools (input: .osu file, output: -o FILE, default "<input>.<command>.osu"):
   sr       <map.osu|.osz> [--rate 1.2] [--json]
                                            star rating (Star Rating Rebirth, any key count) with
                                            the osu! estimate and a difficulty graph over time
+  feel     <map.osu|.osz> [--from ms --to ms] [--osr replay.osr] [--json]
+                                           standalone mathematical biomechanical feel score (0-100,
+                                           any key count, 4K vs multi-K aware, zero manual labels)
   adjust   <map.osu> --stars X [--tolerance 0.1] [--allow-jacks] [--seed S]
            [--audio FILE | --no-contrast]  contrast-aware with the song's audio (default: the
                                     map's own audio file next to it, when found)
@@ -93,6 +101,11 @@ auto-mapper:
                                 sound = sound-driven: notes at the song's own attack times (to the ms),
                                 lanes follow the sound's direction (--holds 0..1, --sensitivity 0..1)
                                 mug = MuG Diffusion (4K only)
+  vibe     <song.mp3|ogg|wav> --keys N [--rate 22050|44100|48000] [--hold-from 100] [--end-drop 10]
+           [--centre left|right] [--offset 0] [--trace out.json] [-o out.osz | out.osu]
+                                independent Strict Vibe Mapping v2 (stereo position -> lane,
+                                millisecond precision, true acoustic LN duration, lossless round-trip,
+                                zero pretrained weights or pattern templates)
            [--style auto|balanced|stream|jumpstream|chordjack|tech|ln]   (auto: learned, per section)
            [--timing map.osu]  use that map's timing (all red lines: songs with tempo changes)
            --stars X: set the difficulty first; the generator searches its settings until the
@@ -314,6 +327,11 @@ function printDirt(before: Beatmap, after: Beatmap) {
   console.log(`  fast jacks ${f(b.fastJacks)} -> ${f(d.fastJacks)}   jacks ${f(b.jacks)} -> ${f(d.jacks)}   hand overload ${f(b.handOverload)} -> ${f(d.handOverload)}   hand imbalance ${b.handImbalance.toFixed(2)} -> ${d.handImbalance.toFixed(2)}`);
   console.log(`  short LNs ${f(b.shortLNs)} -> ${f(d.shortLNs)}   tight releases ${f(b.tightReleases)} -> ${f(d.tightReleases)}   off-grid releases ${f(b.offGridReleases)} -> ${f(d.offGridReleases)}   locked holds ${f(b.lockedHolds)} -> ${f(d.lockedHolds)}`);
   console.log(`  dirt score ${f(b.score)} -> ${f(d.score)}`);
+}
+
+/** read-only Feel-Scoring line for generator output (non-strict engines only; never changes the chart) */
+function printFeel(map: Beatmap) {
+  if (map.notes.length) console.log(feelLine(feelSummary(map)));
 }
 
 function printInfo(map: Beatmap) {
@@ -708,6 +726,10 @@ async function runUpdate(a: Args) {
     if (r.status !== 0) die('the install step failed; see above');
     return;
   }
+  // a native desktop package (bundled Node.js runtime, .deb / setup.exe): the system package manager
+  // or the installer owns the files, so only check and point to the new installer
+  const desktop = join(appRoot, '..', 'desktop-package.json');
+  const isDesktop = existsSync(desktop);
   // a release package: download the newest release next to this one and install it
   let rel: { tag_name: string; assets: { name: string; browser_download_url: string }[] };
   try {
@@ -719,6 +741,10 @@ async function runUpdate(a: Args) {
   const latest = rel.tag_name.replace(/^v/, '');
   if (!newerVersion(latest, VERSION)) { console.log(`maniamap ${VERSION} is up to date.`); return; }
   console.log(`maniamap ${latest} is available (you have ${VERSION}).`);
+  if (isDesktop) {
+    console.log(`This is the desktop package: install the new ${IS_WINDOWS ? 'setup.exe' : '.deb or desktop .tar.gz'} from https://github.com/WaterLily5297/mapping/releases/tag/${rel.tag_name}`);
+    return;
+  }
   if (a.check) return;
   const asset = rel.assets.find((x) => RELEASE_ASSET.test(x.name));
   const sum = rel.assets.find((x) => x.name === `${asset?.name}.sha256`);
@@ -929,6 +955,7 @@ async function runAi(input: string, a: Args) {
     post.map = f.map;
   }
   printInfo(post.map);
+  printFeel(post.map);
   const r = classifyPatterns(post.map);
   console.log(`\npatterns: ${r.category} — ${summarize(r, 4)}`);
   for (const c of post.styleCheck) console.log(`  requested ${c.tag.padEnd(22)} ${c.matched ? 'found' : 'NOT found'}${c.score !== undefined ? ` (score ${c.score.toFixed(2)})` : ''}`);
@@ -965,6 +992,7 @@ async function runSoundCli(input: string, keys: number, a: Args) {
       const r = generateFromMusic(music, opts);
       writeChart(r.map, input, out);
       console.log(`${r.stars} stars, ${r.report.notes} notes from ${r.report.chosen} of ${r.report.events} musical events (${r.report.holds} holds).`);
+      printFeel(r.map);
       console.log(`wrote ${out}`);
       return;
     } finally { if (work) rmSync(work, { recursive: true, force: true }); }
@@ -976,6 +1004,7 @@ async function runSoundCli(input: string, keys: number, a: Args) {
   writeChart(r.map, input, out);
   const d = r.report;
   console.log(`${r.stars} stars, ${r.map.notes.length} notes from ${d.chosen} of ${d.sounds} sounds (${d.chords} chords, ${d.holds} holds); direction kept on ${d.directionKept} of ${d.directionSteps} steps; ${d.moved} moved and ${d.dropped} left out for playability`);
+  printFeel(r.map);
   console.log(`wrote ${out}`);
 }
 
@@ -1030,6 +1059,7 @@ async function runMugCli(input: string, a: Args) {
     post.map = f.map;
   }
   printInfo(post.map);
+  printFeel(post.map);
   const r = classifyPatterns(post.map);
   console.log(`\npatterns: ${r.category} — ${summarize(r, 4)}`);
   writeChart(post.map, input, (a.o as string) ?? join(dirname(input), `${basename(input, extname(input))}.4k-mug.osz`));
@@ -1091,6 +1121,51 @@ async function main() {
       for (const x of rows) {
         console.log(`${x.version} (${x.keys}K${rate !== 1 ? `, ${rate}x` : ''}): ${x.stars.toFixed(2)} stars (Rebirth) ~ ${x.osu.toFixed(2)} osu!${x.r.extrapolated ? '  [key count outside the paper table: weights extrapolated]' : ''}`);
         console.log(`  ${sparkline(x.r.curve, 60)}  difficulty over time`);
+      }
+      return;
+    }
+    case 'feel': {
+      if (!input) die('usage: maniamap feel <map.osu|.osz> [--from ms --to ms] [--osr replay.osr] [--json]');
+      const maps: [string, Beatmap][] = [];
+      if (input.endsWith('.osz')) {
+        for (const [name, data] of Object.entries(unzipSync(readFileSync(input)))) {
+          if (!name.endsWith('.osu')) continue;
+          try { maps.push([name, parseOsu(strFromU8(data))]); } catch (e) { console.log(`skipped ${name}: ${(e as Error).message}`); }
+        }
+      } else maps.push([input, loadMap(input)]);
+      const lo = num(a, 'from', -Infinity)!;
+      const hi = num(a, 'to', Infinity)!;
+      const osrPath = typeof a.osr === 'string' ? a.osr : undefined;
+      const osrBytes = osrPath ? new Uint8Array(readFileSync(osrPath)) : undefined;
+      const rows = maps.map(([name, m]) => {
+        const f = scoreFeel(m, { lo, hi });
+        let replay: { player: string; accuracy: number; misses: number; meanAbsErrorMs: number } | undefined;
+        if (osrBytes) {
+          try {
+            const rep = parseOsr(osrBytes, f.keys);
+            const j = judge(m.notes, rep.events, Number(m.difficulty.get('OverallDifficulty') ?? 8));
+            const errs = j.results.map((h) => (h.error !== null ? Math.abs(h.error) : NaN)).filter(Number.isFinite);
+            const meanAbs = errs.length ? errs.reduce((s, v) => s + v, 0) / errs.length : 0;
+            replay = { player: rep.player, accuracy: +(j.accuracy * 100).toFixed(2), misses: j.counts.miss, meanAbsErrorMs: +meanAbs.toFixed(1) };
+          } catch (e) { console.error(`replay not used for ${name}: ${(e as Error).message}`); }
+        }
+        return { name, version: m.metadata.get('Version') ?? '', ...f, ...(replay ? { replay } : {}) };
+      });
+      if (a.json) { console.log(JSON.stringify(rows, null, 2)); return; }
+      for (const x of rows) {
+        console.log(`${x.version || x.name} (${x.keys}K, ${x.notes} notes, ${x.holds} holds)`);
+        console.log(`  feel score: ${x.score.toFixed(1)} / 100  (logit ${x.logit.toFixed(2)}, 4K tightness κ=${x.keyTightness.toFixed(2)})`);
+        console.log(`  sub-scores: flow ${x.subScores.flow} | jack comfort ${x.subScores.jackComfort} | hand balance ${x.subScores.handBalance} | LN indep ${x.subScores.lnIndependence} | rhythm ${x.subScores.rhythmicCoherence} | peak ${x.subScores.peakComfort}`);
+        if (x.windows.length) {
+          console.log(`  ${sparkline(Float32Array.from(x.windows.map((w) => w.score)), 60)}  feel over time`);
+        }
+        if (x.hotspots.length) {
+          console.log('  top strain hotspots:');
+          for (const h of x.hotspots.slice(0, 5)) console.log(`    ${fmtMs(h.timeMs).padStart(9)}  [${h.kind}]  sev=${h.severity.toFixed(2)}  ${h.detail}`);
+        }
+        if (x.replay) {
+          console.log(`  replay (${x.replay.player}): acc ${x.replay.accuracy}% | misses ${x.replay.misses} | mean |err| ${x.replay.meanAbsErrorMs} ms`);
+        }
       }
       return;
     }
@@ -1181,6 +1256,58 @@ async function main() {
       } else console.warn('audio not changed (audio file or ffmpeg not found)');
       return saveMap(map, input, `${rate}x`, a);
     }
+    case 'vibe': {
+      const keys = num(a, 'keys');
+      if (!keys || keys < 1 || keys > 18) die('--keys N is required (1..18)');
+      if (!input || !existsSync(input)) die('missing audio file');
+      const sr = num(a, 'rate', 22050)!;
+      const holdFromMs = num(a, 'hold-from', 100)!;
+      const endDropDb = num(a, 'end-drop', 10)!;
+      const offsetMs = num(a, 'offset', 0)!;
+      const centre: CentreRule = a.centre === 'right' ? 'odd-middle-even-right' : 'odd-middle-even-left';
+      const st = decodeStereoWithFfmpeg(input, sr);
+      const mono0 = st ? null : decodeWithFfmpeg(input, sr);
+      const [L, R] = st ?? [mono0!, null];
+      const sha256 = createHash('sha256').update(readFileSync(input)).digest('hex');
+      const base = basename(input, extname(input));
+      const res = runVibe2(
+        [{
+          name: base,
+          rate: sr,
+          left: L,
+          right: R,
+          info: {
+            originalSampleRate: sr,
+            sha256,
+            decode: `ffmpeg stereo f32le @ ${sr} Hz`,
+            offsetMs,
+          },
+        }],
+        {
+          keys,
+          holdFromMs,
+          endDropDb,
+          centreRule: centre,
+        },
+      );
+      res.map.general.set('AudioFilename', basename(input));
+      res.map.metadata.set('Title', (a.title as string) ?? base);
+      if (typeof a.artist === 'string') res.map.metadata.set('Artist', a.artist);
+      if (typeof a.creator === 'string') res.map.metadata.set('Creator', a.creator);
+      const out = (a.o as string) ?? join(dirname(input), `${base}.${keys}k.vibe.osz`);
+      writeChart(res.map, input, out);
+      if (typeof a.trace === 'string') {
+        writeFileSync(a.trace, JSON.stringify(res.trace, null, 2));
+        console.log(`wrote trace ${a.trace}`);
+      }
+      const s = res.trace.summary;
+      const rt = res.trace.exportVerification;
+      console.log(
+        `vibe2 (${keys}K, ${sr} Hz): ${s.written}/${s.events} notes (${s.holds} holds, ${s.blocked} collisions, ${s.centred} centred), ` +
+        `readout ${res.trace.stars.toFixed(2)} stars, round-trip ${rt.ok ? 'OK' : `FAILED (${rt.errors.join('; ')})`}`,
+      );
+      return;
+    }
     case 'automap': {
       const keys = num(a, 'keys');
       if (!keys) die('--keys N is required (1..18)');
@@ -1257,6 +1384,7 @@ async function main() {
         if (!r.reached) console.log(`  ${r.stars < targetStars ? `this song cannot go higher cleanly at ${keys}K (around ${r.stars.toFixed(1)} stars max); try more keys or a rate change` : 'could not go lower'}`);
       } else map = generateFromAnalysis(analysisOf(), genOpts);
       printInfo(map);
+      printFeel(map);
       if (genOpts.shapeMix) {
         const t = genOpts.shapeMix, tot = MIX_SHAPES.reduce((x, k) => x + Math.max(0, t[k] ?? 0), 0) || 1, got = shapeMixOf(analyzeShapes(map).share);
         const dist = MIX_SHAPES.reduce((x, k) => x + Math.abs(got[k] - Math.max(0, t[k] ?? 0) / tot), 0) / 2;
