@@ -11,6 +11,7 @@ import { type Beatmap, type Note, type TimingPoint, createBeatmap, makeNote, sor
 import { snapTime, redLineAt } from '../core/timing';
 import { rng } from '../core/rng';
 import { type Style, type StyleDef, type Family, STYLES, placeColumns, type PlannedRow } from './patternize';
+import { applyMotifSymmetry } from './phrasemotif';
 import { songContext, measureFeatures, predictStyle } from './stylefeatures';
 import { STYLE_MODEL, styleModelFor } from './stylemodel';
 import { gridTicksFor, gridDivisors, rhythmContext, tickFeatures, rhythmScore } from './rhythm';
@@ -109,6 +110,8 @@ export interface AutoMapOptions {
    * defaultContrast(stars). Ranked maps follow loudness more than onsets (scripts/bench/contour.ts).
    */
   contrast?: number;
+  /** Reuse & mirror repeated bar motifs and refine non-motif bars with look-ahead beam search (default true). */
+  motifSymmetry?: boolean;
   seed?: number;
   metadata?: { title?: string; artist?: string; creator?: string; version?: string; audioFilename?: string };
   onProgress?: (stage: string, p: number) => void;
@@ -399,6 +402,17 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
     minJackGap: jackLimit,
     lean: dir === 'stereo' ? 1 : 0,
   });
+  // Ranked/Tourney-aligned motif reuse, alternating mirror symmetry, and bar-window beam refinement
+  if (opts.motifSymmetry !== false && keys >= 2 && beatLen > 0) {
+    applyMotifSymmetry(plan, placed, {
+      keys,
+      barMs: beatLen * 4,
+      offset,
+      jackLimit,
+      stereo: dir === 'stereo',
+      beamRefine: !mixW && !shapeRows && dir !== 'stereo',
+    });
+  }
   // the pattern engine keeps the hands balanced, which overrides the stereo lean; mirror whole
   // measures (pattern shapes stay intact) so the hand on the sound's side plays it
   if (dir === 'stereo') mirrorToDirection(plan, placed, keys, beatLen * 4, offset, jackLimit);

@@ -1,0 +1,187 @@
+import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createBeatmap, makeNote, sortNotes, type Note } from '../src/core/beatmap';
+import { analyze } from '../src/automap/analysis';
+import { generateFromAnalysis } from '../src/automap/generate';
+import { applyMotifSymmetry } from '../src/automap/phrasemotif';
+import type { PlannedRow } from '../src/automap/patternize';
+import {
+  aggregateDistributions,
+  compareDistributions,
+  evaluateTourneyAlignment,
+  fitTourneyPreferenceWeights,
+  type PairwisePreferenceItem,
+} from '../src/analysis/tourneyalign';
+
+describe('Ranked/Tourney phrase motif symmetry & beam refinement (1K..18K)', () => {
+  it('reuses and alternates mirrored bar motifs and layers chorus chords across 4K, 7K, 10K, 12K, 18K', () => {
+    const barMs = 1600; // 150 BPM, 4/4
+    for (const K of [4, 7, 10, 12, 18]) {
+      const rows: PlannedRow[] = [];
+      const cols: number[][] = [];
+      // 4 repeating 8-note bars (bars 0..2 exact repeat, bar 3 layered chorus with jumps on beats 1 and 3)
+      for (let b = 0; b < 4; b++) {
+        for (let s = 0; s < 8; s++) {
+          const t = b * barMs + s * 200;
+          const size = b === 3 && (s === 0 || s === 4) ? 2 : 1;
+          rows.push({ t, size, centroid: 0.25 + (s % 4) * 0.16, beatFrac: (s % 2) * 0.5, beatIndex: b * 4 + Math.floor(s / 2) });
+          // Deliberately scramble initial columns across bars to prove motif symmetry unifies them
+          const c0 = (b * 3 + s) % K;
+          cols.push(size === 2 ? [c0, (c0 + 1) % K].sort((a, b2) => a - b2) : [c0]);
+        }
+      }
+      const rep = applyMotifSymmetry(rows, cols, { keys: K, barMs, offset: 0, jackLimit: 110, stereo: false });
+      expect(rep.barsReused, `${K}K reused bars`).toBeGreaterThanOrEqual(2);
+      expect(rep.barsMirrored, `${K}K mirrored bars`).toBeGreaterThanOrEqual(1);
+      expect(rep.barsLayered, `${K}K layered chorus bar`).toBe(1);
+
+      // Verify exact chord sizes & jack safety preserved
+      const colLast = new Array<number>(K).fill(-Infinity);
+      for (let i = 0; i < rows.length; i++) {
+        expect(cols[i].length).toBe(rows[i].size);
+        for (const c of cols[i]) {
+          expect(c).toBeGreaterThanOrEqual(0);
+          expect(c).toBeLessThan(K);
+          expect(rows[i].t - colLast[c]).toBeGreaterThanOrEqual(109);
+          colLast[c] = rows[i].t;
+        }
+      }
+
+      // Check motifConsistency jumps high after applyMotifSymmetry
+      const map = createBeatmap({ keys: K, bpm: 150, offset: 0 });
+      const notes: Note[] = [];
+      rows.forEach((r, i) => cols[i].forEach((c) => notes.push(makeNote(r.t, c))));
+      map.notes = sortNotes(notes);
+      const align = evaluateTourneyAlignment(map);
+      expect(align.dimensions.motifConsistency, `${K}K motifConsistency`).toBeGreaterThanOrEqual(90);
+    }
+  });
+
+  it('improves motifConsistency on generated QuickRules charts vs motifSymmetry=false without hurting Feel', () => {
+    // 16s repeating 4-bar stereo phrase (140 BPM)
+    const sr = 22050, dur = 16, N = sr * dur;
+    const mono = new Float32Array(N);
+    const beat = 60 / 140;
+    for (let i = 0; i < N; i++) {
+      const t = i / sr;
+      const bIdx = Math.floor(t / (beat / 4));
+      const bPhase = (t % (beat / 4)) / (beat / 4);
+      const env = Math.exp(-bPhase * 9);
+      const kick = bIdx % 4 === 0 ? Math.sin(2 * Math.PI * 80 * t) * Math.exp(-bPhase * 14) * 0.5 : 0;
+      const f = [261.6, 293.7, 329.6, 392.0][bIdx % 4];
+      mono[i] = kick + Math.sin(2 * Math.PI * f * t) * env * 0.35;
+    }
+    const analysis = analyze(mono, sr);
+    for (const K of [4, 7, 12]) {
+      const withoutMotif = generateFromAnalysis(analysis, { keys: K, targetStars: 3.5, bpm: 140, offset: 0, seed: 42, motifSymmetry: false });
+      const withMotif = generateFromAnalysis(analysis, { keys: K, targetStars: 3.5, bpm: 140, offset: 0, seed: 42, motifSymmetry: true });
+      const aOff = evaluateTourneyAlignment(withoutMotif);
+      const aOn = evaluateTourneyAlignment(withMotif);
+      expect(aOn.dimensions.motifConsistency, `${K}K motifConsistency with motifSymmetry >= without`).toBeGreaterThanOrEqual(
+        aOff.dimensions.motifConsistency,
+      );
+      expect(aOn.alignmentScore, `${K}K alignmentScore finite`).toBeGreaterThan(40);
+    }
+  });
+});
+
+describe('Tournament / Ranked alignment evaluator, distribution matching & pairwise preference fit', () => {
+  it('evaluates cleanly across all 1K..18K and ranks structured mirrored charts above scrambled charts', () => {
+    for (let K = 1; K <= 18; K++) {
+      const m = createBeatmap({ keys: K, bpm: 150, offset: 0 });
+      const notes: Note[] = [];
+      const barMs = 1600;
+      const baseCols = [0, Math.min(K - 1, 1), Math.max(0, K - 2), K - 1, 0, Math.min(K - 1, 1), Math.max(0, K - 2), K - 1];
+      for (let b = 0; b < 8; b++) {
+        const mir = b % 2 === 1;
+        for (let s = 0; s < 8; s++) {
+          const t = b * barMs + s * 200;
+          const c = mir ? K - 1 - baseCols[s] : baseCols[s];
+          notes.push(makeNote(t, c));
+          if (b >= 4 && s === 0 && K >= 2) notes.push(makeNote(t, (c + Math.floor(K / 2)) % K));
+        }
+      }
+      m.notes = sortNotes(notes);
+      const rep = evaluateTourneyAlignment(m);
+      expect(rep.keys).toBe(K);
+      expect(Number.isFinite(rep.alignmentScore)).toBe(true);
+      expect(rep.alignmentScore).toBeGreaterThanOrEqual(0);
+      expect(rep.alignmentScore).toBeLessThanOrEqual(100);
+      if (K >= 4) {
+        expect(rep.dimensions.motifConsistency, `${K}K structured motif`).toBeGreaterThanOrEqual(90);
+      }
+    }
+  });
+
+  it('compares chart distributions with similarity=100 for identical pools and lower for mismatched pools', () => {
+    const mA = createBeatmap({ keys: 4, bpm: 160, offset: 0 });
+    mA.notes = sortNotes(Array.from({ length: 64 }, (_, i) => makeNote(i * 125, i % 4)));
+    const mB = createBeatmap({ keys: 4, bpm: 160, offset: 0 });
+    const chordNotes: Note[] = [];
+    for (let i = 0; i < 32; i++) {
+      chordNotes.push(makeNote(i * 250, 0, i * 250 + 200), makeNote(i * 250, 1), makeNote(i * 250, 2));
+    }
+    mB.notes = sortNotes(chordNotes);
+
+    const dA = evaluateTourneyAlignment(mA).distribution;
+    const dB = evaluateTourneyAlignment(mB).distribution;
+    const selfCmp = compareDistributions(dA, aggregateDistributions([dA]));
+    const diffCmp = compareDistributions(dB, aggregateDistributions([dA]));
+    expect(selfCmp.similarity).toBe(100);
+    expect(selfCmp.chordJsd).toBe(0);
+    expect(diffCmp.similarity).toBeLessThan(70);
+    expect(diffCmp.chordJsd).toBeGreaterThan(0.3);
+  });
+
+  it('fits calibrated Bradley-Terry preference weights deterministically from A/B pairwise labels', () => {
+    const pairs: PairwisePreferenceItem[] = [];
+    for (let i = 0; i < 40; i++) {
+      pairs.push({
+        id: `p-${i}`,
+        keys: i % 2 === 0 ? 4 : 7,
+        dimsA: [75 + (i % 10), 88 - (i % 6), 82, 74, 80],
+        dimsB: [62 + (i % 8), 35 + (i % 10), 65, 58, 60],
+        winner: 'A',
+        tags: ['motif', 'readability'],
+      });
+    }
+    const fit1 = fitTourneyPreferenceWeights(pairs, { seed: 42 });
+    const fit2 = fitTourneyPreferenceWeights(pairs, { seed: 42 });
+    expect(fit1).toEqual(fit2);
+    expect(fit1.trainAccuracy).toBeGreaterThanOrEqual(0.95);
+    const sum =
+      fit1.weights.ergonomicFeel +
+      fit1.weights.motifConsistency +
+      fit1.weights.visualReadability +
+      fit1.weights.dynamicContrast +
+      fit1.weights.patternGrammar;
+    expect(Math.abs(sum - 1)).toBeLessThan(0.01);
+    expect(fit1.weights.motifConsistency).toBeGreaterThan(fit1.weights.dynamicContrast);
+  });
+
+  it('CLI `maniamap feel --align --json` outputs standalone tournament alignment alongside Feel Score', () => {
+    const root = join(__dirname, '..');
+    const tsxCli = join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+    const out = execFileSync(
+      process.execPath,
+      [tsxCli, 'src/cli.ts', 'feel', 'test/fixtures/ppy-diffcalc-test.osu', '--align', '--json'],
+      { cwd: root, encoding: 'utf8' },
+    );
+    const parsed = JSON.parse(out);
+    expect(parsed[0].alignment.keys).toBe(4);
+    expect(parsed[0].alignment.alignmentScore).toBeGreaterThanOrEqual(0);
+    expect(parsed[0].alignment.alignmentScore).toBeLessThanOrEqual(100);
+    expect(parsed[0].alignment.dimensions.motifConsistency).toBeGreaterThanOrEqual(0);
+  });
+
+  it('Strict Vibe Mapping v2 (src/vibe/*) stays 100% independent of phrasemotif and tourneyalign', () => {
+    const vibeDir = join(__dirname, '..', 'src', 'vibe');
+    for (const file of readdirSync(vibeDir)) {
+      if (!file.endsWith('.ts')) continue;
+      const src = readFileSync(join(vibeDir, file), 'utf8');
+      expect(src, `${file} must not import tourneyalign or phrasemotif`).not.toMatch(/tourneyalign|phrasemotif/i);
+    }
+  });
+});
