@@ -742,7 +742,7 @@ export function autoStyles(a: Analysis, offset: number, beatLen: number, keys: n
   const probs: number[][] = ms.map(({ t0, len }) => predictStyle(styleModelFor(keys), measureFeatures(ctx, t0, t0 + len, 4, 240000 / len, stars, keys)));
   const cj = STYLE_MODEL.classes.indexOf('chordjack');
   const js = STYLE_MODEL.classes.indexOf('jumpstream');
-  return probs.map((_, m) => {
+  const smoothed = probs.map((_, m) => {
     // smooth over -2..+2 measures
     const p = STYLE_MODEL.classes.map((_, c) => {
       let s = 0, w = 0;
@@ -759,7 +759,18 @@ export function autoStyles(a: Analysis, offset: number, beatLen: number, keys: n
     }
     const st = STYLE_MODEL.classes.indexOf('stream');
     if (speedBias > 0) { if (js >= 0) p[js] += speedBias * 0.3; if (st >= 0) p[st] += speedBias * 0.3; const c = STYLE_MODEL.classes.indexOf('chordjack'); if (c >= 0) p[c] -= speedBias * 0.3; }
-    return STYLES[STYLE_MODEL.classes[p.indexOf(Math.max(...p))]];
+    return p;
+  });
+  // 4-bar phrase grammar coherence: nudge near-tied adjacent measures toward their 4-bar phrase consensus
+  return smoothed.map((p, m) => {
+    const p0 = Math.floor(m / 4) * 4;
+    const p1 = Math.min(smoothed.length, p0 + 4);
+    const merged = p.map((v, c) => {
+      let phSum = 0;
+      for (let j = p0; j < p1; j++) phSum += smoothed[j][c];
+      return v + 0.14 * (phSum / Math.max(1, p1 - p0));
+    });
+    return STYLES[STYLE_MODEL.classes[merged.indexOf(Math.max(...merged))]];
   });
 }
 

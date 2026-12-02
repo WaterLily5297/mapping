@@ -6,6 +6,7 @@ import { createBeatmap, makeNote, sortNotes, type Note } from '../src/core/beatm
 import { analyze } from '../src/automap/analysis';
 import { generateFromAnalysis } from '../src/automap/generate';
 import { applyMotifSymmetry, alignLnReleases, applyChartMotifSymmetry } from '../src/automap/phrasemotif';
+import { arrangeLanes, hasLaneModel, laneWeightsFor, type LaneLink, type LaneRule } from '../src/automap/learnedlanes';
 import type { PlannedRow } from '../src/automap/patternize';
 import {
   aggregateDistributions,
@@ -249,5 +250,27 @@ describe('Tournament / Ranked alignment evaluator, distribution matching & pairw
     expect(picked.best.id).toBe('good');
     expect(picked.index).toBe(1);
     expect(picked.scores[1]).toBeGreaterThan(picked.scores[0]);
+  });
+
+  it('generalized Ranked lane prior covers 2K..18K with zero link violations and preserves exact timing', () => {
+    expect(hasLaneModel(1)).toBe(false);
+    for (let K = 2; K <= 18; K++) {
+      expect(hasLaneModel(K), `${K}K hasLaneModel`).toBe(true);
+      expect(laneWeightsFor(K).length, `${K}K 10 weights`).toBe(10);
+    }
+    for (const K of [2, 4, 5, 7, 10, 12, 18]) {
+      const notes = Array.from({ length: 24 }, (_, i) => makeNote(500 + i * 160, i % K));
+      const origTimes = notes.map((n) => n.time);
+      const rules: LaneRule[] = notes.map((note) => ({ note, lo: 0, hi: K - 1, anchor: 0.08 }));
+      const links: LaneLink[] = [];
+      for (let i = 1; i < notes.length; i++) {
+        const dir = Math.sign(notes[i].column - notes[i - 1].column);
+        if (dir !== 0) links.push({ before: notes[i - 1], after: notes[i], direction: dir, distance: 1, kind: 'pitch' });
+      }
+      const res = arrangeLanes(rules, links, K, 110);
+      expect(res.violations, `${K}K zero link violations`).toBe(0);
+      expect(notes.map((n) => n.time), `${K}K exact timing preserved`).toEqual(origTimes);
+      expect(notes.every((n) => n.column >= 0 && n.column < K), `${K}K lanes in range`).toBe(true);
+    }
   });
 });
