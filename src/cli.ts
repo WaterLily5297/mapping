@@ -51,6 +51,7 @@ import { generateFromMusic } from './automap/musicchart';
 import { INSTRUMENT_PARTS, instrumentName, separationMode } from './automap/instrumentparts';
 import { defaultSeparationDir, findSeparationInstall, runSeparation, type SeparationJob, type SeparationResult } from './ai/separation';
 import { findMugInstall, runMug, mugPatternsForStyle, type MugOptions, type MugJob } from './ai/mug';
+import { runVibe2, type CentreRule } from './vibe';
 
 const HELP = `maniamap ${VERSION} — osu!mania mapping tools for any key count (1K-18K)
 
@@ -99,6 +100,11 @@ auto-mapper:
                                 sound = sound-driven: notes at the song's own attack times (to the ms),
                                 lanes follow the sound's direction (--holds 0..1, --sensitivity 0..1)
                                 mug = MuG Diffusion (4K only)
+  vibe     <song.mp3|ogg|wav> --keys N [--rate 22050|44100|48000] [--hold-from 100] [--end-drop 10]
+           [--centre left|right] [--offset 0] [--trace out.json] [-o out.osz | out.osu]
+                                independent Strict Vibe Mapping v2 (stereo position -> lane,
+                                millisecond precision, true acoustic LN duration, lossless round-trip,
+                                zero pretrained weights or pattern templates)
            [--style auto|balanced|stream|jumpstream|chordjack|tech|ln]   (auto: learned, per section)
            [--timing map.osu]  use that map's timing (all red lines: songs with tempo changes)
            --stars X: set the difficulty first; the generator searches its settings until the
@@ -1231,6 +1237,58 @@ async function main() {
         } else console.warn('ffmpeg audio rate change failed; only the chart was changed');
       } else console.warn('audio not changed (audio file or ffmpeg not found)');
       return saveMap(map, input, `${rate}x`, a);
+    }
+    case 'vibe': {
+      const keys = num(a, 'keys');
+      if (!keys || keys < 1 || keys > 18) die('--keys N is required (1..18)');
+      if (!input || !existsSync(input)) die('missing audio file');
+      const sr = num(a, 'rate', 22050)!;
+      const holdFromMs = num(a, 'hold-from', 100)!;
+      const endDropDb = num(a, 'end-drop', 10)!;
+      const offsetMs = num(a, 'offset', 0)!;
+      const centre: CentreRule = a.centre === 'right' ? 'odd-middle-even-right' : 'odd-middle-even-left';
+      const st = decodeStereoWithFfmpeg(input, sr);
+      const mono0 = st ? null : decodeWithFfmpeg(input, sr);
+      const [L, R] = st ?? [mono0!, null];
+      const sha256 = createHash('sha256').update(readFileSync(input)).digest('hex');
+      const base = basename(input, extname(input));
+      const res = runVibe2(
+        [{
+          name: base,
+          rate: sr,
+          left: L,
+          right: R,
+          info: {
+            originalSampleRate: sr,
+            sha256,
+            decode: `ffmpeg stereo f32le @ ${sr} Hz`,
+            offsetMs,
+          },
+        }],
+        {
+          keys,
+          holdFromMs,
+          endDropDb,
+          centreRule: centre,
+        },
+      );
+      res.map.general.set('AudioFilename', basename(input));
+      res.map.metadata.set('Title', (a.title as string) ?? base);
+      if (typeof a.artist === 'string') res.map.metadata.set('Artist', a.artist);
+      if (typeof a.creator === 'string') res.map.metadata.set('Creator', a.creator);
+      const out = (a.o as string) ?? join(dirname(input), `${base}.${keys}k.vibe.osz`);
+      writeChart(res.map, input, out);
+      if (typeof a.trace === 'string') {
+        writeFileSync(a.trace, JSON.stringify(res.trace, null, 2));
+        console.log(`wrote trace ${a.trace}`);
+      }
+      const s = res.trace.summary;
+      const rt = res.trace.exportVerification;
+      console.log(
+        `vibe2 (${keys}K, ${sr} Hz): ${s.written}/${s.events} notes (${s.holds} holds, ${s.blocked} collisions, ${s.centred} centred), ` +
+        `readout ${res.trace.stars.toFixed(2)} stars, round-trip ${rt.ok ? 'OK' : `FAILED (${rt.errors.join('; ')})`}`,
+      );
+      return;
     }
     case 'automap': {
       const keys = num(a, 'keys');

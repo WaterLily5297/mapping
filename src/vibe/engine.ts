@@ -137,6 +137,14 @@ interface Live {
 const xOf = (l: number, r: number) =>
   l + r > 0 ? (Math.asin(Math.max(-1, Math.min(1, (r - l) / (r + l)))) * 2) / Math.PI : 0;
 const cents = (a: number, b: number) => 1200 * Math.abs(Math.log2(a / b));
+const isHarmonicMultiple = (a: number, b: number): boolean => {
+  const hi = Math.max(a, b);
+  const lo = Math.min(a, b);
+  if (lo <= 0) return false;
+  const r = hi / lo;
+  const n = Math.round(r);
+  return n >= 1 && n <= 4 && cents(hi, lo * n) < 75;
+};
 const db = (x: number) => 10 * Math.log10(Math.max(x, 1e-30));
 
 export function isMonoSignal(left: Float32Array, right: Float32Array | null): boolean {
@@ -229,9 +237,18 @@ function groupComponents(peaks: Peak[], a: Analyzer): Comp[] {
 
     const maxSieve = left.length + 1;
     for (let iter = 0; iter < maxSieve && left.length > 0; iter++) {
+      const remTotal = left.reduce((s, p) => s + p.e, 0);
+      const remSq = left.reduce((s, p) => s + p.e * p.e, 0);
+      const nEff = remSq > 0 ? (remTotal * remTotal) / remSq : 1;
       const top = left[0];
+      // Broadband unpitched / percussive spectrum (flat energy spread across many peaks):
+      // keep intact as one unpitched component rather than shredding into spurious harmonic slices.
+      if (left.length >= 6 && top.e < 0.16 * remTotal && nEff >= 7.5) break;
+
       if (top.hz > MAX_HARMONIC_F0_HZ) {
-        // Above musical fundamental range (>4.5 kHz): group remaining high-frequency peaks at this pan together
+        // Above musical fundamental range (>4.5 kHz): only split as a pitched high tone when a crisp
+        // partial actually dominates the remaining energy (avoid slicing broadband snares/hats at 4.5 kHz).
+        if (top.e < 0.25 * remTotal) break;
         const highs = left.filter((p) => p.hz > MAX_HARMONIC_F0_HZ);
         if (highs.length) {
           out.push(make(highs, highs[0].hz, highs[0].e / Math.max(total, 1e-30), false));
@@ -240,23 +257,29 @@ function groupComponents(peaks: Peak[], a: Analyzer): Comp[] {
           continue;
         }
       }
-      let best: { f0: number; members: Peak[]; e: number } | null = null;
+      let best: { f0: number; members: Peak[]; e: number; lowOrders: number } | null = null;
       for (let h = 1; h <= 6; h++) {
         const f0 = top.hz / h;
         if (f0 < 35 || f0 > MAX_HARMONIC_F0_HZ) continue;
         const members = left.filter((p) => {
           const n = Math.round(p.hz / f0);
-          return n >= 1 && n <= 24 && Math.abs(p.hz / (n * f0) - 1) <= HARM_TOL;
+          // Cap order at n <= 12 and bound absolute harmonic deviation to <= 0.18 * f0 so
+          // high-order bins cannot vacuously match every frequency in a broadband noise burst.
+          return n >= 1 && n <= 12 && Math.abs(p.hz / f0 - n) <= Math.min(0.18, n * HARM_TOL);
         });
         // Subharmonic hypothesis (h > 1) requires the fundamental (order 1) itself to be present
         if (h > 1 && !members.some((p) => Math.round(p.hz / f0) === 1)) continue;
+        const lowOrders = new Set(
+          members.map((p) => Math.round(p.hz / f0)).filter((n) => n >= 1 && n <= 6),
+        ).size;
         const e = members.reduce((s, p) => s + p.e, 0);
-        if (!best || e > best.e * 1.25) best = { f0, members, e };
+        if (!best || e > best.e * 1.25) best = { f0, members, e, lowOrders };
       }
       if (!best) break;
-      const { members, f0 } = best;
-      const orders = new Set(members.map((p) => Math.round(p.hz / f0)));
-      if (orders.size >= 2 || top.e >= 0.3 * total) {
+      const { members, f0, lowOrders } = best;
+      const strongPure = top.e >= 0.3 * remTotal;
+      const validHarmonic = lowOrders >= 2 && best.e >= 0.22 * remTotal;
+      if (strongPure || validHarmonic) {
         out.push(make(members, f0, best.e / Math.max(total, 1e-30), false));
         const memberSet = new Set(members);
         const nextLeft = left.filter((p) => !memberSet.has(p));
@@ -271,7 +294,7 @@ function groupComponents(peaks: Peak[], a: Analyzer): Comp[] {
     const pitched = out
       .filter((c) => !c.noisy && g.some((p) => c.peaks.some((q) => q.hz === p.hz)))
       .sort((p, q) => q.e - p.e)[0];
-    if (left.length && pitched && rest < pitched.e) {
+    if (left.length && pitched && rest < 0.25 * total) {
       pitched.peaks.push(...left.map((p) => ({ hz: p.hz, e: p.e })));
       pitched.noise = rest;
     } else if (left.length && rest >= 0.25 * total) {
@@ -1033,8 +1056,14 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
         const dx = mono ? 0 : Math.abs(lv.ev.stereo.pan - c.x);
         const sharedBins = c.bins.filter((b) => lv.bins.has(b)).length;
         const sameF0 = lv.f0 !== null && c.f0 !== null && cents(lv.f0, c.f0) < 75;
-        // Same pitch within stereo-widening tolerance (0.55) OR same pan & >=35% bin overlap
-        return (sameF0 && dx < SAME_PITCH_PAN_MERGE) || (dx < JOIN_PLACE && sharedBins >= 0.35 * c.bins.length);
+        const harmF0 = lv.f0 !== null && c.f0 !== null && isHarmonicMultiple(lv.f0, c.f0);
+        // Same pitch within stereo-widening tolerance (0.55), OR harmonic overtone/fundamental
+        // emerging at the same stereo place, OR same pan & >=35% bin overlap.
+        return (
+          (sameF0 && dx < SAME_PITCH_PAN_MERGE) ||
+          (harmF0 && dx < JOIN_PLACE) ||
+          (dx < JOIN_PLACE && sharedBins >= 0.35 * c.bins.length)
+        );
       });
 
       if (same) {
@@ -1046,8 +1075,8 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
         if (same.ev.joinedBecause.length < 4) {
           same.ev.joinedBecause.push(`${cid}: same place & pitch/bins (${pct}% shared) within sliding window`);
         }
-        // If this frame sees much stronger full-window energy than the first grazing frame, upgrade level & stereo
-        if (c.e > same.first * 1.35) {
+        // Upgrade level & stereo whenever a later sliding-window frame captures more of the attack body
+        if (c.e > same.first * 1.02) {
           same.first = c.e;
           same.peak = Math.max(same.peak, c.e);
           same.peakMs = Math.max(same.peakMs, t);
@@ -1064,11 +1093,15 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
               centerKind: classifyCenterKind(+c.x.toFixed(3), +c.conf.toFixed(2), false),
             };
           }
-          if (c.f0 && (!same.f0 || c.clarity > same.ev.pitchClarity)) {
+          if (c.f0 && (!same.f0 || c.clarity > same.ev.pitchClarity || (isHarmonicMultiple(same.f0, c.f0) && c.f0 < same.f0))) {
             same.f0 = c.f0;
             same.ev.pitchHz = +c.f0.toFixed(2);
             same.ev.pitchClarity = +c.clarity.toFixed(2);
           }
+        } else if (c.f0 && same.f0 && isHarmonicMultiple(same.f0, c.f0) && c.f0 < same.f0 && c.e >= same.first * 0.25) {
+          // Fundamental emerged shortly after an upper overtone: adopt the true fundamental
+          same.f0 = c.f0;
+          same.ev.pitchHz = +c.f0.toFixed(2);
         }
         for (const b of c.bins) same.bins.add(b);
         continue;
@@ -1098,13 +1131,15 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
       const lv = startLiveEvent(f, c, cid, refL, refR, PL, PR);
 
       // Secondary check on refined startMs: merge if refined start lands within 18 ms of an existing live sound
-      // at the same pitch (within stereo-widening tolerance) or same pan & overlapping bins
+      // at the same pitch (within stereo-widening tolerance), harmonic multiple at same pan, or same pan & overlapping bins
       const refinedDup = live.find((old) => {
         if (Math.abs(old.ev.startMs - lv.ev.startMs) > 18) return false;
         const dx = mono ? 0 : Math.abs(old.ev.stereo.pan - lv.ev.stereo.pan);
         const sameF0 = old.f0 !== null && lv.f0 !== null && cents(old.f0, lv.f0) < 75;
+        const harmF0 = old.f0 !== null && lv.f0 !== null && isHarmonicMultiple(old.f0, lv.f0);
         return (
           (sameF0 && dx < SAME_PITCH_PAN_MERGE) ||
+          (harmF0 && dx < JOIN_PLACE) ||
           (dx < JOIN_PLACE && c.bins.filter((b) => old.bins.has(b)).length >= 0.25 * c.bins.length)
         );
       });
@@ -1116,13 +1151,17 @@ export function runEngine(src: EngineSource, o: EngineOptions = {}): EngineOutpu
         if (refinedDup.ev.joinedBecause.length < 4) {
           refinedDup.ev.joinedBecause.push(`${cid}: refined start within 18 ms at same pan/pitch`);
         }
-        if (lv.first > refinedDup.first * 1.5) {
+        if (lv.first > refinedDup.first * 1.1) {
           refinedDup.first = lv.first;
           refinedDup.peak = Math.max(refinedDup.peak, lv.peak);
           refinedDup.ev.timbre.levelDb = lv.ev.timbre.levelDb;
           refinedDup.ev.stereo = lv.ev.stereo;
           refinedDup.wl = lv.wl;
           refinedDup.wr = lv.wr;
+        }
+        if (lv.f0 && refinedDup.f0 && isHarmonicMultiple(refinedDup.f0, lv.f0) && lv.f0 < refinedDup.f0 && lv.first >= refinedDup.first * 0.25) {
+          refinedDup.f0 = lv.f0;
+          refinedDup.ev.pitchHz = +lv.f0.toFixed(2);
         }
         for (const b of lv.bins) refinedDup.bins.add(b);
         continue;

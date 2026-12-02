@@ -52,7 +52,8 @@ describe('Vibe Mapping v2 — independent strict pipeline', () => {
       expect(ev.endSignedMs.maxAbs).toBeLessThanOrEqual(12);
       expect(ev.endSignedMs.earlyCut).toBe(0);
       expect(ev.endSignedMs.overExtend).toBe(0);
-      expect(ev.panAbsErr.max).toBeLessThanOrEqual(0.03);
+      expect(ev.panAbsErr.max).toBeLessThanOrEqual(0.01);
+      expect(ev.laneMismatchCount, `${rate}Hz lane errors`).toBe(0);
       expect(ev.collisionCount).toBe(1);
       // Export error strictly zero
       expect(ev.exportError.ok, `${rate}Hz export round-trip`).toBe(true);
@@ -63,25 +64,26 @@ describe('Vibe Mapping v2 — independent strict pipeline', () => {
     }
   });
 
-  it('extended 12-regime synthetic suite: close hits, soft attacks, percussive bursts, reverb, overlaps, re-articulation', () => {
-    const s = synthExtendedAtRate(44100);
-    const { eval: ev, trace } = evaluateMatchedVibe2('ext-44100', s.L, s.R, 44100, s.truth, 7, 100);
-    expect(ev.recall).toBeGreaterThanOrEqual(0.93);
-    expect(ev.precision).toBeGreaterThanOrEqual(0.93);
-    expect(ev.endSignedMs.earlyCut).toBe(0);
-    expect(ev.endSignedMs.overExtend).toBe(0);
-    expect(ev.panAbsErr.max).toBeLessThanOrEqual(0.05);
-    expect(ev.laneMismatchCount).toBe(0);
-    expect(ev.exportError.ok).toBe(true);
-    // Verify re-articulation ended with explicit 'restruck' reason
-    expect(trace.summary.endReasons.restruck).toBeGreaterThanOrEqual(1);
-    // Verify Stage-3 musical analysis produced descriptive segments with explicit uncertainty
-    expect(trace.musicalAnalysis.segments.length).toBeGreaterThan(0);
-    for (const seg of trace.musicalAnalysis.segments) {
-      expect(seg.uncertainty).toBeGreaterThan(0);
-      expect(seg.uncertainty).toBeLessThanOrEqual(1);
-      expect(seg.energy).toBeGreaterThanOrEqual(0);
-      expect(seg.energy).toBeLessThanOrEqual(1);
+  it('extended 12-regime synthetic suite across 22.05, 44.1, and 48 kHz: close hits, soft attacks, percussive bursts, reverb, overlaps, re-articulation', () => {
+    for (const rate of [22050, 44100, 48000]) {
+      const s = synthExtendedAtRate(rate);
+      const { eval: ev, trace } = evaluateMatchedVibe2(`ext-${rate}`, s.L, s.R, rate, s.truth, 7, 100);
+      expect(ev.f1, `${rate}Hz extended F1`).toBe(1);
+      expect(ev.endSignedMs.earlyCut).toBe(0);
+      expect(ev.endSignedMs.overExtend).toBe(0);
+      expect(ev.panAbsErr.max).toBeLessThanOrEqual(0.01);
+      expect(ev.laneMismatchCount).toBe(0);
+      expect(ev.exportError.ok).toBe(true);
+      // Verify re-articulation ended with explicit 'restruck' reason
+      expect(trace.summary.endReasons.restruck).toBeGreaterThanOrEqual(1);
+      // Verify Stage-3 musical analysis produced descriptive segments with explicit uncertainty
+      expect(trace.musicalAnalysis.segments.length).toBeGreaterThan(0);
+      for (const seg of trace.musicalAnalysis.segments) {
+        expect(seg.uncertainty).toBeGreaterThan(0);
+        expect(seg.uncertainty).toBeLessThanOrEqual(1);
+        expect(seg.energy).toBeGreaterThanOrEqual(0);
+        expect(seg.energy).toBeLessThanOrEqual(1);
+      }
     }
   });
 

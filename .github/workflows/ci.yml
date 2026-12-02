@@ -116,6 +116,8 @@ jobs:
           maniamap sr "$env:RUNNER_TEMP\song.osz"
           maniamap feel "$env:RUNNER_TEMP\song.osz"
           if ($LASTEXITCODE -ne 0) { throw 'feel failed' }
+          maniamap vibe "$env:RUNNER_TEMP\song.wav" --keys 7 --trace "$env:RUNNER_TEMP\vibe-trace.json" -o "$env:RUNNER_TEMP\song-vibe.osz"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$env:RUNNER_TEMP\song-vibe.osz") -or -not (Test-Path "$env:RUNNER_TEMP\vibe-trace.json")) { throw 'vibe failed' }
       - name: Start the app (no browser) and check it answers
         shell: pwsh
         run: |
