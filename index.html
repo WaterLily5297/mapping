@@ -71,6 +71,12 @@
               <span class="pill" id="st-timing-note" hidden></span>
               <span class="analysing" id="st-analysing" hidden><span class="spinner"></span>analysing</span>
             </div>
+            <details class="analysis-card audio-intel" id="st-audio-intel" open hidden>
+              <summary><span class="small">Audio intelligence <span class="hint">4-band · percussive/harmonic · stereo · sections</span></span></summary>
+              <div id="st-audio-chips" class="chips"></div>
+              <canvas id="st-audio-canvas" class="audio-dash" title="Click anywhere to seek"></canvas>
+              <div id="st-audio-secs" class="audio-secs"></div>
+            </details>
           </div>
         </section>
 
@@ -123,8 +129,13 @@
           <div class="field">
             <div class="field-head"><span>Difficulty <span class="ja" lang="ja" aria-hidden="true">難易度</span></span><span class="star-badge big" id="st-star-badge">★ 3.50</span></div>
             <input id="st-stars" class="star-slider" type="range" min="0.5" max="12.5" step="0.05" value="3.5" />
+            <div class="diff-fine">
+              <label>Scale <select id="st-diff-scale"><option value="xxy" selected>XXY SR (Rebirth)</option><option value="msd">MSD (Overall)</option></select></label>
+              <label>Exact <input id="st-diff-exact" type="number" min="0.5" max="12.5" step="0.05" value="3.50" /></label>
+              <label title="Allowed target floating tolerance">± <select id="st-diff-tol"><option value="0.05">0.05</option><option value="0.1" selected>0.10</option><option value="0.15">0.15</option><option value="0.25">0.25</option></select></label>
+            </div>
             <div class="tiers" id="st-tiers"></div>
-            <div class="hint" id="st-stars-hint">Star Rating Rebirth · ≈ 3.2★ in osu!</div>
+            <div class="hint" id="st-stars-hint">XXY SR (Rebirth) · ≈ 3.2★ in osu! · ≈ 16.0 MSD</div>
           </div>
           <div class="field">
             <div class="field-head"><span>Style <span class="ja" lang="ja" aria-hidden="true">配置</span></span></div>
@@ -541,6 +552,13 @@
       </section>
 
       <section data-panel="sources" hidden>
+        <h3>Audio intelligence <span class="ja" lang="ja" aria-hidden="true">音響解析</span></h3>
+        <div id="ed-audio-intel" class="analysis-card audio-intel" hidden>
+          <div id="ed-audio-chips" class="chips"></div>
+          <canvas id="ed-audio-canvas" class="audio-dash" title="Click anywhere to seek"></canvas>
+          <div id="ed-audio-secs" class="audio-secs"></div>
+        </div>
+        <p id="ed-audio-empty" class="muted small">Open audio to inspect 4-band spectrum, percussive vs harmonic balance, stereo panning, rhythmic subdivisions, and musical sections.</p>
         <h3>Instruments and vocals <span class="ja" lang="ja" aria-hidden="true">パート</span></h3>
         <p class="muted small">Where each part starts and stops. Stems you load are the most reliable, then the voice and background separated on this computer, then a MIDI file; the estimate from the mix alone is rough and marked as such. Accept what is right into your annotations, correct the edges, add what is missing. None of this changes the chart.</p>
         <div class="src-sep">
@@ -661,6 +679,13 @@
         <pre id="stats" class="stats"></pre>
         <h3>Problems</h3>
         <div id="issues" class="list"></div>
+        <h3>Beat-Sync &amp; osu! Mod Self-Check</h3>
+        <div class="row wrap">
+          <button id="mod-run" class="primary">Run Mod Self-Check</button>
+          <button id="mod-fix-all" hidden title="Apply safe surgical note edits (snap, ghost notes, LN tails, stream jacks) in one undoable step">Fix safe issues</button>
+        </div>
+        <p id="mod-summary" class="muted small">Checks existing notes against osu!mania modding criteria (snapping, ghost notes, missed accents, LN tails, stream jacks) for surgical note-by-note edits — never replaces whole patterns.</p>
+        <div id="mod-issues" class="list"></div>
       </section>
 
       <section data-panel="help" hidden>

@@ -8,6 +8,7 @@ import { rebirthToOfficial } from '../tools/difficultyfit';
 import { analyzeShapes, shapeMixOf, type ShapeMix, type ShapeDimensions } from '../analysis/shapes';
 import { feelSummary, type FeelSummary } from '../analysis/feelsummary';
 import { evaluateTourneyAlignment, type TourneyAlignmentReport } from '../analysis/tourneyalign';
+import { computeMsd, type MsdReport } from '../analysis/msd';
 
 export interface Report {
   osu: string;
@@ -46,6 +47,8 @@ export interface Report {
     regimeShare: TourneyAlignmentReport['kinematics']['regimeShare'];
     flows: Pick<TourneyAlignmentReport['kinematics']['geometricFlows'], 'linearCount' | 'parabolicCount' | 'logarithmicCount' | 'parallelCount'>;
   };
+  /** 7-skillset MSD rating & XXY SR summary */
+  msd: MsdReport;
 }
 
 export interface PatternRow {
@@ -128,6 +131,7 @@ export function report(map: Beatmap, opts: { layout?: string } = {}): Report {
       regimeShare: al.kinematics.regimeShare,
       flows: { linearCount: gf.linearCount, parabolicCount: gf.parabolicCount, logarithmicCount: gf.logarithmicCount, parallelCount: gf.parallelCount },
     },
+    msd: computeMsd(map),
     stages: opts.layout === 'coop' ? (() => {
       const K = s.keys, half = K / 2;
       return [0, 1].map((p) => {
