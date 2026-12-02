@@ -40,7 +40,7 @@ import { buildDataset } from './lora/dataset';
 import { fetchManiaData, SHARDS, type Variant } from './data/fetch';
 import { zipDataset, makeNotebook, importLora } from './lora/notebook';
 import { cpus, totalmem } from 'node:os';
-import { postprocessAiMap } from './ai/postprocess';
+import { checkStyle, postprocessAiMap } from './ai/postprocess';
 import { MANIA_DESCRIPTORS } from './ai/descriptors';
 import { MAPPERS, referenceMappers, mapperName } from './ai/mappers';
 import { aiDefaultsFor, defaultLora, modelStars } from './ai/defaults';
@@ -679,7 +679,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         const fin = adv.refine(post.map);
         if (fin) { post.map = fin.map; sj.advanced = fin.report; sj.stars = starRating(post.map).stars; }
         sj.osu = writeOsu(post.map);
-        sj.styleCheck = post.styleCheck;
+        // checked on the final chart: forced patterns, the star fit and the edits all change it
+        sj.styleCheck = checkStyle(post.map, opts.descriptors);
         sj.removedOverlaps = post.removedOverlaps;
         sj.state = 'done';
       }).catch((e: Error) => {
@@ -1126,7 +1127,8 @@ async function runAi(input: string, a: Args) {
   printFeel(post.map);
   const r = classifyPatterns(post.map);
   console.log(`\npatterns: ${r.category} — ${summarize(r, 4)}`);
-  for (const c of post.styleCheck) console.log(`  requested ${c.tag.padEnd(22)} ${c.matched ? 'found' : 'NOT found'}${c.score !== undefined ? ` (score ${c.score.toFixed(2)})` : ''}`);
+  // checked on the final chart: forced patterns, the star fit and the edits all change it
+  for (const c of checkStyle(post.map, opts.descriptors)) console.log(`  requested ${c.tag.padEnd(22)} ${c.matched ? 'found' : 'NOT found'}${c.score !== undefined ? ` (score ${c.score.toFixed(2)})` : ''}${!c.matched && c.judgedOn === 'rhythm' ? ' — judged on rhythm variety, which forced patterns keep from the AI' : ''}`);
   writeChart(post.map, input, (a.o as string) ?? join(dirname(input), `${basename(input, extname(input))}.${keys}k-ai.osz`));
 }
 

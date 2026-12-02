@@ -6,6 +6,7 @@ import { type Beatmap, cloneBeatmap, parseOsu, getKeys, setKeys } from '../core/
 import { fixOverlaps, validate, breakFastJacks } from '../tools/transforms';
 import { dirt } from '../tools/cleanliness';
 import { classifyPatterns } from '../analysis/patterns';
+import { RHYTHM_JUDGED_TAGS } from './forcepatterns';
 import { alignLnReleases, applyChartMotifSymmetry } from '../automap/phrasemotif';
 import { limits } from '../automap/sounddriven';
 import { analyzeKinematics } from '../analysis/kinematics';
@@ -37,6 +38,19 @@ export interface StyleCheck {
   score?: number;
   /** true when the generated map shows the requested style */
   matched: boolean;
+  /** the classifier judges this tag on rhythm only (skillset/tech), which forced patterns keep */
+  judgedOn?: 'rhythm';
+}
+
+/** the requested style tags, checked on this map; run it on the final chart, after every change */
+export function checkStyle(map: Beatmap, requested: readonly string[] = []): StyleCheck[] {
+  if (!requested.length) return [];
+  const r = classifyPatterns(map);
+  const suggested = new Set(r.suggestedTags.map((t) => t.tag));
+  return requested.map((tag) => {
+    const score = r.tagScores[tag];
+    return { tag, score, matched: suggested.has(tag) || (score !== undefined && score >= 0.5), ...(tag in RHYTHM_JUDGED_TAGS ? { judgedOn: 'rhythm' as const } : {}) };
+  });
 }
 
 export interface AiPostResult {
@@ -135,12 +149,7 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
   if (o.audioFilename) map.general.set('AudioFilename', o.audioFilename);
   map.general.set('Mode', '3');
 
-  const r = classifyPatterns(map);
-  const suggested = new Map(r.suggestedTags.map((t) => [t.tag, t.score]));
-  const styleCheck = (o.requestedTags ?? []).map((tag) => {
-    const score = r.tagScores[tag];
-    return { tag, score, matched: suggested.has(tag) || (score !== undefined && score >= 0.5) };
-  });
+  const styleCheck = checkStyle(map, o.requestedTags);
   return {
     map,
     removedOverlaps: before - map.notes.length,

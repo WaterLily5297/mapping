@@ -4,6 +4,7 @@
  * report what each step did. With neutral settings nothing changes and nothing is computed.
  */
 import type { Beatmap } from '../core/beatmap';
+import { starRating } from '../analysis/difficulty';
 import type { AiOptions } from './mapperatorinator';
 import { extractCues, type MusicCues, CUE_GROUPS } from './cues';
 import { forcePatterns, type PatternForceReport } from './forcepatterns';
@@ -103,10 +104,23 @@ export function advancedSession(raw: unknown, o: {
       }
       if (!candidates.length) for (const m of all) candidates.push(scoreChart(m, c, settings, o.range));
       if (settings.patterns.force) {
-        const f = forcePatterns(map, { style: settings.patterns.style, mix: settings.patterns.mix, tags: settings.patterns.tags ?? requested, seed: 7 });
+        const force = { style: settings.patterns.style, mix: settings.patterns.mix, tags: settings.patterns.tags ?? requested, seed: 7 };
+        let f = forcePatterns(map, force);
+        if (o.stars !== undefined) {
+          // a style's thinner chords (stream, tech) can take the chart under the star target, and
+          // the star fit adds notes only where they stay clean; then keep the AI's chord sizes
+          const target = o.stars, before = starRating(map).stars;
+          let after = starRating(f.map).stars;
+          if (after < target - 0.1 && after < before - 0.05) {
+            const k = forcePatterns(map, { ...force, keepChords: true });
+            const ks = starRating(k.map).stars;
+            if (Math.abs(ks - target) < Math.abs(after - target)) { f = k; after = ks; }
+          }
+          f.report.stars = { before: +before.toFixed(2), after: +after.toFixed(2), target: +target.toFixed(2) };
+        }
         map = f.map;
         patterns = f.report;
-        o.log?.(`advanced settings: forced ${f.report.style} patterns on ${f.report.rows} rows (${f.report.tags.map((t) => `${t.tag} ${t.before ? 'yes' : 'no'}→${t.after ? 'yes' : 'no'}${t.shapes ? ` (judged on rhythm, which forcing keeps; its shapes ${Math.round(t.shapes.before * 100)}%→${Math.round(t.shapes.after * 100)}% of rows)` : ''}`).join(', ') || 'no tags requested'})`);
+        o.log?.(`advanced settings: forced ${f.report.style} patterns on ${f.report.rows} rows (${f.report.tags.map((t) => `${t.tag} ${t.before ? 'yes' : 'no'}→${t.after ? 'yes' : 'no'}${t.shapes ? ` (judged on rhythm, which forcing keeps; its shapes ${Math.round(t.shapes.before * 100)}%→${Math.round(t.shapes.after * 100)}% of rows)` : ''}`).join(', ') || 'no tags requested'})${f.report.stars ? `; ${f.report.stars.before}★ → ${f.report.stars.after}★ (target ${f.report.stars.target}★${f.report.keptChords ? ', chord sizes kept to stay near it' : ''})` : ''}`);
       }
       return map;
     },
