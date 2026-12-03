@@ -10,7 +10,7 @@ import { resolveGenerationParams, type ParamIssue } from '../ai/resolve';
 import { accentFromProfile } from '../ai/accent';
 import { estimateSongCeiling } from '../automap/songceiling';
 import {
-  enforceSectionConstraints, stitchSections, getSectionPattern, measureSection,
+  enforceSectionConstraints, stitchSections, harmonizeRecurringSections, getSectionPattern, measureSection,
   type SectionSpec, type SeamFixReport, type SectionActuals,
 } from '../ai/sections';
 import { starRating } from '../analysis/difficulty';
@@ -182,6 +182,7 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
         sectionSummary.push({ id: sec.id, name: sec.name, t0: sec.t0, t1: sec.t1, target: rs.stars, requested: rs.requestedStars, ...measureSection(secMap, sec.t0, sec.t1) });
       }
       const stitched = stitchSections(baseMap, slices, m.sections, { keepBaseOutsideSections: !!m.onlySectionId });
+      if (!m.onlySectionId) stitched.map = harmonizeRecurringSections(stitched.map, m.sections).map;
       if (r.metadata.version) stitched.map.metadata.set('Version', r.metadata.version);
       post({ id: m.id, ok: true, reached: true, seamFixes: stitched.seamFixes as SeamFixReport, sectionSummary, issues, report: report(stitched.map, { layout: r.layout }) });
     } else if (m.type === 'report') {

@@ -36,7 +36,7 @@ import { advancedSession, type AdvancedAudio, type AdvancedReport } from './ai/a
 import { extractCues } from './ai/cues';
 import {
   analyzeReferenceChart, settingsFromReference, planSections, parseSectionsArg,
-  enforceSectionConstraints, stitchSections, getSectionPattern, fmtSectionTime, measureSection,
+  enforceSectionConstraints, stitchSections, harmonizeRecurringSections, getSectionPattern, fmtSectionTime, measureSection,
   type SectionSpec, type SectionConstraints, type SeamFixReport, type SectionActuals,
 } from './ai/sections';
 import { resolveGenerationParams, resolveCfgScale, sectionInferenceWindow, keepRange, formatIssue, type ParamIssue } from './ai/resolve';
@@ -770,6 +770,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
               },
               log: pushLog, cancelled: () => sj.state === 'cancelled', analyze: () => audioAnalysis(audioPath),
               extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
+              audioProfile: bodyProfile, range: { lo: sec.t0, hi: sec.t1 },
             });
             if (isCancelled()) return;
             let secMap = adv.shape(post.map, all.map((p) => p.map));
@@ -782,6 +783,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
           }
           if (isCancelled()) return;
           const stitched = stitchSections(baseMap, slices, sections, { keepBaseOutsideSections: !!onlyId });
+          if (!onlyId) stitched.map = harmonizeRecurringSections(stitched.map, sections).map;
           if (body.title) { stitched.map.metadata.set('Title', body.title); stitched.map.metadata.set('TitleUnicode', body.title); }
           if (body.artist) { stitched.map.metadata.set('Artist', body.artist); stitched.map.metadata.set('ArtistUnicode', body.artist); }
           if (body.audioName) stitched.map.general.set('AudioFilename', body.audioName);
@@ -852,6 +854,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         }),
         log: pushLog, cancelled: () => sj.state === 'cancelled', analyze: () => audioAnalysis(audioPath),
         extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
+        audioProfile: bodyProfile, range,
       }).then(({ best: post, scores, picked, all }) => {
         if (scores.length) sj.candidates = { scores, picked };
         // Advanced Settings: section-wise pick and forced patterns first, so the star fit sees them
@@ -1356,6 +1359,7 @@ async function runAi(input: string, a: Args) {
       console.log(`      target ★${rs.stars.toFixed(2)} -> ★${got.stars.toFixed(2)} · ${got.nps} NPS · LN ${Math.round(got.lnShare * 100)}% · chords ≤${got.maxChord}`);
     }
     const stitched = stitchSections(baseMap, slices, plan, { keepBaseOutsideSections: regenIdx !== undefined });
+    if (regenIdx === undefined) stitched.map = harmonizeRecurringSections(stitched.map, plan).map;
     console.log(`stitched ${plan.length} sections: ${stitched.map.notes.length} notes, ${starRating(stitched.map).stars.toFixed(2)}★ (seam trims: ${stitched.seamFixes.lnsTrimmed} LNs, ${stitched.seamFixes.overlapsRemoved} overlaps, ${stitched.seamFixes.seamJacksMoved} seam jacks)`);
     printInfo(stitched.map);
     printFeel(stitched.map);
@@ -1412,6 +1416,7 @@ async function runAi(input: string, a: Args) {
     }),
     log: (l) => { if (/quality|score/.test(l)) console.log(`\n${l}`); }, analyze: () => audioAnalysis(input),
     extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
+    audioProfile: aiAudioProfile,
   }).catch((e: Error) => die(e.message));
   console.log('');
   // Advanced Settings: section-wise pick and forced patterns first, so the star fit sees them
