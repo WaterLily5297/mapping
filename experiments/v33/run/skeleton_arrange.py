@@ -41,7 +41,9 @@ if "--tiny-random-model" in sys.argv:  # offline wiring test: never contact the 
     os.environ["HF_HUB_OFFLINE"] = "1"
 sys.path.insert(0, str(HERE.parent / "lib"))
 
-from skeleton import StateConfig, extract_skeleton, parse_osu, reconstruct, replace_hitobjects, replay  # noqa: E402
+from skeleton import (  # noqa: E402
+    StateConfig, extract_skeleton, parse_osu, reconstruct, replace_hitobjects, replay, snapping_of, uninherited_points,
+)
 
 
 def timing_only_reference(osu_text: str) -> str:
@@ -115,6 +117,7 @@ def install_patches(state: dict) -> None:
             state["controller"] = SkeletonController(
                 state["skeleton"], tokens, frame_times, geo, state["state_config"],
                 sustain_interval=data.sustain_interval,
+                snapping=state.get("snapping"),
             )
             state["geometry"] = geo.__dict__ | {"windows": len(frame_times)}
         self.fast_decoder_loop = False  # the CUDA-graph loop does not run logits processors per step
@@ -184,6 +187,9 @@ def main() -> None:
     p.add_argument("--lora", default=None)
     p.add_argument("--layout", default="unknown", help="explicit physical layout label; never inferred")
     p.add_argument("--release-gap-ms", type=int, default=0)
+    p.add_argument("--snapping", choices=["timing", "model"], default="timing",
+                   help="timing: force SNAPPING from the reference timing points (upstream parser rule); "
+                        "model: let V32 sample it")
     p.add_argument("--tiny-random-model", action="store_true", help=argparse.SUPPRESS)
     a, hydra_overrides = p.parse_known_args()
 
@@ -216,6 +222,9 @@ def main() -> None:
         *hydra_overrides,
     ]
     state = {"skeleton": skeleton, "state_config": cfg}
+    if a.snapping == "timing":
+        points = uninherited_points(text)
+        state["snapping"] = lambda t: snapping_of(t, points)
     os.chdir(mai)
     sys.path.insert(0, str(mai))
     os.environ.setdefault("WANDB_MODE", "disabled")
@@ -251,7 +260,7 @@ def main() -> None:
         "source_replay": source_replay.to_json(), "audio": str(audio),
         "audio_sha256": sha256(audio), "seed": a.seed, "lora": a.lora,
         "tiny_random_model": a.tiny_random_model, "hydra_overrides": overrides,
-        "state_config": cfg.__dict__, "seconds": round(elapsed, 3),
+        "state_config": cfg.__dict__, "snapping": a.snapping, "seconds": round(elapsed, 3),
         "peak_rss_mb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1),
         "peak_cuda_mb": round(torch.cuda.max_memory_allocated() / 2**20, 1) if torch.cuda.is_available() else None,
         "python": platform.python_version(), "torch": torch.__version__, "error": error,

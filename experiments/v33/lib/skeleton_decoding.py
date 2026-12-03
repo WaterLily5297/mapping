@@ -190,7 +190,8 @@ class SkeletonController:
     """Holds the global arrangement state across windows and builds per-window processors."""
 
     def __init__(self, skeleton: Skeleton, tokens: TokenSpace, frame_times: Sequence[float], geo: WindowGeometry,
-                 config: StateConfig | None = None, sustain_interval: int | None = None):
+                 config: StateConfig | None = None, sustain_interval: int | None = None,
+                 snapping: Callable[[int], int] | None = None):
         self.skeleton = skeleton
         self.tokens = tokens
         self.state = ArrangementState(skeleton, config)
@@ -198,6 +199,8 @@ class SkeletonController:
         self.plan = plan_windows(self.events, frame_times, geo)
         self.failures: list[Failure] = [Failure("unplaceable", -1, e.time, e.note_id, e.kind) for e in self.plan.unplaceable]
         self.stats = ControllerStats()
+        # optional: force SNAPPING to the value upstream's parser derives from the timing points
+        self.snapping = snapping
         self.window_index = -1
         self.windows_completed = 0
 
@@ -266,6 +269,8 @@ class WindowProcessor:
         if slot == T:
             return [tk.time_token(pe.time_value)], True
         if slot == SNAP:
+            if self.c.snapping is not None:
+                return [tk.snapping.start + self.c.snapping(pe.event.time)], True
             return tk.snapping, False
         if slot == HS:
             return tk.hitsound, False

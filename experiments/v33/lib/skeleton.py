@@ -95,8 +95,16 @@ def _kv(lines: list[str]) -> dict[str, str]:
     return result
 
 
-def parse_osu(text: str) -> Chart:
-    """Parse a mania ``.osu``. Raises ``ChartFormatError`` for other modes or broken objects."""
+def parse_osu(text: str, invalid: str = "raise") -> Chart:
+    """Parse a mania ``.osu``. Raises ``ChartFormatError`` for other modes or broken objects.
+
+    With ``invalid="report"``, objects that cannot be represented (for example a hold that
+    ends at or before its head) are left out of ``objects`` and listed in
+    ``metadata["invalid_objects"]`` so an evaluation can count them instead of failing.
+    """
+    if invalid not in ("raise", "report"):
+        raise ValueError("invalid must be 'raise' or 'report'")
+    rejected = []
     if text.startswith("﻿"):
         text = text[1:]
     sections = _sections(text)
@@ -123,7 +131,10 @@ def parse_osu(text: str) -> Chart:
             extra = parts[5] if len(parts) > 5 else ""
             end = int(float(extra.split(":", 1)[0]))
             if end <= time:
-                raise ChartFormatError(f"hit object {index}: hold ends at or before its head")
+                if invalid == "raise":
+                    raise ChartFormatError(f"hit object {index}: hold ends at or before its head")
+                rejected.append({"index": index, "time": time, "column": column, "reason": "nonpositive_hold"})
+                continue
             objects.append(HitObject(time, column, end, index))
         elif type_bits & 1:
             objects.append(HitObject(time, column, None, index))
@@ -131,7 +142,39 @@ def parse_osu(text: str) -> Chart:
             raise ChartFormatError(f"hit object {index}: type {type_bits} is not a mania note or hold")
     meta = {k: metadata.get(k) for k in ("Title", "Artist", "Creator", "Version", "BeatmapID", "BeatmapSetID")}
     meta["AudioFilename"] = general.get("AudioFilename")
+    meta["invalid_objects"] = rejected
     return Chart(keys, tuple(objects), general.get("SpecialStyle", "0").strip() == "1", meta)
+
+
+def uninherited_points(text: str) -> list[tuple[float, float]]:
+    """(offset ms, ms per beat) of red timing points, sorted by offset."""
+    points = []
+    for line in _sections(text).get("TimingPoints", []):
+        parts = line.split(",")
+        if len(parts) < 2:
+            continue
+        offset, beat = float(parts[0]), float(parts[1])
+        uninherited = parts[6].strip() == "1" if len(parts) > 6 else beat > 0
+        if uninherited and beat > 0:
+            points.append((offset, beat))
+    return sorted(points)
+
+
+def snapping_of(time_ms: int, points: list[tuple[float, float]]) -> int:
+    """Upstream's SNAPPING value: smallest divisor 1..16 within 2 ms of a snapped time, else 0."""
+    if not points:
+        return 0
+    offset, mpb = points[0]
+    for o, b in points:
+        if o <= time_ms:
+            offset, mpb = o, b
+        else:
+            break
+    beats = (time_ms - offset) / mpb
+    for i in range(1, 17):
+        if abs(beats - round(beats * i) / i) * mpb < 2:
+            return i
+    return 0
 
 
 # --------------------------------------------------------------------------- skeleton

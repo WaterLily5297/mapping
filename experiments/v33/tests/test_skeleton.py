@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from skeleton import (  # noqa: E402
     ArrangementState, Chart, ChartFormatError, HitObject, IllegalPlacement, StateConfig,
     canonical_assignment, column_of, extract_skeleton, parse_osu, reconstruct, replace_hitobjects,
-    replay, x_of,
+    replay, snapping_of, uninherited_points, x_of,
 )
 
 
@@ -86,6 +86,22 @@ class ParseAndSkeleton(unittest.TestCase):
         self.assertEqual(sustains, [8000, 16000])
         sk2, _ = extract_skeleton(parse_osu(osu(4, [hold(0, 4, 0, 8005)])))
         self.assertEqual([e for e in sk2.events(8000) if e.kind == "sustain"], [])
+
+
+class Snapping(unittest.TestCase):
+    def test_upstream_snapping_rule(self):
+        points = uninherited_points(osu(4, []))  # 120 BPM from 0 ms
+        self.assertEqual(points, [(0.0, 500.0)])
+        self.assertEqual([snapping_of(t, points) for t in (1000, 1250, 1125, 1167, 1062, 1031, 1007)],
+                         [1, 2, 4, 3, 8, 16, 0])
+
+    def test_invalid_hold_can_be_reported(self):
+        text = osu(4, ["64,192,100,128,0,100:0:0:0:0:", note(1, 4, 200)])
+        with self.assertRaises(ChartFormatError):
+            parse_osu(text)
+        chart = parse_osu(text, invalid="report")
+        self.assertEqual(len(chart.objects), 1)
+        self.assertEqual(chart.metadata["invalid_objects"][0]["reason"], "nonpositive_hold")
 
 
 class LabelLeakage(unittest.TestCase):
