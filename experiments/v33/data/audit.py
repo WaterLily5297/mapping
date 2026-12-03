@@ -297,6 +297,23 @@ def main() -> None:
             row["exclude"].append("no notes")
         charts.append(row)
 
+    # upstream MMRS loads one audio file per beatmapset folder, so a chart whose own
+    # AudioFile differs from the set's first one would be trained on the wrong audio
+    by_folder: dict[str, list[dict]] = {}
+    for c in charts:
+        if c.get("audio_sha256"):
+            by_folder.setdefault(str(Path(c["osu"]).parent), []).append(c)
+    multi_audio_sets = []
+    for folder, group in sorted(by_folder.items()):
+        shas = Counter(c["audio_sha256"] for c in group)
+        if len(shas) > 1:
+            keep = shas.most_common(1)[0][0]
+            multi_audio_sets.append({"folder": folder, "audio_files": len(shas), "charts": len(group)})
+            for c in group:
+                if c["audio_sha256"] != keep:
+                    c["exclude"].append("set has several audio files; upstream loads one per set")
+                    problems["multi_audio_set_chart"] += 1
+
     # ------------------------------------------------------------------ grouping
     uf = UnionFind()
     relations = Counter()
@@ -416,6 +433,7 @@ def main() -> None:
         "tags_admitted": dict(Counter(t for c in adm for t in (c.get("tags") or [])).most_common(40)),
         "audio_sample_rates": dict(Counter(c.get("audio_info", {}).get("sample_rate") for c in valid if c.get("audio_info"))),
         "content_pairs": content_pairs[:200],
+        "multi_audio_sets": multi_audio_sets,
         "split_warnings": [f"{n} has no admitted charts: components are too large or too few for the requested"
                            f" fraction; add independent recordings rather than splitting a component"
                            for n in ("dev", "final") if not counts[n]],

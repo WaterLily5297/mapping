@@ -177,6 +177,19 @@ def install_tiny_random_model(seed: int) -> None:
     inference_mod.load_model_with_server = load
 
 
+def base_fingerprint(base: str | None, hydra_overrides: list[str]) -> dict:
+    """What was loaded: the pinned manifest if --base was given, else the unpinned default."""
+    if base:
+        manifest = Path(base).expanduser() / "base_manifest.json"
+        if manifest.is_file():
+            m = json.loads(manifest.read_text(encoding="utf-8"))
+            return {"pinned": True, "repository": m.get("repository"), "revision": m.get("revision"), "manifest": str(manifest)}
+        return {"pinned": False, "path": str(base), "warning": "no base_manifest.json; revision unknown"}
+    if any(o.startswith("model_path=") for o in hydra_overrides):
+        return {"pinned": False, "warning": "model_path given as a hydra override; revision unknown"}
+    return {"pinned": False, "warning": "upstream default model_path (Hub revision not pinned)"}
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--mai-dir", required=True)
@@ -185,6 +198,7 @@ def main() -> None:
     p.add_argument("--out", required=True)
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--lora", default=None)
+    p.add_argument("--base", default=None, help="pinned V32 folder from lib/pinned_base.py (default: upstream's model_path)")
     p.add_argument("--layout", default="unknown", help="explicit physical layout label; never inferred")
     p.add_argument("--release-gap-ms", type=int, default=0)
     p.add_argument("--snapping", choices=["timing", "model"], default="timing",
@@ -219,6 +233,7 @@ def main() -> None:
         "export_osz=false", "hitsounded=false", "use_server=false",
         "fast_decoder_loop=false", "parallel=false",
         *([f"lora_path={json.dumps(str(Path(a.lora).resolve()))}"] if a.lora else []),
+        *([f"model_path={json.dumps(str(Path(a.base).expanduser().resolve()))}"] if a.base else []),
         *hydra_overrides,
     ]
     state = {"skeleton": skeleton, "state_config": cfg}
@@ -260,6 +275,7 @@ def main() -> None:
         "source_replay": source_replay.to_json(), "audio": str(audio),
         "audio_sha256": sha256(audio), "seed": a.seed, "lora": a.lora,
         "tiny_random_model": a.tiny_random_model, "hydra_overrides": overrides,
+        "base": base_fingerprint(a.base, hydra_overrides),
         "state_config": cfg.__dict__, "snapping": a.snapping, "seconds": round(elapsed, 3),
         "peak_rss_mb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1),
         "peak_cuda_mb": round(torch.cuda.max_memory_allocated() / 2**20, 1) if torch.cuda.is_available() else None,

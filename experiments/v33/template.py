@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect the isolated V33 template. This entry point cannot train or infer.
+"""Validate the V33 experiment recipe. This entry point itself does not train or infer.
 
 Standard library only: validation checks the template's configuration contract,
 not real audio, model compatibility, dataset authenticity or generation quality.
@@ -45,8 +45,15 @@ def relative_path(value, label: str) -> None:
 def validate_recipe(recipe: dict) -> None:
     require(recipe.get("schema_version") == 1, "unsupported recipe schema_version")
     require(recipe.get("experiment") == "maniamap-v33", "unexpected experiment identity")
-    require(recipe.get("status") == "template" and recipe.get("training_enabled") is False,
-            "this scaffold only accepts disabled training in template state")
+    status = recipe.get("status")
+    require(status in ("template", "experimental"), "status must be template or experimental")
+    require(status == "experimental" or recipe.get("training_enabled") is False,
+            "a template recipe cannot enable training")
+    entrypoints = recipe.get("entrypoints", {}) if status == "experimental" else {}
+    for name in ("train", "arrange", "audit", "diagnostics", "metrics", "pinned_base"):
+        if status == "experimental":
+            relative_path(entrypoints.get(name), f"entrypoints.{name}")
+            require((ROOT / entrypoints[name]).is_file(), f"entrypoints.{name}: {entrypoints[name]} does not exist")
     base = recipe.get("base_model", {})
     require(base.get("repository") == "OliBomby/Mapperatorinator-v32" and base.get("gamemode") == 3,
             "the template is based on V32 mania")
@@ -82,12 +89,14 @@ def validate_recipe(recipe: dict) -> None:
     selection = recipe.get("selection_policy", {})
     require(selection.get("include_untrained_baseline") is True
             and selection.get("final_set_used_for_selection") is False
-            and selection.get("checkpoint_selector_implemented") is False,
-            "checkpoint selection remains a planned component; final data cannot select it")
+            and selection.get("checkpoint_selector_implemented") is (status == "experimental"),
+            "the checkpoint selector exists only with the experiment runner; final data cannot select it")
     integration = recipe.get("integration", {})
     require(integration.get("default_model") == "v32" and all(integration.get(k) is False for k in
-            ("v32_pipeline_modified", "v33_inference_enabled", "upstream_trainer_connected")),
-            "V33 must remain disconnected from the V32 pipeline")
+            ("v32_pipeline_modified", "v33_inference_enabled")),
+            "V33 must remain disconnected from maniamap's V32 pipeline")
+    require(integration.get("upstream_trainer_connected") is (status == "experimental"),
+            "upstream_trainer_connected must match whether the experiment runner is present")
 
 
 def validate_corpus(corpus: dict) -> None:
@@ -139,15 +148,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"V33 template validation failed: {exc}", file=sys.stderr)
         return 2
     print(json.dumps({
-        "experiment": recipe["experiment"], "status": "template",
+        "experiment": recipe["experiment"], "status": recipe["status"],
         "template_contract_valid": True, "training_ready": False,
         "trained_weights_available": False, "default_model": "v32",
         "base_revision": recipe["base_model"]["revision"],
         "corpus_entries": len(corpus["charts"]), "verified_training_pairs": None,
-        "missing_components": ["paired-corpus audit", "recording-level split builder",
-                               "upstream training integration", "checkpoint selector",
-                               "independent generation evaluation"],
-        "note": "Configuration validation only. No model loaded, training started, or V32 setting changed."
+        "entrypoints": recipe.get("entrypoints", {}),
+        "missing_components": ["real-data audit run", "V32 diagnostics on real data", "trained adapter",
+                               "human evaluation"],
+        "note": "Configuration validation only. No model loaded, training started, or V32 setting changed. "
+                "Runs are started by hand with the entrypoints; nothing is trained or verified yet."
     }, indent=2))
     return 0
 

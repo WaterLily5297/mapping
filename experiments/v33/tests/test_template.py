@@ -20,7 +20,7 @@ class TemplateTests(unittest.TestCase):
         self.recipe = template.read_json(ROOT / "recipe.json")
         self.corpus = template.read_json(ROOT / "data/corpus.template.json")
 
-    def test_shipped_template_is_disabled_and_empty(self):
+    def test_shipped_recipe_is_experimental_but_untrained_and_empty(self):
         template.validate_recipe(self.recipe)
         template.validate_corpus(self.corpus)
         self.assertEqual(self.corpus["charts"], [])
@@ -32,10 +32,10 @@ class TemplateTests(unittest.TestCase):
 
     def test_training_or_inference_cannot_be_enabled_through_template_config(self):
         for section, field, value in (
-            (None, "training_enabled", True),
             ("integration", "default_model", "v33"),
             ("integration", "v33_inference_enabled", True),
-            ("integration", "upstream_trainer_connected", True),
+            ("integration", "v32_pipeline_modified", True),
+            ("integration", "upstream_trainer_connected", False),
             ("candidate", "adapter_path", "made-up.safetensors"),
             ("candidate", "trained_steps", 300),
             ("candidate", "quality_verified", True),
@@ -44,6 +44,19 @@ class TemplateTests(unittest.TestCase):
             (recipe[section] if section else recipe)[field] = value
             with self.subTest(section=section, field=field), self.assertRaises(ValueError):
                 template.validate_recipe(recipe)
+
+    def test_template_state_cannot_enable_training_or_claim_the_runner(self):
+        self.recipe["status"] = "template"
+        with self.assertRaises(ValueError):
+            template.validate_recipe(self.recipe)  # training_enabled is true
+        self.recipe["training_enabled"] = False
+        with self.assertRaises(ValueError):
+            template.validate_recipe(self.recipe)  # selector/trainer claimed without the experiment state
+
+    def test_experimental_entrypoints_must_exist(self):
+        self.recipe["entrypoints"]["train"] = "run/missing.py"
+        with self.assertRaisesRegex(ValueError, "does not exist"):
+            template.validate_recipe(self.recipe)
 
     def test_1k_bool_and_duplicate_key_scope_are_rejected(self):
         for keys in ([1], [True], [4, 4], [], [19]):

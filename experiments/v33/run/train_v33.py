@@ -588,7 +588,8 @@ def main() -> None:
     t.add_argument("--run", required=True)
     t.add_argument("--objective", choices=["full", "arrangement", "columns"], required=True)
     t.add_argument("--aux-weight", type=float, default=RECIPE["objective"]["auxiliary_weight"])
-    t.add_argument("--label-smoothing", type=float, default=None, help="default: the train config's (V32: 0.2)")
+    t.add_argument("--label-smoothing", type=float, default=RECIPE["objective"]["label_smoothing"],
+                   help="default: recipe.json (same for every arm; upstream's v32 train config uses 0.2)")
     t.add_argument("--regression-limit", type=float, default=None,
                    help="allowed relative rise of dev non-column CE for selection (arrangement/columns)")
     t.add_argument("--lora-scope", choices=["all", "decoder"], default="all")

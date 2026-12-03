@@ -82,6 +82,7 @@ def main() -> None:
     p.add_argument("--config", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--only", default="raw,delivered,adapters,skel-human,skel-raw,metrics")
+    p.add_argument("--tiny-random-model", action="store_true", help=argparse.SUPPRESS)  # wiring smoke test only
     a = p.parse_args()
     cfg_path = Path(a.config).resolve()
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -112,7 +113,8 @@ def main() -> None:
                 if got and got != raw:
                     got.rename(raw)
                 runs.append({"song": sid, "seed": seed, "method": "v32_raw", "exit": code, "seconds": sec})
-            case["candidates"][f"v32_raw/{tag}"] = str(raw)
+            if "raw" in only or raw.exists():
+                case["candidates"][f"v32_raw/{tag}"] = str(raw)
             if "delivered" in only and raw.exists():
                 dl = out / "delivered" / sid / f"{tag}.osu"
                 dl.parent.mkdir(parents=True, exist_ok=True)
@@ -152,17 +154,18 @@ def main() -> None:
                            f"difficulty={song.get('stars', 3.5)}", f"hold_note_ratio={song.get('hold_ratio', 0.1)}",
                            f"year={song.get('year', 2023)}"]
                     if base:
-                        cmd.append(f"model_path={json.dumps(base)}")
+                        cmd += ["--base", base]
                     if lora:
                         cmd += ["--lora", lora]
                     if song.get("hands"):
                         cmd += ["--layout", song["hands"]]
+                    if a.tiny_random_model:
+                        cmd.append("--tiny-random-model")
                     d.mkdir(parents=True, exist_ok=True)
                     code, sec = run(cmd, REPO, d / "log.txt")
                     runs.append({"song": sid, "seed": seed, "method": method, "exit": code, "seconds": sec})
                 case["candidates"][f"{method}/{tag}"] = str(d / "arranged.osu")
-                if method.startswith("skel_raw"):
-                    case.setdefault("skeleton_by_candidate", {})[f"{method}/{tag}"] = str(raw)
+                case.setdefault("skeleton_by_candidate", {})[f"{method}/{tag}"] = source
         (out / "cases").mkdir(exist_ok=True)
         (out / "cases" / f"{sid}.json").write_text(json.dumps(case, indent=1), encoding="utf-8")
     with open(out / "runs.jsonl", "a", encoding="utf-8") as f:
