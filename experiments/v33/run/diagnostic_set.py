@@ -28,6 +28,8 @@ candidate per seed):
   skel_raw_v32/<song>/s<seed>/arranged.osu            the V32 raw skeleton of the same seed, V32 columns
   skel_raw_v32_noholdstate/<song>/s<seed>/...         ablation: same skeleton, no active-hold state in decoding
   skel_raw_<adapter>/<song>/s<seed>/...               the same shared V32 skeleton, adapter columns
+  skel_human_<arranger>/, skel_raw_<arranger>/        the same skeletons, columns from a V33 arranger checkpoint
+                                                      ("arrangers": {"arranger": "RUN/ckpt/step_N.pt"} in DIAG.json)
 
 Then ``cases/<song>.json`` and ``metrics.json`` from eval/chart_metrics.py. Failed
 generations stay in the table. Nothing here changes maniamap's default model.
@@ -92,6 +94,7 @@ def main() -> None:
     base = rel(cfg.get("base"))
     dec = {"temperature": 0.78, "top_p": 0.85, "lookback": 0.2, "lookahead": 0.7, **cfg.get("decoding", {})}
     adapters = {k: rel(v) for k, v in cfg.get("adapters", {}).items()}
+    arrangers = {k: rel(v) for k, v in cfg.get("arrangers", {}).items()}  # name -> arranger checkpoint
     only = set(a.only.split(","))
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -166,6 +169,28 @@ def main() -> None:
                     if a.tiny_random_model:
                         cmd.append("--tiny-random-model")
                     cmd += extra
+                    d.mkdir(parents=True, exist_ok=True)
+                    code, sec = run(cmd, REPO, d / "log.txt")
+                    runs.append({"song": sid, "seed": seed, "method": method, "exit": code, "seconds": sec})
+                case["candidates"][f"{method}/{tag}"] = str(d / "arranged.osu")
+                case.setdefault("skeleton_by_candidate", {})[f"{method}/{tag}"] = source
+            # the V33 arranger model (V32 encoder + column model built from V32 layers), same skeletons
+            arr_jobs = []
+            for name, ckpt in arrangers.items():
+                if "skel-human" in only and song.get("human"):
+                    arr_jobs.append((f"skel_human_{name}", song["human"], ckpt))
+                if "skel-raw" in only and raw.exists():
+                    arr_jobs.append((f"skel_raw_{name}", str(raw), ckpt))
+            for method, source, ckpt in arr_jobs:
+                d = out / method / sid / tag
+                if not (d / "report.json").exists():
+                    cmd = [py, str(HERE / "arrange_model.py"), "--mai-dir", str(mai), "--base", base or "",
+                           "--arranger", ckpt, "--skeleton-osu", source, "--audio", song["audio"], "--out", str(d),
+                           "--seed", str(seed), "--temperature", str(cfg.get("arranger_temperature", 0.0))]
+                    if a.tiny_random_model:
+                        cmd += ["--tiny-random-model", "--device", "cpu"]
+                        if cfg.get("tiny_metadata_dir"):
+                            cmd += ["--tiny-metadata-dir", rel(cfg["tiny_metadata_dir"])]
                     d.mkdir(parents=True, exist_ok=True)
                     code, sec = run(cmd, REPO, d / "log.txt")
                     runs.append({"song": sid, "seed": seed, "method": method, "exit": code, "seconds": sec})

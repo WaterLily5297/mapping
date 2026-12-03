@@ -154,6 +154,20 @@ Optional, only if step 3 showed many truncated windows:
 $PY $T train $C --run $W/runs/full-dec-trunc --objective full --lora-scope decoder --truncated-eos ignore
 ```
 
+### 5b. The V33 arranger (a change to V32 itself, see DESIGN.md)
+
+```bash
+A="--mai-dir $MAI --base $W/base --train $W/audit/splits/train --dev $W/audit/splits/dev --max-minutes 120"
+$PY $REPO/experiments/v33/run/train_arranger.py $A --run $W/runs/arranger --init v32 --steps 3000
+$PY $REPO/experiments/v33/run/train_arranger.py $A --run $W/runs/arranger-randinit --init random --steps 3000
+```
+
+`arranger-randinit` is the ablation of the V32 weight transfer. Each run writes
+`run_manifest.json`, `init_report.json`, `dev_history.jsonl`, `ckpt/step_N.pt` and
+`selection.json` (minimum dev NLL; step 0 can win). Add the selected checkpoints to the
+diagnostic config under `"arrangers"` (run_all.sh does this) to get the
+`skel_human_arranger*` and `skel_raw_arranger*` methods in step 6.
+
 ## 6. Generation comparison (raw, delivered, skeleton, adapters)
 
 ```bash

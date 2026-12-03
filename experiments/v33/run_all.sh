@@ -152,6 +152,25 @@ train_arm full-all --objective full --lora-scope all
 train_arm full-dec --objective full --lora-scope decoder
 train_arm arr-dec --objective arrangement --lora-scope decoder --regression-limit "$REGRESSION_LIMIT"
 
+# 5b. the V33 arranger: a column model built from V32's own layers (see model/arranger.py)
+ARRANGER_STEPS=${ARRANGER_STEPS:-3000}; ARRANGER_ABLATION=${ARRANGER_ABLATION:-1}
+arranger_run() {  # name, then options
+  local name=$1; shift
+  done_ "arranger-$name" && return 0
+  local resume=(); [ -e "$W/runs/$name/run_manifest.json" ] && resume=(--resume)
+  log "training $name (<= $ARRANGER_STEPS steps, <= $MAX_MINUTES min)"
+  local xa=(); [ "$TINY" = 1 ] && xa=(--tiny-random-model --device cpu --precision no --batch 2 --eval-every 2 --warmup 1)
+  [ "$TINY" != 1 ] && xa=(--precision "$PRECISION")
+  local steps=$ARRANGER_STEPS; [ "$TINY" = 1 ] && steps=4
+  "$PY" "$V33/run/train_arranger.py" --mai-dir "$MAI" --base "$BASE" --train "$W/audit/splits/train" \
+    --dev "$W/audit/splits/dev" --run "$W/runs/$name" --keys "$KEYS" --steps "$steps" --max-minutes "$MAX_MINUTES" \
+    "${resume[@]}" "${xa[@]}" "$@" 2>&1 | tee "$W/logs/train-$name.txt"
+  [ -e "$W/runs/$name/selection.json" ] || { echo "$name did not finish; re-run this script to resume"; exit 1; }
+  mark "arranger-$name"
+}
+arranger_run arranger --init v32
+[ "$ARRANGER_ABLATION" = 1 ] && arranger_run arranger-randinit --init random
+
 # 6. generation comparison -----------------------------------------------------------
 gen() {  # split
   local split=$1
@@ -170,8 +189,17 @@ for run in ("full-all", "full-dec", "arr-dec"):
     print(f"  {run}: selected step {sel['selected_step']} ({sel['rule']})")
     if sel["selected_adapter"]:
         cfg["adapters"][run] = sel["selected_adapter"]
+cfg["arrangers"] = {}
+for run in ("arranger", "arranger-randinit"):
+    p = runs / run / "selection.json"
+    if p.exists():
+        sel = json.loads(p.read_text())
+        print(f"  {run}: selected step {sel['selected_step']} ({sel['rule']})")
+        cfg["arrangers"][run] = sel["selected_checkpoint"]
 cfg_path.write_text(json.dumps(cfg, indent=1))
 EOF
+  [ "$TINY" = 1 ] && python3 -c "import json,sys; p=sys.argv[1]; c=json.load(open(p)); c['tiny_metadata_dir']=sys.argv[2]; json.dump(c, open(p,'w'), indent=1)" \
+    "$W/diag-$split.json" "$W/audit/splits/dev"
   local only=(); [ "$TINY" = 1 ] && only=(--only skel-human,metrics --tiny-random-model)
   (cd "$REPO" && "$PY" "$V33/run/diagnostic_set.py" --config "$W/diag-$split.json" --out "$W/gen-$split" "${only[@]}") \
     2>&1 | tee "$W/logs/gen-$split.txt"
@@ -184,6 +212,7 @@ if [ "$FINAL" = 1 ]; then gen final; else log "final split not run (FINAL=1 runs
 # 7. results archive (no audio, no charts) ---------------------------------------------
 if [ "$TINY" != 1 ] && [ ! -d "$W/blind-dev" ]; then
   methods=v32_raw,v32_delivered,skel_raw_v32
+  [ -d "$W/gen-dev/skel_raw_arranger" ] && methods="$methods,skel_raw_arranger"
   for run in full-dec arr-dec; do [ -d "$W/gen-dev/adapter-$run" ] && methods="$methods,adapter_$run"; done
   python3 "$V33/eval/blind_review.py" --gen "$W/gen-dev" --out "$W/blind-dev" --methods "$methods" --include-human --osz \
     || log "blind kit not built (see output above)"
@@ -191,7 +220,7 @@ fi
 log "7/7 packing results"
 (cd "$W" && tar czf v33-results.tgz --ignore-failed-read settings.json logs/gpu.txt logs/env.txt \
    $(ls base/base_manifest.json audit/audit.json audit/split.json 2>/dev/null) tf \
-   $(ls runs/*/run_manifest.json runs/*/trainable_parameters.json runs/*/dev_history.jsonl runs/*/selection.json runs/*/resources.json 2>/dev/null) \
+   $(ls runs/*/run_manifest.json runs/*/init_report.json runs/*/trainable_parameters.json runs/*/dev_history.jsonl runs/*/selection.json runs/*/resources.json 2>/dev/null) \
    $(ls gen-*/metrics.json gen-*/runs.jsonl gen-*/sections.json gen-*/sections.md 2>/dev/null)) 2>/dev/null || true
 log "done: $W/v33-results.tgz (send this back). Generated .osu files stay in $W/gen-*/."
 log "blind review: give $W/blind-dev/ to players (it contains audio: keep it private); keep $W/blind-dev.key.json away from them"
