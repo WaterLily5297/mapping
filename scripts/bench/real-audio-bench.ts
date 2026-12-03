@@ -10,7 +10,8 @@
  *
  * There is no ground truth for real songs, so this is a regression and health benchmark, not an
  * accuracy score. Per track and analysis rate (22.05 / 44.1 kHz) it reports events, written notes,
- * holds, same-lane collisions, export share, centred share, end reasons and runtime for 4K and 7K.
+ * holds, same-lane collisions, export share, centred shares with explicit populations, end reasons
+ * and runtime for 4K and 7K.
  *
  * Hard gates (exit code 1 when broken):
  *   - every download matches its pinned SHA-256;
@@ -29,6 +30,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findSounds, placeVibe, type VibeInput } from '../../src/vibe';
+import {
+  measureVibePlacement,
+  VIBE_METRIC_DEFINITIONS,
+  VIBE_METRICS_SCHEMA_VERSION,
+  type VibePlacementMetrics,
+} from './lib/vibe-metrics';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MANIFEST = join(HERE, 'real-audio', 'manifest.json');
@@ -47,9 +54,8 @@ interface Track {
 }
 interface Manifest { source: { repository: string; commit: string; urlTemplate: string }; tracks: Track[] }
 
-interface KeyResult {
-  keys: number; events: number; written: number; holds: number; collisions: number; exportPct: number;
-  centredPct: number; roundTrip: boolean; roundTripErrors: string[]; osuSha256: string; placeMs: number;
+interface KeyResult extends VibePlacementMetrics {
+  keys: number; roundTrip: boolean; roundTripErrors: string[]; osuSha256: string; placeMs: number;
 }
 interface RateResult {
   rate: number; analysisMs: number; rtf: number; eventsPerS: number; guardStoppedBy: string | null;
@@ -130,9 +136,7 @@ function runRate(t: Track, ch: Float32Array[], rate: number, fileSha: string): R
     const rt = res.trace.exportVerification;
     endReasons = s.endReasons as Record<string, number>;
     keys.push({
-      keys: k, events: s.events, written: s.written, holds: s.holds, collisions: s.blocked,
-      exportPct: s.events ? (100 * s.written) / s.events : 100,
-      centredPct: s.written ? (100 * s.centred) / s.written : 0,
+      keys: k, ...measureVibePlacement(res.trace.events),
       roundTrip: rt.ok, roundTripErrors: rt.errors, osuSha256: sha(res.osu), placeMs,
     });
   }
@@ -188,27 +192,39 @@ async function main() {
   if (rssMb > RSS_MAX_MB) failures.push(`peak RSS ${Math.round(rssMb)} MB > ${RSS_MAX_MB} MB`);
 
   // baseline deltas (reported, never gating)
-  const baseline = existsSync(baselinePath) ? (JSON.parse(readFileSync(baselinePath, 'utf8')) as { tracks: Record<string, Record<string, KeyResult>> }) : null;
+  // Collision deltas are comparable with schema 1 baselines; its centredPct is not read or migrated.
+  const baseline = existsSync(baselinePath) ? (JSON.parse(readFileSync(baselinePath, 'utf8')) as {
+    schemaVersion?: number;
+    tracks: Record<string, Record<string, { collisions: number }>>;
+  }) : null;
   const keyOf = (rate: number, k: number) => `${rate}/${k}K`;
   const snapshot: Record<string, Record<string, Omit<KeyResult, 'placeMs' | 'roundTripErrors'>>> = {};
   for (const r of results) {
     snapshot[r.id] = {};
     for (const rr of r.rates) for (const k of rr.keys) {
       const { placeMs: _p, roundTripErrors: _e, ...keep } = k;
-      snapshot[r.id][keyOf(rr.rate, k.keys)] = { ...keep, exportPct: r1(k.exportPct), centredPct: r1(k.centredPct) };
+      snapshot[r.id][keyOf(rr.rate, k.keys)] = {
+        ...keep, exportPct: r1(k.exportPct), eventCentredPct: r1(k.eventCentredPct),
+        writtenCentredPct: r1(k.writtenCentredPct), centredBlockedPct: r1(k.centredBlockedPct),
+      };
     }
   }
 
   const md: string[] = [];
   md.push('## Real-audio benchmark (open-license recordings, Strict Vibe v2)', '');
   md.push(`Audio: ${manifest.source.repository} @ \`${manifest.source.commit.slice(0, 10)}\` (SHA-256 checked, not committed). No ground truth: these are health and regression numbers, not accuracy.`, '');
-  md.push('| track | licence | length | rate | events | 4K written / coll. | 7K written / coll. | 7K export | 7K centred | analysis | RTF | Δ 7K coll. vs baseline |');
-  md.push('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
+  md.push(`Metrics schema ${VIBE_METRICS_SCHEMA_VERSION}. Centred means ${VIBE_METRIC_DEFINITIONS.centred}`, '');
+  md.push('The three centred columns respectively report centred / all events, centred written / written, and centred blocked / all centred events. All-event populations include out-of-range events. Empty-population percentages are 0; these ratios do not measure acoustic accuracy.', '');
+  if (baseline && baseline.schemaVersion !== VIBE_METRICS_SCHEMA_VERSION) {
+    md.push('The baseline uses the legacy metric schema. Only collision-count deltas are compared; its mixed-population `centredPct` is ignored.', '');
+  }
+  md.push('| track | licence | length | rate | events | 4K written / coll. | 7K written / coll. | 7K export | 7K centred events | 7K centred written | 7K centred blocked | analysis | RTF | Δ 7K coll. vs baseline |');
+  md.push('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
   for (const r of results) for (const rr of r.rates) {
     const [k4, k7] = rr.keys;
     const b = baseline?.tracks?.[r.id]?.[keyOf(rr.rate, 7)];
     const delta = b ? (k7.collisions - b.collisions >= 0 ? '+' : '') + (k7.collisions - b.collisions) : 'n/a';
-    md.push(`| ${r.id}${r.sources > 1 ? ` (${r.sources} stems)` : ''} | ${r.license} | ${r.durationS.toFixed(1)} s | ${rr.rate} | ${k4.events} | ${k4.written} / ${k4.collisions} | ${k7.written} / ${k7.collisions} | ${k7.exportPct.toFixed(1)}% | ${k7.centredPct.toFixed(1)}% | ${(rr.analysisMs / 1000).toFixed(2)} s | ${rr.rtf.toFixed(3)} | ${delta} |`);
+    md.push(`| ${r.id}${r.sources > 1 ? ` (${r.sources} stems)` : ''} | ${r.license} | ${r.durationS.toFixed(1)} s | ${rr.rate} | ${k4.events} | ${k4.written} / ${k4.collisions} | ${k7.written} / ${k7.collisions} | ${k7.exportPct.toFixed(1)}% | ${k7.eventCentredPct.toFixed(1)}% | ${k7.writtenCentredPct.toFixed(1)}% | ${k7.centredBlockedPct.toFixed(1)}% | ${(rr.analysisMs / 1000).toFixed(2)} s | ${rr.rtf.toFixed(3)} | ${delta} |`);
   }
   md.push('', `Peak RSS ${Math.round(rssMb)} MB (budget ${RSS_MAX_MB} MB). Analysis budget at 22.05 kHz: ${RTF_MAX} x length + ${RTF_SLACK_MS / 1000} s.`);
   md.push(`Round trip, determinism and loop-guard gates: ${failures.length ? `**${failures.length} failure(s)**` : 'all passed'}.`);
@@ -218,6 +234,7 @@ async function main() {
   console.log(`\npeak RSS ${Math.round(rssMb)} MB`);
 
   const report = {
+    schemaVersion: VIBE_METRICS_SCHEMA_VERSION, metricDefinitions: VIBE_METRIC_DEFINITIONS,
     generatedAt: new Date().toISOString(), node: process.version, platform: `${process.platform}-${process.arch}`,
     source: manifest.source, budgets: { RTF_MAX, RTF_SLACK_MS, RSS_MAX_MB }, peakRssMb: Math.round(rssMb), results, failures,
   };
@@ -227,7 +244,11 @@ async function main() {
   if (mdOut) writeFileSync(mdOut, mdText);
   if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, mdText, { flag: 'a' });
   if (flag('--update-baseline')) {
-    writeFileSync(baselinePath, JSON.stringify({ about: 'Real-audio benchmark snapshot. Regenerate with: npx tsx scripts/bench/real-audio-bench.ts --update-baseline. Deltas against it are reported, not gated.', source: manifest.source, tracks: snapshot }, null, 2) + '\n');
+    writeFileSync(baselinePath, JSON.stringify({
+      schemaVersion: VIBE_METRICS_SCHEMA_VERSION, metricDefinitions: VIBE_METRIC_DEFINITIONS,
+      about: 'Real-audio benchmark snapshot. Regenerate with: npx tsx scripts/bench/real-audio-bench.ts --update-baseline. Deltas against it are reported, not gated.',
+      source: manifest.source, tracks: snapshot,
+    }, null, 2) + '\n');
     console.log(`wrote ${baselinePath}`);
   }
   if (failures.length) {

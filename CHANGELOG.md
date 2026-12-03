@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Enforce the AI star fitter's note-edit budget during candidate search, including zero and fractional budgets. A bounded partial fit preserves more of the original rhythm when the requested tolerance cannot be reached.
+- Correct real-audio centred-event statistics with explicit event, written-note and centred-collision populations and raw counts (report schema version 2).
+- Allow lane-model validation to keep the prior weights unchanged. Validate the same weight precision that is exported, and report per-song held-out differences with mapper-group uncertainty separately from model selection.
+- Add a local Strict Vibe annotation evaluator with audio/timebase checks, one-to-one event matching, release intervals and explicit incomplete-label handling. No pretrained model is needed; annotation drafts are unscored until reviewed. See [the annotation guide](docs/vibe-annotation-evaluation.md).
+
 ## 1.14.0
 
 - **Pattern Reference Library & Arrangement Engine (`1K–18K`).**

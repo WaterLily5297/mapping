@@ -6,6 +6,25 @@ output from two independent runs, the loop guard, runtime and peak memory. It ha
 it cannot tell whether a written note is a sound a player hears. That needs a person, and this page is
 the checklist for it. CI never ticks these boxes.
 
+For event-level onset and release evaluation, use the separate [reviewed annotation workflow](vibe-annotation-evaluation.md).
+It checks an existing Strict Vibe trace against independently reviewed labels. Positive-only labels
+cannot produce precision or false-positive claims, and unfinished annotation drafts cannot be scored.
+
+## Placement metric populations
+
+Real-audio report and baseline schema version 2 replace the ambiguous `centredPct` field:
+
+| Metric | Numerator / denominator |
+|---|---|
+| `eventCentredPct` | All centred detected events / all detected events |
+| `writtenCentredPct` | Centred events successfully written / all successfully written events |
+| `centredBlockedPct` | Centred blocked events / all centred detected events |
+
+Raw counts accompany these percentages. Empty populations report 0, and out-of-range events stay in
+the all-detected population. The old field divided all centred events by written events and could
+exceed 100%; it must not be compared directly with any of these three rates. The placement report
+does not decide whether a detected event is an audible sound.
+
 ## Recordings
 
 All audio comes from the librosa example-data repository at a pinned commit and is downloaded at run

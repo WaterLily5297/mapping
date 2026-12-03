@@ -10,5 +10,10 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src", "test", "vite.config.ts"]
+  "include": [
+    "src", "test", "vite.config.ts",
+    "scripts/bench/evaluate-vibe.ts",
+    "scripts/bench/real-audio-bench.ts",
+    "scripts/bench/train-lane-model.ts"
+  ]
 }

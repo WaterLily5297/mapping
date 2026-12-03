@@ -4,6 +4,8 @@ import { parseOsu, getKeys } from '../../src/core/beatmap';
 import { laneFeatures, laneGap, laneGeometry, laneScore, rowGeometry } from '../../src/automap/lanescore';
 import { rng } from '../../src/core/rng';
 import type { ApiBeatmap } from '../../src/data/fetch';
+import { laneCandidateWeights, LANE_FIT_SHARES, selectLaneShare, summarizePairedLaneSongs, validateLaneWeights } from './lib/lane-validation';
+import type { LaneValidationFold } from './lib/lane-validation';
 
 type Chart = ApiBeatmap & { audio_hash: string; rating: number };
 const rawArgs = process.argv.slice(2);
@@ -48,8 +50,10 @@ function sampleWideCandidates(keys: number, size: number, targetMask: number, ra
 }
 
 interface Example { features: number[][]; counts: number[]; total: number }
-function examples(keys: number, maps: Chart[], seed: number) {
+function examples(keys: number, maps: Chart[], seed: number, reportSongs = false) {
   const seenSongs = new Set<string>(), byMapper = new Map<number, number>(), contexts = new Map<string, Example>();
+  const scoredSongs = new Set<string>(), scoredMappers = new Set<number>();
+  const perSong = new Map<string, { mapperId: number; contexts: Map<Example, Example> }>();
   const useTable = keys <= 10;
   const masks = useTable ? laneGeometry(keys) : null;
   const bySize: number[][] = Array.from({ length: keys + 1 }, () => []);
@@ -82,18 +86,33 @@ function examples(keys: number, maps: Chart[], seed: number) {
         example = { features: candidates.map((mask) => laneFeatures(keys, before.mask, mask, gap)), counts: new Array(candidates.length).fill(0), total: 0 };
         contexts.set(key, example);
       }
-      example.counts[candidates.indexOf(after.mask)]++;
+      const target = candidates.indexOf(after.mask);
+      example.counts[target]++;
       example.total++;
+      scoredSongs.add(b.audio_hash);
+      scoredMappers.add(b.creator_id);
+      if (reportSongs) {
+        const song = perSong.get(b.audio_hash) ?? { mapperId: b.creator_id, contexts: new Map<Example, Example>() };
+        let songExample = song.contexts.get(example);
+        if (!songExample) {
+          songExample = { features: example.features, counts: new Array(example.counts.length).fill(0), total: 0 };
+          song.contexts.set(example, songExample);
+        }
+        songExample.counts[target]++;
+        songExample.total++;
+        perSong.set(b.audio_hash, song);
+      }
     }
   }
   const data = [...contexts.values()];
-  return { data, songs: seenSongs.size, mappers: byMapper.size, rows: data.reduce((s, e) => s + e.total, 0) };
+  return { data, songs: seenSongs.size, mappers: byMapper.size, scoredSongs: scoredSongs.size, scoredMappers: scoredMappers.size, rows: data.reduce((s, e) => s + e.total, 0), perSong };
 }
 
 function evaluate(data: Example[], weights: number[], gradient?: number[]) {
   let loss = 0;
   for (const e of data) {
     const scores = e.features.map((v) => laneScore(v, weights)), max = Math.max(...scores);
+    if (!scores.every(Number.isFinite)) throw new Error('Non-finite lane score during evaluation');
     const exp = scores.map((v) => Math.exp(v - max)), sum = exp.reduce((s, v) => s + v, 0);
     const normalizer = max + Math.log(sum);
     for (let i = 0; i < e.features.length; i++) {
@@ -101,27 +120,27 @@ function evaluate(data: Example[], weights: number[], gradient?: number[]) {
       if (gradient) for (let k = 0; k < weights.length; k++) gradient[k] += (exp[i] / sum * e.total - e.counts[i]) * e.features[i][k];
     }
   }
+  if (!Number.isFinite(loss) || (gradient && !gradient.every(Number.isFinite))) throw new Error('Non-finite lane loss or gradient');
   return loss;
 }
 
 function trainWeights(train: ReturnType<typeof examples>, initial: number[]) {
+  if (!train.rows) throw new Error('Lane fitting needs training transitions');
+  validateLaneWeights(initial, laneFeatures(2, 1, 1, 75).length, 'initial weights');
   const weights = [...initial];
   for (let i = 0; i < 120; i++) {
     const gradient = weights.map(() => 0);
     evaluate(train.data, weights, gradient);
     for (let k = 0; k < weights.length; k++) weights[k] -= 1.5 * (gradient[k] / train.rows + 0.001 * weights[k]);
+    validateLaneWeights(weights, initial.length, 'trained weights');
   }
   return weights;
 }
 
-const blend = (prior: number[], fit: number[], share: number) => prior.map((w, i) => w + share * (fit[i] - w));
-
 /** Select shrinkage toward the shipped prior using only the training corpus. */
 function selectShare(keys: number, prior: number[]) {
-  const shares = [0.25, 0.5, 0.75, 1];
-  const loss = shares.map(() => 0);
+  const folds: LaneValidationFold[] = [];
   const foldOf = (chart: Chart) => Math.floor(chart.creator_id / 5) % 3;
-  let validated = 0;
   for (let fold = 0; fold < 3; fold++) {
     const validationCharts = trainCharts.filter((chart) => foldOf(chart) === fold);
     const validationSongs = songGroups(validationCharts);
@@ -129,11 +148,10 @@ function selectShare(keys: number, prior: number[]) {
     const validation = examples(keys, validationCharts, 1);
     if (!train.rows || !validation.rows) continue;
     const fit = trainWeights(train, prior);
-    for (const [i, share] of shares.entries()) loss[i] += evaluate(validation.data, blend(prior, fit, share));
-    validated += validation.rows;
+    folds.push({ rows: validation.rows, losses: LANE_FIT_SHARES.map((share) => evaluate(validation.data, laneCandidateWeights(prior, fit, share))) });
   }
-  if (!validated) throw new Error(`${keys}K needs a validation fold when using baseline weights`);
-  return shares[loss.indexOf(Math.min(...loss))];
+  if (!folds.length) throw new Error(`${keys}K needs a validation fold when using baseline weights`);
+  return selectLaneShare(folds);
 }
 
 const model: Record<number, number[]> = {};
@@ -141,25 +159,44 @@ const targetKeys = keysArg ? [...new Set(keysArg.split(',').map(Number))]
   : allKeysMode ? Array.from({ length: 17 }, (_, i) => i + 2) : [4, 7];
 if (targetKeys.some((key) => !Number.isInteger(key) || key < 2 || key > 18)) throw new Error('Keys must be integers from 2 to 18');
 const baseline = baselinePath ? JSON.parse(readFileSync(baselinePath, 'utf8')) as Record<number, number[]> : {};
+if (!baseline || typeof baseline !== 'object' || Array.isArray(baseline)) throw new Error('Baseline must be a JSON object of key counts to weight arrays');
 for (const keys of targetKeys) {
-  const train = examples(keys, trainCharts, 0), test = examples(keys, heldCharts, 1);
+  const train = examples(keys, trainCharts, 0), test = examples(keys, heldCharts, 1, true);
   if (!train.rows || !test.rows) {
     if (keysArg || !allKeysMode) throw new Error(`${keys}K needs both training and held-out Ranked maps`);
     continue;
   }
   const zero = laneFeatures(keys, 1, 1, 75).map(() => 0);
   const prior = baseline[keys];
-  if (prior && (prior.length !== zero.length || !prior.every(Number.isFinite))) throw new Error(`Invalid ${keys}K baseline weights`);
-  const share = prior ? selectShare(keys, prior) : 1;
+  if (prior !== undefined) validateLaneWeights(prior, zero.length, `${keys}K baseline weights`);
+  const validation = prior ? selectShare(keys, prior) : undefined;
+  const share = validation?.selectedShare ?? 1;
   const fit = trainWeights(train, prior ?? zero);
-  model[keys] = (prior ? blend(prior, fit, share) : fit).map((v) => +v.toFixed(4));
+  model[keys] = prior ? laneCandidateWeights(prior, fit, share) : fit.map((v) => +v.toFixed(4));
   const uniform = evaluate(test.data, zero) / test.rows;
-  const describe = ({ songs, mappers, rows }: typeof train) => ({ songs, mappers, rows });
+  const priorNll = prior ? evaluate(test.data, prior) / test.rows : undefined;
+  const fitNll = evaluate(test.data, fit) / test.rows;
+  const selectedNll = evaluate(test.data, model[keys]) / test.rows;
+  const perSong = [...test.perSong].map(([audioHash, song]) => {
+    const data = [...song.contexts.values()], rows = data.reduce((sum, example) => sum + example.total, 0);
+    return {
+      audioHash, mapperId: song.mapperId, rows,
+      uniformNll: evaluate(data, zero) / rows,
+      priorNll: prior ? evaluate(data, prior) / rows : undefined,
+      fitNll: evaluate(data, fit) / rows,
+      selectedNll: evaluate(data, model[keys]) / rows,
+    };
+  });
+  // Legacy songs/mappers count admitted charts; scored populations contributed eligible transitions.
+  const describe = ({ songs, mappers, scoredSongs, scoredMappers, rows }: typeof train) => ({ songs, mappers, scoredSongs, scoredMappers, rows });
   console.log(JSON.stringify({
     keys, train: describe(train), heldOut: describe(test), uniform,
-    baseline: prior ? evaluate(test.data, prior) / test.rows : undefined,
+    priorNll, fitNll, selectedNll, selectedShare: share, validation, perSong,
+    pairedVsPrior: prior ? summarizePairedLaneSongs(perSong.map((song) => ({ ...song, priorNll: song.priorNll! }))) : undefined,
+    // Retain the old report names for scripts consuming the trainer's JSONL.
+    baseline: priorNll,
     fittedShare: prior ? share : undefined,
-    trained: evaluate(test.data, model[keys]) / test.rows,
+    trained: selectedNll,
   }));
 }
 writeFileSync(output, JSON.stringify(model) + '\n');
