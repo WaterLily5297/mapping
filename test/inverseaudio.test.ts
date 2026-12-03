@@ -3,8 +3,12 @@
  */
 import { describe, it, expect } from 'vitest';
 import { createBeatmap, makeNote, sortNotes } from '../src/core/beatmap';
+import { starRating } from '../src/analysis/difficulty';
+import { guardedFitDifficulty } from '../src/ai/calibrate';
+import { ONSET_LATENCY, type Analysis } from '../src/automap/analysis';
 import type { AudioProfile } from '../src/automap/audiofeatures';
 import {
+  diagnoseAudioResiduals,
   findMatchingAudioBars,
   harmonizeSameAudioNoteCounts,
   inverseSalienceTimeline,
@@ -127,6 +131,59 @@ describe('implicit inverse audio reconstruction (1K–18K)', () => {
     expect(env.bins).toBe(50);
     expect(Math.max(...env.attack)).toBeCloseTo(1, 5);
     expect(Math.max(...env.sustain)).toBeGreaterThan(0);
+  });
+
+  it('reports quiet note heads and uncovered beat slots, preserving covered attacks and supported holds', () => {
+    const profile = makeProfile();
+    const map = createBeatmap({ keys: 4, bpm: 120, offset: 0 });
+    const onBeat = makeNote(500, 0);
+    const ghost = makeNote(5000, 1);
+    const held = makeNote(5900, 2, 7500);
+    map.notes = [onBeat, ghost, held];
+    const frames = new Float32Array(1000);
+    const analysis: Analysis = {
+      sampleRate: 22050, hop: 220, frameDur: 0.01, durationMs: 10000,
+      flux: frames.slice(), rms: frames, centroid: frames, bands: [frames, frames, frames],
+    };
+    const peakAt = (time: number, strength: number) => {
+      analysis.flux[Math.round((time / 1000 - ONSET_LATENCY(analysis)) / analysis.frameDur)] = strength;
+    };
+    peakAt(500, 0.9);
+    peakAt(1000, 0.75);
+    peakAt(1500, 0.3);
+    const residuals = diagnoseAudioResiduals(map, { profile, analysis });
+    expect([...residuals.ghosts.keys()]).toEqual([ghost]);
+    expect(residuals.missedAccents.has(500)).toBe(false);
+    expect(residuals.missedAccents.get(1000)!).toBeGreaterThan(residuals.missedAccents.get(1500)!);
+  });
+
+  it('uses quiet-pocket residuals before the normal star-fit removal priorities', () => {
+    const profile = makeProfile();
+    const map = createBeatmap({ keys: 4, bpm: 150, offset: 0 });
+    map.notes = Array.from({ length: 46 }, (_, i) => makeNote(400 + i * 200, i % 4));
+    const target = starRating(map).stars - 0.25;
+    const fit = guardedFitDifficulty(map, target, { audio: { profile }, tolerance: 0.08 });
+    const ghosts = diagnoseAudioResiduals(map, { profile }).ghosts;
+    const kept = new Set(fit.map.notes.map(({ time }) => time));
+    const removed = map.notes.filter(({ time }) => !kept.has(time));
+    expect(removed.length).toBeGreaterThan(0);
+    expect(removed.every((note) => ghosts.has(note))).toBe(true);
+  });
+
+  it('fills prominent missed slots before adding extra notes on charted beats', () => {
+    const map = createBeatmap({ keys: 4, bpm: 120, offset: 0 });
+    map.notes = Array.from({ length: 20 }, (_, i) => makeNote(500 + i * 500, i % 4));
+    const frames = new Float32Array(1100).fill(0.4);
+    const analysis: Analysis = {
+      sampleRate: 22050, hop: 220, frameDur: 0.01, durationMs: 11000,
+      flux: new Float32Array(1100), rms: frames, centroid: frames, bands: [frames, frames, frames],
+    };
+    const slots = [2625, 6625];
+    for (const [i, time] of slots.entries()) {
+      analysis.flux[Math.round((time / 1000 - ONSET_LATENCY(analysis)) / analysis.frameDur)] = 0.9 / (i + 1);
+    }
+    const result = guardedFitDifficulty(map, starRating(map).stars + 0.1, { tolerance: 0.03, audio: { analysis } });
+    for (const time of slots) expect(result.map.notes.filter((note) => note.time === time)).toHaveLength(1);
   });
 
   it('enforces consistent row note counts on acoustically identical bars while keeping column forms varied (4K, 7K, 14K)', () => {

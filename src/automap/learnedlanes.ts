@@ -7,14 +7,16 @@ export interface LaneLink { before: Note; after: Note; direction: number; distan
 export interface LaneRule { note: Note; lo: number; hi: number; anchor: number }
 export const hasLaneModel = (keys: number): boolean => Number.isInteger(keys) && keys >= 2 && keys <= 18;
 
-/** Exact human-ranked weights for 4K, 6K, 7K, and 8K; smooth dimensionless generalization across 2K..18K. */
+/** Human-ranked weights for 4K through 10K, with a shared prior for the other supported key counts. */
 export function laneWeightsFor(keys: number): readonly number[] {
   if (keys <= 4) return model[4];
-  if (keys === 5) return model[4].map((w4, i) => 0.5 * (w4 + model[6][i]));
+  if (keys === 5) return model[5];
   if (keys === 6) return model[6];
   if (keys === 7) return model[7];
   if (keys === 8) return model[8];
-  // 9K..18K: blend 7K (large multi-K sample) with 8K wide-key transition prior
+  if (keys === 9) return model[9];
+  if (keys === 10) return model[10];
+  // 11K..18K: blend 7K (large multi-K sample) with 8K wide-key transition prior
   return model[7].map((w7, i) => 0.65 * w7 + 0.35 * model[8][i]);
 }
 

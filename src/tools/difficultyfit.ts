@@ -14,6 +14,8 @@ import { LoopGuard } from '../core/guard';
 import { redLineAt, snapTime } from '../core/timing';
 import { rng } from '../core/rng';
 import { handOf } from '../analysis/patterns';
+import { refHandOf } from '../analysis/patternlib';
+import type { AudioResiduals } from '../automap/inverseaudio';
 import { starRating } from '../analysis/difficulty';
 
 export interface FitOptions {
@@ -35,6 +37,8 @@ export interface FitOptions {
   loudnessWeight?: number;
   /** weight of "the hardest sections first" when removing with loudness (default 1; 2 without) */
   peakWeight?: number;
+  /** Optional audio evidence, ranked ahead of the usual rhythmic and difficulty heuristics. */
+  audioResiduals?: AudioResiduals;
 }
 
 /**
@@ -85,7 +89,7 @@ function peakAt(curve: Float32Array, step: number, start: number, max: number): 
 
 /** Removal order. It is built greedily in rounds so that hands stay balanced: within each 8-beat
  *  window, notes of the hand that still has more notes are removed first. */
-function removalOrder(map: Beatmap, rand: () => number, loud?: (t: number) => number, peakW = 2): Note[] {
+function removalOrder(map: Beatmap, rand: () => number, loud?: (t: number) => number, peakW = 2, ghosts?: ReadonlyMap<Note, number>): Note[] {
   const K = getKeys(map);
   const base = baseRemovalScores(map, rand, loud, peakW);
   const beat = redLineAt(map, map.notes[0]?.time ?? 0)?.beatLength ?? 500;
@@ -106,8 +110,8 @@ function removalOrder(map: Beatmap, rand: () => number, loud?: (t: number) => nu
       const l = left.get(w) ?? 0, r = right.get(w) ?? 0;
       const h = handOf(x.n.column, K);
       const share = l + r ? (h === 0 ? l : h === 1 ? r : (l + r) / 2) / (l + r) : 0.5;
-      return { ...x, s: x.score + (share - 0.5) * 16 };
-    }).sort((a, b) => b.s - a.s);
+      return { ...x, ghost: ghosts?.get(x.n) ?? 0, s: x.score + (share - 0.5) * 16 };
+    }).sort((a, b) => b.ghost - a.ghost || b.s - a.s);
     const take = scored.slice(0, per);
     for (const x of take) {
       order.push(x.n);
@@ -144,9 +148,9 @@ function baseRemovalScores(map: Beatmap, rand: () => number, loud?: (t: number) 
   return scored;
 }
 
-interface Candidate { t: number; col: number; score: number }
+interface Candidate { t: number; col: number; score: number; accent?: number }
 
-function additionCandidates(map: Beatmap, rand: () => number, loud?: (t: number) => number): Candidate[] {
+function additionCandidates(map: Beatmap, rand: () => number, loud?: (t: number) => number, missed?: ReadonlyMap<number, number>): Candidate[] {
   const K = getKeys(map);
   const sr = starRating(map);
   const max = Math.max(...sr.curve, 1e-9);
@@ -160,7 +164,8 @@ function additionCandidates(map: Beatmap, rand: () => number, loud?: (t: number)
     if (r && Math.abs(r.t - n.time) <= 1) r.cols.push(n.column); else rows.push({ t: n.time, cols: [n.column] });
   }
   const out: Candidate[] = [];
-  const handLoad = (cols: number[], c: number) => cols.filter((x) => handOf(x, K) === handOf(c, K) && handOf(c, K) !== -1).length;
+  const hand = K > 10 ? refHandOf : handOf;
+  const handLoad = (cols: number[], c: number) => cols.filter((x) => hand(x, K) === hand(c, K) && hand(c, K) !== -1).length;
   // (i) chord notes on beats / half beats
   for (const r of rows) {
     const rank = snapRank(map, r.t);
@@ -190,7 +195,12 @@ function additionCandidates(map: Beatmap, rand: () => number, loud?: (t: number)
       }
     }
   }
-  return out.sort((x, y) => y.score - x.score);
+  for (const [t, accent] of missed ?? []) {
+    const first = Math.floor(rand() * K);
+    for (let i = 0; i < K; i++) out.push({ t, col: (first + i) % K, score: K - i, accent });
+  }
+  return out.filter((c) => c.accent || !missed?.has(c.t))
+    .sort((x, y) => (y.accent ?? 0) - (x.accent ?? 0) || y.score - x.score);
 }
 
 /** Add candidates in order, skipping any that would be unclean given what is already there. */
@@ -217,9 +227,10 @@ function applyAdditions(map: Beatmap, cands: Candidate[], count: number, jackBea
     if (prev && cand.t - prevEnd <= minGap) continue; // jack or inside/after an LN too soon
     if (next && next.time - cand.t <= minGap) continue;
     const row = rowAt.get(cand.t) ?? [];
-    if (row.includes(cand.col)) continue;
-    const h = handOf(cand.col, K);
-    if (h !== -1 && row.filter((x) => handOf(x, K) === h).length >= 2) continue;
+    if (row.includes(cand.col) || (cand.accent && row.length)) continue;
+    const hand = K > 10 ? refHandOf : handOf;
+    const h = hand(cand.col, K);
+    if (h !== -1 && row.filter((x) => hand(x, K) === h).length >= 2) continue;
     const n = makeNote(cand.t, cand.col);
     col.splice(lo, 0, n);
     rowAt.set(cand.t, [...row, cand.col]);
@@ -241,7 +252,7 @@ export function fitDifficulty(map: Beatmap, target: number, opts: FitOptions = {
 
   if (start > target) {
     const loud = opts.loudness ? ((w) => (t: number) => w * opts.loudness!(t))(opts.loudnessWeight ?? LOUDNESS_WEIGHT) : undefined;
-    const order = removalOrder(map, rand, loud, opts.peakWeight ?? 1);
+    const order = removalOrder(map, rand, loud, opts.peakWeight ?? 1, opts.audioResiduals?.ghosts);
     const drop = (k: number) => {
       const gone = new Set(order.slice(0, k));
       const m = cloneBeatmap(map);
@@ -263,10 +274,10 @@ export function fitDifficulty(map: Beatmap, target: number, opts: FitOptions = {
 
   // clean additions first (no jack within 1/2 beat); if that cannot reach the target, allow
   // 1/2-beat chord jacks (never faster than 1/4 beat or 100 ms) as harder charts do
-  const cands = additionCandidates(map, rand, opts.loudness ? ((w) => (t: number) => w * opts.loudness!(t))(opts.loudnessWeight ?? LOUDNESS_WEIGHT) : undefined);
+  const cands = additionCandidates(map, rand, opts.loudness ? ((w) => (t: number) => w * opts.loudness!(t))(opts.loudnessWeight ?? LOUDNESS_WEIGHT) : undefined, opts.audioResiduals?.missedAccents);
   let best = base;
   for (const jackBeats of opts.allowJacks ? [0.5, 0.25] : [0.5]) {
-    let lo = 0, hi = cands.length;
+    let lo = 0, hi = cands.length - (getKeys(map) - 1) * (opts.audioResiduals?.missedAccents.size ?? 0);
     let top = -Infinity;
     for (let i = 0; i < maxIter && lo <= hi && guard.step(); i++) {
       const mid = (lo + hi) >> 1;

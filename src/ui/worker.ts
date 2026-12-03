@@ -10,7 +10,7 @@ import { resolveGenerationParams, type ParamIssue } from '../ai/resolve';
 import { accentFromProfile } from '../ai/accent';
 import { estimateSongCeiling } from '../automap/songceiling';
 import {
-  enforceSectionConstraints, stitchSections, harmonizeRecurringSections, getSectionPattern, measureSection,
+  enforceSectionConstraints, applySectionReferenceFlow, stitchSections, harmonizeRecurringSections, getSectionPattern, measureSection,
   type SectionSpec, type SeamFixReport, type SectionActuals,
 } from '../ai/sections';
 import { starRating } from '../analysis/difficulty';
@@ -161,7 +161,7 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
           const srRes = generateSoundDriven(attackCache.attacks, {
             keys: r.keys, stars: secStars, holds: Math.min(1, secLn * 2),
             timing: r.timing?.filter((t) => t.uninherited) ?? detectTiming(analysis),
-            metadata: r.metadata, durationMs: analysis.durationMs, range: { lo: sec.t0, hi: sec.t1 },
+            metadata: r.metadata, durationMs: analysis.durationMs, audioProfile: lastAudioProfile ?? undefined, range: { lo: sec.t0, hi: sec.t1 },
           });
           secMap = srRes.map;
         } else {
@@ -177,7 +177,7 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
           secMap = res.map;
         }
         const constrained = enforceSectionConstraints(secMap, { ...sec, pattern: rs.pattern, stars: secStars }, rs.constraints, { accent });
-        secMap = constrained.map;
+        secMap = sec.applyReferenceFlow === true ? applySectionReferenceFlow(constrained.map, sec) : constrained.map;
         slices.set(sec.id, secMap);
         sectionSummary.push({ id: sec.id, name: sec.name, t0: sec.t0, t1: sec.t1, target: rs.stars, requested: rs.requestedStars, ...measureSection(secMap, sec.t0, sec.t1) });
       }

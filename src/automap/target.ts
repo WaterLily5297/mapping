@@ -13,6 +13,7 @@ import type { Analysis } from './analysis';
 import { type AutoMapOptions, type Difficulty, generateFromAnalysis, songStyleProbs, loudnessForMap, _setChordByEnergy, withScratch, measureShapeMix, songShapeMixOf } from './generate';
 import { STYLE_MODEL } from './stylemodel';
 import { starRating } from '../analysis/difficulty';
+import { diagnoseAudioResiduals } from './inverseaudio';
 import { fitDifficulty } from '../tools/difficultyfit';
 import { chartQuality } from './quality';
 import { detectOnsets, estimateTempo } from './analysis';
@@ -181,7 +182,10 @@ export function generateForStars(
     }
   }
   if (opts.fit !== false && Math.abs(stars - target) > tol && searchGuard.state().stoppedBy !== 'timeout' && searchGuard.state().stoppedBy !== 'memory') {
-    const f = fitDifficulty(map, target, { tolerance: tol, seed: opts.seed, loudness: loudnessForMap(a, map) });
+    const f = fitDifficulty(map, target, {
+      tolerance: tol, seed: opts.seed, loudness: loudnessForMap(a, map),
+      audioResiduals: diagnoseAudioResiduals(map, { analysis: a, profile: opts.audioProfile }),
+    });
     if (Math.abs(f.stars - target) < Math.abs(stars - target)) { map = f.map; stars = f.stars; }
   }
   // auto style that cannot reach a high target cleanly: let loud sections become chordjack

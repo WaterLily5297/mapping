@@ -10,6 +10,8 @@
  * imports `src/analysis/feel*`.
  */
 import { type Beatmap, type Note, cloneBeatmap, getKeys, isLN, makeNote, sortNotes } from '../core/beatmap';
+import { redLineAt, snapTime } from '../core/timing';
+import { detectOnsets, type Analysis } from './analysis';
 import { analyzeKinematics } from '../analysis/kinematics';
 import { dirt } from '../tools/cleanliness';
 import { fixOverlaps } from '../tools/transforms';
@@ -216,6 +218,83 @@ export function inverseAudioSalienceAt(
   const tl = inverseSalienceTimeline(profile);
   const idx = Math.max(0, Math.min(tl.length - 1, Math.floor((ms / profile.durationMs) * tl.length)));
   return tl[idx] ?? 0;
+}
+
+export interface AudioResidualSource {
+  profile?: Pick<AudioProfile, 'durationMs' | 'bins' | 'tracks'> | null;
+  analysis?: Analysis | null;
+}
+
+export interface AudioResiduals {
+  ghosts: ReadonlyMap<Note, number>;
+  missedAccents: ReadonlyMap<number, number>;
+}
+
+function nearestDistance(sorted: readonly number[], time: number): number {
+  let lo = 0, hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid] < time) lo = mid + 1;
+    else hi = mid;
+  }
+  return Math.min(Math.abs(time - (sorted[lo - 1] ?? -Infinity)), Math.abs(time - (sorted[lo] ?? Infinity)));
+}
+
+/** Per-note quiet-pocket residuals and uncovered attack residuals on playable beat slots. */
+export function diagnoseAudioResiduals(map: Beatmap, source: AudioResidualSource): AudioResiduals {
+  const { profile, analysis } = source;
+  const ghosts = new Map<Note, number>(), missedAccents = new Map<number, number>();
+  const duration = analysis?.durationMs ?? profile?.durationMs ?? 0;
+  if (!(duration > 0)) return { ghosts, missedAccents };
+  const binMs = profile?.bins ? profile.durationMs / profile.bins : Infinity;
+  const onsets = analysis ? detectOnsets(analysis) : [];
+  const onsetTimes = onsets.map((o) => o.time);
+  const salience = profile ? inverseSalienceTimeline(profile) : [];
+  const tracks = profile?.tracks;
+  const energyAt = (time: number) => {
+    const bin = Math.floor(time / binMs);
+    const frame = analysis ? Math.floor(time / (analysis.frameDur * 1000)) : -1;
+    return Math.max(analysis?.rms[frame] ?? 0, tracks?.energy[bin] ?? 0, tracks?.percussive[bin] ?? 0,
+      0.5 * (tracks?.harmonic[bin] ?? 0), 0.5 * (tracks?.vocalMid[bin] ?? 0));
+  };
+  for (const note of map.notes) {
+    if (note.time < 0 || note.time >= duration || nearestDistance(onsetTimes, note.time) <= 40) continue;
+    const local = Math.max(energyAt(note.time - 25), energyAt(note.time), energyAt(note.time + 25));
+    if (local >= 0.14) continue;
+    const sustain = isLN(note) ? Math.max(energyAt((note.time + note.endTime!) / 2), energyAt(note.endTime! - 20)) : 0;
+    const residual = (1 - local / 0.14) * (1 - clamp01(sustain * 2));
+    if (residual > 0) ghosts.set(note, residual);
+  }
+  const heads = map.notes.map((n) => n.time).sort((a, b) => a - b);
+  const recordAccent = (time: number, prominence: number, tolerance: number) => {
+    if (prominence <= 0 || time < 0 || time >= duration || nearestDistance(heads, time) <= tolerance) return;
+    const line = redLineAt(map, time);
+    if (!(line && line.beatLength > 0)) return;
+    // Prefer the plain grid when it is close, with triplets as a fallback.
+    const straight = snapTime(map, time, 4);
+    const slot = Math.abs(straight - time) <= tolerance * 0.6 ? straight : snapTime(map, time, 12);
+    const error = Math.abs(slot - time);
+    if (slot < 0 || slot >= duration || error > tolerance || nearestDistance(heads, slot) <= 2) return;
+    const residual = prominence * (1 - 0.5 * error / tolerance);
+    missedAccents.set(slot, Math.max(missedAccents.get(slot) ?? 0, residual));
+  };
+  if (analysis) {
+    for (const onset of onsets) {
+      const bin = Math.floor(onset.time / binMs);
+      const prominence = 0.75 * onset.strength + 0.25 * (salience[bin] ?? onset.strength);
+      if (onset.strength >= 0.2) recordAccent(onset.time, prominence, 45);
+    }
+  } else if (binMs <= 100) {
+    // Coarser profiles can identify quiet pockets but cannot localize an attack to a beat slot.
+    for (let i = 0; i < salience.length; i++) {
+      const peak = salience[i];
+      if (peak >= 0.68 && peak > (salience[i - 1] ?? 0) && peak >= (salience[i + 1] ?? 0)
+        && Math.max(tracks?.percussive[i] ?? 0, tracks?.novelty[i] ?? 0) >= 0.2) {
+        recordAccent((i + 0.5) * binMs, peak, Math.max(35, binMs / 2));
+      }
+    }
+  }
+  return { ghosts, missedAccents };
 }
 
 /**

@@ -27,6 +27,7 @@ import type { Attack } from './attacks';
 import { starRating } from '../analysis/difficulty';
 import { alignLnReleases, applyChartMotifSymmetry } from './phrasemotif';
 import type { AudioProfile } from './audiofeatures';
+import { inverseSalienceTimeline } from './inverseaudio';
 import { enforceSectionCeilings } from './songceiling';
 
 /** notes that feel in sync in osu! sit this far before the sound's acoustic start (measured: scripts/bench/attack-bench.ts) */
@@ -90,13 +91,16 @@ export function inFocus(a: Attack, f: PriorityFocus, voice?: { t0: number; t1: n
 }
 
 /** weight of each sound for becoming a note (0..1): stands out, hits hard, enters after silence, changes timbre */
-export function soundWeights(atk: Attack[], o: Pick<SoundDrivenOptions, 'weights' | 'voiceRegions' | 'priority'> = {}): number[] {
+export function soundWeights(atk: Attack[], o: Pick<SoundDrivenOptions, 'weights' | 'voiceRegions' | 'priority' | 'audioProfile'> = {}): number[] {
   const n = atk.length;
   const rises = atk.map((a) => a.rise).sort((x, y) => x - y);
   const rank = (v: number) => { let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (rises[m] < v) lo = m + 1; else hi = m; } return n > 1 ? lo / (n - 1) : 1; };
   const wA = o.weights?.attack ?? 1, wT = o.weights?.timbre ?? 1, wV = o.weights?.voice ?? 1;
   const voice = o.voiceRegions ?? [];
   const marks = o.priority ?? [];
+  const profile = o.audioProfile;
+  const salience = profile && profile.durationMs > 0 ? inverseSalienceTimeline(profile) : [];
+  const binMs = profile && salience.length ? profile.durationMs / salience.length : Infinity;
   return atk.map((a, i) => {
     const prev = atk[i - 1];
     const gap = prev ? a.time - prev.time : Infinity;
@@ -106,6 +110,8 @@ export function soundWeights(atk: Attack[], o: Pick<SoundDrivenOptions, 'weights
     // the voice weight: pitched sounds, more inside the voice's regions
     const sung = a.pitch > 0 ? (voice.length ? (voice.some((r) => a.time >= r.t0 && a.time <= r.t1) ? 0.12 : 0) : 0.04) : 0;
     let w = wA * (0.55 * a.salience + 0.3 * rank(a.rise)) + entry + wT * change + (wV - 1) * 0.15 * (a.pitch > 0 ? 1 : 0) + wV * sung;
+    // Let the broader phrase break close calls between detected attacks while keeping their acoustic timing.
+    if (salience.length) w += 0.08 * wA * ((salience[Math.floor(a.time / binMs)] ?? 0.5) - 0.5);
     // Sound Priority: the focus inside a mark counts more; with marks, the rest a little less
     if (marks.length) {
       const m = marks.find((x) => a.time >= x.t0 && a.time <= x.t1);

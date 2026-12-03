@@ -36,7 +36,7 @@ import { advancedSession, type AdvancedAudio, type AdvancedReport } from './ai/a
 import { extractCues } from './ai/cues';
 import {
   analyzeReferenceChart, settingsFromReference, planSections, parseSectionsArg,
-  enforceSectionConstraints, stitchSections, harmonizeRecurringSections, getSectionPattern, fmtSectionTime, measureSection,
+  enforceSectionConstraints, applySectionReferenceFlow, stitchSections, harmonizeRecurringSections, getSectionPattern, fmtSectionTime, measureSection,
   type SectionSpec, type SectionConstraints, type SeamFixReport, type SectionActuals,
 } from './ai/sections';
 import { resolveGenerationParams, resolveCfgScale, sectionInferenceWindow, keepRange, formatIssue, type ParamIssue } from './ai/resolve';
@@ -777,7 +777,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
             const fin = adv.refine(secMap);
             if (fin) secMap = fin.map;
             const constrained = enforceSectionConstraints(secMap, { ...sec, pattern: rs.pattern, stars: secStars }, rs.constraints, { accent: sectionAccent });
-            secMap = constrained.map;
+            secMap = sec.applyReferenceFlow === true ? applySectionReferenceFlow(constrained.map, sec) : constrained.map;
             slices.set(sec.id, secMap);
             sectionSummary.push({ id: sec.id, name: sec.name, t0: sec.t0, t1: sec.t1, target: rs.stars, requested: rs.requestedStars, ...measureSection(secMap, sec.t0, sec.t1) });
           }
@@ -862,7 +862,12 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         sj.stars = starRating(post.map).stars;
         if (body.fit && !range && Math.abs(sj.stars - target) > fitTol) {
           // aim at the near edge of the tolerance band and never rewrite most of the model's chart
-          const f = guardedFitDifficulty(post.map, target, { tolerance: fitTol, startStars: sj.stars, seed: opts.seed, loudness: loudnessFromAudio(audioPath, post.map) });
+          const analysis = audioAnalysis(audioPath);
+          const f = guardedFitDifficulty(post.map, target, {
+            tolerance: fitTol, startStars: sj.stars, seed: opts.seed,
+            loudness: analysis ? loudnessForMap(analysis, post.map) : undefined,
+            audio: { analysis, profile: bodyProfile },
+          });
           sj.fitFrom = sj.stars;
           sj.fitPartial = f.partial;
           post.map = f.map;
@@ -1354,8 +1359,9 @@ async function runAi(input: string, a: Args) {
         log: () => {}, analyze: () => audioAnalysis(input),
       }).catch((e: Error) => die(e.message));
       const enforced = enforceSectionConstraints(post.map, { ...sec, pattern: rs.pattern, stars: rs.stars }, rs.constraints, { accent });
-      slices.set(sec.id, enforced.map);
-      const got = measureSection(enforced.map, sec.t0, sec.t1);
+      const secMap = sec.applyReferenceFlow === true ? applySectionReferenceFlow(enforced.map, sec) : enforced.map;
+      slices.set(sec.id, secMap);
+      const got = measureSection(secMap, sec.t0, sec.t1);
       console.log(`      target ★${rs.stars.toFixed(2)} -> ★${got.stars.toFixed(2)} · ${got.nps} NPS · LN ${Math.round(got.lnShare * 100)}% · chords ≤${got.maxChord}`);
     }
     const stitched = stitchSections(baseMap, slices, plan, { keepBaseOutsideSections: regenIdx !== undefined });
@@ -1436,7 +1442,12 @@ async function runAi(input: string, a: Args) {
   const cliFitTol = Math.max(0.20, num(a, 'tol') ?? num(a, 'tolerance') ?? 0.25);
   const hasRange = opts.startTime !== undefined || opts.endTime !== undefined;
   if (a.fit && !hasRange && Math.abs(got - target) > cliFitTol) {
-    const f = guardedFitDifficulty(post.map, target, { tolerance: cliFitTol, startStars: got, seed: num(a, 'seed'), loudness: loudnessFromAudio(input, post.map) });
+    const analysis = audioAnalysis(input);
+    const f = guardedFitDifficulty(post.map, target, {
+      tolerance: cliFitTol, startStars: got, seed: num(a, 'seed'),
+      loudness: analysis ? loudnessForMap(analysis, post.map) : undefined,
+      audio: { analysis, profile: aiAudioProfile },
+    });
     console.log(`  --fit: ${f.stars.toFixed(2)} stars (aimed at ${f.aim.toFixed(2)}, the near edge of ±${cliFitTol})${f.removed ? ` (removed ${f.removed} notes)` : ''}${f.added ? ` (added ${f.added} notes)` : ''}${f.partial ? ' — limited so most of the model\'s rhythm stays' : f.reached ? '' : ' — closest clean result'}`);
     post.map = f.map;
   }

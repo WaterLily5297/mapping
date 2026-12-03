@@ -7,9 +7,11 @@
  * same ranked map so patterns flow, and mirroring a measure when that avoids a jack at the seam.
  */
 import { type Beatmap, type Note, createBeatmap, makeNote, getKeys, isLN, sortNotes } from '../core/beatmap';
-import { redLines } from '../core/timing';
+import { redLineAt, redLines } from '../core/timing';
 import type { Analysis } from './analysis';
 import { detectOnsets } from './analysis';
+import type { AudioProfile } from './audiofeatures';
+import { adaptPatternToKeys, type PatternReference, type ReferenceMatch } from '../analysis/patternlib';
 
 export const STEPS = 16; // 1/4-beat steps in a 4-beat measure
 
@@ -30,8 +32,8 @@ const zscore = (xs: number[]) => {
   return (x: number) => (x - m) / sd;
 };
 
-/** sound vectors of the measures starting at `starts` (each `beatLen * 4` long) */
-export function measureVectors(a: Analysis, starts: number[], beatLens: number[]): number[][] {
+/** sound vectors of the measures starting at `starts` (each `beatLen * beats` long) */
+export function measureVectors(a: Analysis, starts: number[], beatLens: number[], beats = 4): number[][] {
   const onsets = detectOnsets(a, 0.5);
   const fr = (t: number) => Math.max(0, Math.min(a.rms.length - 1, Math.round(t / 1000 / a.frameDur)));
   const maxIn = (arr: Float32Array, f0: number, f1: number) => { let m = 0; for (let f = Math.max(0, f0); f <= Math.min(arr.length - 1, f1); f++) if (arr[f] > m) m = arr[f]; return m; };
@@ -42,7 +44,7 @@ export function measureVectors(a: Analysis, starts: number[], beatLens: number[]
   const strengths = onsets.map((o) => o.strength), zOn = zscore(strengths.length ? strengths : [0]);
   let oi = 0;
   return starts.map((t0, mi) => {
-    const step = beatLens[mi] / 4;
+    const step = (beatLens[mi] * beats) / STEPS;
     const v: number[] = [];
     for (let s = 0; s < STEPS; s++) {
       const t = t0 + s * step, f = fr(t), w = Math.max(1, Math.round(step / 2 / 1000 / a.frameDur));
@@ -52,13 +54,83 @@ export function measureVectors(a: Analysis, starts: number[], beatLens: number[]
       for (let j = oi; j < onsets.length && onsets[j].time < t + step / 2; j++) on = Math.max(on, onsets[j].strength);
       v.push(on > 0 ? zOn(on) + 1.5 : 0, zLow(maxIn(a.bands[0], f - w, f + w)) * 0.5, zMid(maxIn(a.bands[1], f - w, f + w)) * 0.5, zHigh(maxIn(a.bands[2], f - w, f + w)) * 0.5);
     }
-    const f0 = fr(t0), f1 = fr(t0 + beatLens[mi] * 4);
+    const f0 = fr(t0), f1 = fr(t0 + beatLens[mi] * beats);
     let r = 0, c = 0;
     for (let f = f0; f < f1; f++) { r += a.rms[f]; c += a.centroid[f]; }
     const n = Math.max(1, f1 - f0);
     v.push(zRms(r / n), zCen(c / n));
     return v;
   });
+}
+
+/** Compare the bar under the cursor to reference rhythm, chord emphasis, and hold coverage. */
+export function suggestReferencesFromAudio(
+  analysis: Analysis,
+  map: Beatmap,
+  cursor: number,
+  library: readonly PatternReference[],
+  profile?: AudioProfile | null,
+): ReferenceMatch[] {
+  const line = redLineAt(map, cursor);
+  if (!line || !(line.beatLength > 0) || cursor < 0 || cursor >= analysis.durationMs) return [];
+  const beat = line.beatLength;
+  const meter = Math.max(1, line.meter || 4);
+  const barMs = beat * meter;
+  const start = line.time + Math.floor((cursor - line.time) / barMs) * barMs;
+  const nextLine = redLines(map).find((r) => r.time > cursor)?.time ?? Infinity;
+  const windowMs = Math.min(barMs, analysis.durationMs - start, nextLine - start);
+  const beats = windowMs / beat;
+  if (!(beats > 0)) return [];
+  const [v] = measureVectors(analysis, [start], [beat], beats);
+  const attacks = Array.from({ length: STEPS }, (_, i) => {
+    const t = start + i * windowMs / STEPS;
+    if (t < 0 || t >= analysis.durationMs) return 0;
+    return Math.max(0, Math.min(1, v[4 * i] / 2.5));
+  });
+  const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+  const attackTotal = sum(attacks);
+  const sustain = Array.from({ length: STEPS }, (_, i) => {
+    const t = start + (i + 0.5) * windowMs / STEPS;
+    const frame = Math.floor(t / (analysis.frameDur * 1000));
+    if (!profile) return analysis.rms[frame] ?? 0;
+    const bin = Math.floor((t / profile.durationMs) * profile.bins);
+    return 0.6 * (profile.tracks.harmonic[bin] ?? 0) + 0.4 * (profile.tracks.vocalMid[bin] ?? 0);
+  });
+  if (attackTotal <= 0 && sum(sustain) / STEPS < 0.05) return [];
+  const tempo = 60000 / beat, keys = getKeys(map);
+  const accent = attacks.map((a, i) => {
+    const bands = [v[4 * i + 1], v[4 * i + 2], v[4 * i + 3]];
+    return a * Math.min(1, sum(bands.map((b) => Math.max(0, b))) / 2.5);
+  });
+  const results: ReferenceMatch[] = [];
+  for (const ref of library) {
+    const notes = adaptPatternToKeys(ref.notes, ref.nativeKeys, keys);
+    let best: ReferenceMatch | undefined;
+    for (let offset = 0; offset < ref.beats; offset += meter) {
+      const rows = new Array<number>(STEPS).fill(0);
+      const holds = new Array<number>(STEPS).fill(0);
+      for (const note of notes) {
+        const time = note.beat - offset;
+        const step = Math.round(time * STEPS / beats);
+        if (step >= 0 && step < STEPS && time >= 0 && time < beats) rows[step]++;
+        for (let j = Math.max(0, step); note.lnBeats && j < STEPS && j * beats / STEPS < time + note.lnBeats; j++) holds[j] = 1;
+      }
+      const rowCount = rows.filter(Boolean).length;
+      if (!rowCount) continue;
+      const hit = rows.map((count, i) => count ? Math.max(attacks[i], 0.5 * (attacks[i - 1] ?? 0), 0.5 * (attacks[i + 1] ?? 0)) : 0);
+      const coverage = sum(attacks.map((a, i) => rows[i] ? a : rows[i - 1] || rows[i + 1] ? a * 0.5 : 0));
+      const rhythm = (sum(hit) / rowCount + coverage / Math.max(1, attackTotal)) / 2;
+      const chordError = sum(rows.map((count, i) => count ? Math.abs(Number(count > 1) - accent[i]) : 0));
+      const chordFit = keys === 1 ? 1 : 1 - chordError / rowCount;
+      const holdFit = 1 - sum(holds.map((held, i) => Math.abs(held - sustain[i]))) / STEPS;
+      const tempoFit = Math.min(1, tempo / ref.bpmRange[0], ref.bpmRange[1] / tempo);
+      const score = 0.68 * rhythm + 0.12 * chordFit + 0.15 * holdFit + 0.05 * tempoFit;
+      const reason = `Rhythm ${Math.round(100 * rhythm)}% · Sustain ${Math.round(100 * holdFit)}%`;
+      if (!best || score > best.score) best = { ref, score, reason };
+    }
+    if (best) results.push(best);
+  }
+  return results.sort((a, b) => b.score - a.score || a.ref.id.localeCompare(b.ref.id)).slice(0, 4);
 }
 
 /** the measures of a ranked map (one red line) as examples */
