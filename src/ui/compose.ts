@@ -38,6 +38,7 @@ import type { CentreRule, VibeInput, VibeTrace } from '../vibe';
 import { setButtonIcon } from './icons';
 import type { MusicCues } from '../ai/cues';
 import { genParamsHtml, type GenEngine, type GenParams } from './genparams';
+import { SIGNAL, COOL, rgba } from './palette';
 
 export interface ComposeDeps {
   editor: Editor;
@@ -319,8 +320,8 @@ export function initCompose(d: ComposeDeps) {
     }
     for (const m of state.marks) { c.fillStyle = FOCUS_COLOR[m.focus ?? 'any']; c.fillRect(barX(m.t0), H - 6, Math.max(2, barX(m.t1) - barX(m.t0)), 5); }
     if (scope) { c.strokeStyle = 'rgba(255,214,120,0.95)'; c.lineWidth = 1.5; c.strokeRect(barX(scope.lo) + 0.5, 1, Math.max(2, barX(scope.hi) - barX(scope.lo)), H - 2); c.lineWidth = 1; }
-    if (ed.rangeA !== null || ed.rangeB !== null) { c.fillStyle = 'rgba(138,108,255,0.25)'; const a = ed.rangeA ?? 0, b = ed.rangeB ?? dur; c.fillRect(barX(Math.min(a, b)), 20, Math.abs(barX(b) - barX(a)), H - 26); }
-    c.fillStyle = '#ff5fa8';
+    if (ed.rangeA !== null || ed.rangeB !== null) { c.fillStyle = rgba(COOL, 0.25); const a = ed.rangeA ?? 0, b = ed.rangeB ?? dur; c.fillRect(barX(Math.min(a, b)), 20, Math.abs(barX(b) - barX(a)), H - 26); }
+    c.fillStyle = SIGNAL;
     c.fillRect(barX(d.audio.now()) - 1, 0, 2, H);
   };
   let drag: { i: number; x: number; moved: boolean } | null = null;

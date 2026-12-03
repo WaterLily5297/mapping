@@ -1,7 +1,9 @@
 // bundled fonts (Latin glyphs; Japanese ornaments use the system's Japanese font): no network needed
-import '@fontsource/m-plus-rounded-1c/latin-500.css';
-import '@fontsource/m-plus-rounded-1c/latin-700.css';
-import '@fontsource/m-plus-rounded-1c/latin-800.css';
+import '@fontsource/barlow-condensed/latin-500.css';
+import '@fontsource/barlow-condensed/latin-600.css';
+import '@fontsource/barlow-condensed/latin-700.css';
+import '@fontsource/jetbrains-mono/latin-400.css';
+import '@fontsource/jetbrains-mono/latin-600.css';
 import '@fontsource/ibm-plex-sans/latin-400.css';
 import '@fontsource/ibm-plex-sans/latin-500.css';
 import '@fontsource/ibm-plex-sans/latin-600.css';

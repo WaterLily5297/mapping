@@ -19,6 +19,7 @@ import { icon, setButtonIcon } from './icons';
 import { rebirthToMsd } from '../analysis/msd';
 import type { AudioProfile } from '../automap/audiofeatures';
 import type { SongCeilingProfile } from '../automap/songceiling';
+import { SIGNAL, COOL, BUILD } from './palette';
 
 export interface SectionPanelDeps {
   getKeys: () => number;
@@ -56,9 +57,9 @@ export type GeneratedSectionStat = { id: string; notes: number; stars: number; t
 
 const MOOD_DOT: Record<SectionSpec['mood'], string> = {
   Calm: '#38bdf8',
-  Groove: '#818cf8',
-  Build: '#f59e0b',
-  Climax: '#ff5fa8',
+  Groove: COOL,
+  Build: BUILD,
+  Climax: SIGNAL,
   Break: '#94a3b8',
 };
 

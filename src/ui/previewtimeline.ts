@@ -5,6 +5,7 @@ import { timbreChange } from '../automap/timbre';
 import type { Note } from '../core/beatmap';
 import type { VibeSound } from '../automap/vibemapping';
 import type { EndReason, SoundEvent, VibeTrace } from '../vibe';
+import { SIGNAL, rgba } from './palette';
 
 const END_HOW_V1: Record<VibeSound['endBy'], string> = {
   level: 'its band fell 10 dB under its peak',
@@ -28,7 +29,7 @@ const MOOD_COLOR: Record<string, string> = {
   ambient: 'rgba(199,166,255,0.65)',
   building: 'rgba(244,196,106,0.75)',
   driving: 'rgba(255,154,122,0.8)',
-  intense: 'rgba(255,95,168,0.88)',
+  intense: rgba(SIGNAL, 0.88),
 };
 
 function renderEventInspector(box: HTMLElement | null, ev: SoundEvent, fmtTime: (ms: number) => string) {

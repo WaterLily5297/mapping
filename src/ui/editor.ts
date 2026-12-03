@@ -7,6 +7,7 @@ import { type PatternResult, PATTERN_INFO } from '../analysis/patterns';
 import { type FeelSummary, feelColor, HOTSPOT_LABEL } from '../analysis/feelsummary';
 import type { KinematicsReport } from '../analysis/kinematics';
 import { ZOOM_DEFAULT, clampZoom } from './zoom';
+import { SIGNAL, AMBER, COOL, rgba } from './palette';
 
 export type Mode = 'select' | 'note' | 'hold';
 
@@ -533,7 +534,7 @@ export class Editor {
     if (this.rangeA !== null || this.rangeB !== null) {
       const a = this.rangeA ?? 0;
       const b = this.rangeB ?? this.lastNoteTime();
-      ctx.fillStyle = 'rgba(138,108,255,0.10)';
+      ctx.fillStyle = rgba(COOL, 0.10);
       const y1 = this.timeToY(Math.max(a, b), now), y2 = this.timeToY(Math.min(a, b), now);
       ctx.fillRect(fx, y1, cw * K, y2 - y1);
     }
@@ -653,9 +654,9 @@ export class Editor {
       ctx.fillStyle = '#0e1118';
       ctx.fillRect(wx, 0, ww, H);
       const wg = ctx.createLinearGradient(wx, 0, wx + ww, 0);
-      wg.addColorStop(0, 'rgba(255,95,168,0.75)');
-      wg.addColorStop(0.5, 'rgba(176,102,255,0.9)');
-      wg.addColorStop(1, 'rgba(138,108,255,0.75)');
+      wg.addColorStop(0, rgba(SIGNAL, 0.75));
+      wg.addColorStop(0.5, rgba(AMBER, 0.9));
+      wg.addColorStop(1, rgba(COOL, 0.75));
       ctx.fillStyle = wg;
       const per = 5; // ENVELOPE_MS
       for (let y = 0; y < H; y++) {
@@ -774,8 +775,8 @@ export class Editor {
       ctx.fillRect(x + 3, y - nh + 1.5, w - 6, 1);
       if (sel) {
         ctx.save();
-        ctx.strokeStyle = '#ff5fa8';
-        ctx.shadowColor = '#ff5fa8';
+        ctx.strokeStyle = SIGNAL;
+        ctx.shadowColor = SIGNAL;
         ctx.shadowBlur = 10;
         ctx.lineWidth = 2;
         const ye = isLN(n) ? this.timeToY(n.endTime!, now) - 3 : y - nh;
@@ -801,8 +802,8 @@ export class Editor {
       const x1 = fx + Math.max(0, Math.min(d.c0, d.c1)) * cw;
       const x2 = fx + (Math.min(K - 1, Math.max(d.c0, d.c1)) + 1) * cw;
       const y1 = this.timeToY(Math.max(d.t0, d.t1), now), y2 = this.timeToY(Math.min(d.t0, d.t1), now);
-      ctx.fillStyle = 'rgba(255,95,168,0.10)';
-      ctx.strokeStyle = '#ff5fa8';
+      ctx.fillStyle = rgba(SIGNAL, 0.10);
+      ctx.strokeStyle = SIGNAL;
       ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
       ctx.strokeRect(x1 + 0.5, y1 + 0.5, x2 - x1, y2 - y1);
     }
@@ -825,11 +826,11 @@ export class Editor {
     ctx.fillStyle = '#0a0c11';
     ctx.fillRect(fx, jy + 2, cw * K, H - jy);
     const jl = ctx.createLinearGradient(fx, 0, fx + cw * K, 0);
-    jl.addColorStop(0, 'rgba(255,95,168,0.35)');
-    jl.addColorStop(0.5, '#ff5fa8');
-    jl.addColorStop(1, 'rgba(138,108,255,0.5)');
+    jl.addColorStop(0, rgba(SIGNAL, 0.35));
+    jl.addColorStop(0.5, SIGNAL);
+    jl.addColorStop(1, rgba(COOL, 0.5));
     ctx.save();
-    ctx.shadowColor = '#ff5fa8';
+    ctx.shadowColor = SIGNAL;
     ctx.shadowBlur = 12;
     ctx.fillStyle = jl;
     ctx.fillRect(fx, jy, cw * K, 2);
@@ -880,7 +881,7 @@ export class Editor {
     const bh = H / hist.length;
     for (let i = 0; i < hist.length; i++) {
       const v = hist[i];
-      ctx.fillStyle = v > 0.8 ? '#ff5fa8' : v > 0.55 ? '#b066ff' : '#4f7dff';
+      ctx.fillStyle = v > 0.8 ? SIGNAL : v > 0.55 ? AMBER : COOL;
       ctx.fillRect(0, H - (i + 1) * bh, v * (W - 10), Math.ceil(bh));
     }
     const yOf = (t: number) => H - (t / total) * H;
@@ -932,7 +933,7 @@ export class Editor {
     ctx.globalAlpha = 1;
     ctx.fillStyle = 'rgba(255,255,255,0.12)';
     ctx.fillRect(0, yOf(tTop), W, Math.max(2, yOf(tBottom) - yOf(tTop)));
-    ctx.fillStyle = '#ff5fa8';
+    ctx.fillStyle = SIGNAL;
     ctx.fillRect(0, yOf(now) - 1, W, 2);
     if (!cv.dataset.bound) {
       cv.dataset.bound = '1';

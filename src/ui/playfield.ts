@@ -1,6 +1,7 @@
 /** A good-looking falling-notes playfield (osu!mania style) for previews. */
 import type { Note } from '../core/beatmap';
 import { columnColor } from './editor';
+import { SIGNAL, COOL, rgba } from './palette';
 
 export interface PlayfieldView {
   notes: Note[];
@@ -113,10 +114,10 @@ export function drawPlayfield(canvas: HTMLCanvasElement, v: PlayfieldView): void
 
   // judgement line
   const jl = ctx.createLinearGradient(x0, 0, x0 + fieldW, 0);
-  jl.addColorStop(0, 'rgba(255,95,168,0.2)');
-  jl.addColorStop(0.5, 'rgba(255,95,168,1)');
-  jl.addColorStop(1, 'rgba(138,108,255,0.2)');
-  ctx.shadowColor = '#ff5fa8';
+  jl.addColorStop(0, rgba(SIGNAL, 0.2));
+  jl.addColorStop(0.5, rgba(SIGNAL, 1));
+  jl.addColorStop(1, rgba(COOL, 0.2));
+  ctx.shadowColor = SIGNAL;
   ctx.shadowBlur = 12;
   ctx.fillStyle = jl;
   ctx.fillRect(x0, hitY - 1, fieldW, 2);
