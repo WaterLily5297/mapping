@@ -8,9 +8,12 @@ import type { ApiBeatmap } from '../../src/data/fetch';
 type Chart = ApiBeatmap & { audio_hash: string; rating: number };
 const rawArgs = process.argv.slice(2);
 const allKeysMode = rawArgs.includes('--all-keys');
-const posArgs = rawArgs.filter((x) => x !== '--all-keys');
+const option = (name: string) => rawArgs.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
+const keysArg = option('--keys');
+const baselinePath = option('--baseline');
+const posArgs = rawArgs.filter((arg) => arg !== '--all-keys' && !arg.startsWith('--keys=') && !arg.startsWith('--baseline='));
 const [output, ...files] = posArgs;
-if (!output || !files.length) throw new Error('usage: train-lane-model.ts [--all-keys] OUTPUT.json CHARTS.jsonl [...]');
+if (!output || !files.length) throw new Error('usage: train-lane-model.ts [--all-keys | --keys=5,9,10] [--baseline=WEIGHTS.json] OUTPUT.json CHARTS.jsonl [...]');
 const charts = new Map<number, Chart>();
 for (const path of files) for (const [i, line] of readFileSync(path, 'utf8').split('\n').entries()) if (line.trim()) {
   let b: Chart;
@@ -19,9 +22,13 @@ for (const path of files) for (const [i, line] of readFileSync(path, 'utf8').spl
   if (b.mode === 3 && b.approved === 1 && b.creator_id > 0 && b.audio_hash && year >= 2014 && year <= 2026
     && b.difficultyrating >= 2.5 && b.difficultyrating <= 10 && b.rating >= 8) charts.set(b.beatmap_id, b);
 }
-// Hold out both the mapper and every recording they mapped in the selected corpus.
+// Hold out both the mapper and every song group they mapped in the selected corpus.
 const heldMapper = (b: Chart) => b.creator_id % 5 === 0;
-const heldSongs = new Set([...charts.values()].filter(heldMapper).map((b) => b.audio_hash));
+const chartList = [...charts.values()].sort((a, b) => a.audio_hash.localeCompare(b.audio_hash) || a.beatmap_id - b.beatmap_id);
+const songGroups = (maps: Chart[]) => new Set(maps.map((b) => b.audio_hash));
+const heldCharts = chartList.filter(heldMapper);
+const heldSongs = songGroups(heldCharts);
+const trainCharts = chartList.filter((b) => !heldMapper(b) && !heldSongs.has(b.audio_hash));
 
 function sampleWideCandidates(keys: number, size: number, targetMask: number, rand: () => number, maxCands = 32): number[] {
   const set = new Set<number>([targetMask]);
@@ -41,16 +48,15 @@ function sampleWideCandidates(keys: number, size: number, targetMask: number, ra
 }
 
 interface Example { features: number[][]; counts: number[]; total: number }
-function examples(keys: number, test: boolean) {
+function examples(keys: number, maps: Chart[], seed: number) {
   const seenSongs = new Set<string>(), byMapper = new Map<number, number>(), contexts = new Map<string, Example>();
   const useTable = keys <= 10;
   const masks = useTable ? laneGeometry(keys) : null;
   const bySize: number[][] = Array.from({ length: keys + 1 }, () => []);
   if (masks) masks.forEach((row, mask) => bySize[row.size].push(mask));
-  const rand = rng(42 + keys * 97 + (test ? 1 : 0));
-  for (const b of [...charts.values()].sort((a, b) => a.audio_hash.localeCompare(b.audio_hash) || a.beatmap_id - b.beatmap_id)) {
-    if (b.diff_size !== keys || test !== heldMapper(b) || (!test && heldSongs.has(b.audio_hash))
-      || seenSongs.has(b.audio_hash) || (byMapper.get(b.creator_id) ?? 0) >= 5) continue;
+  const rand = rng(42 + keys * 97 + seed);
+  for (const b of maps) {
+    if (b.diff_size !== keys || seenSongs.has(b.audio_hash) || (byMapper.get(b.creator_id) ?? 0) >= 5) continue;
     const map = parseOsu(b.content);
     if (getKeys(map) !== keys || map.notes.length < 180) continue;
     const rows: { time: number; mask: number }[] = [];
@@ -98,23 +104,62 @@ function evaluate(data: Example[], weights: number[], gradient?: number[]) {
   return loss;
 }
 
-const model: Record<number, number[]> = {};
-const targetKeys = allKeysMode ? Array.from({ length: 17 }, (_, i) => i + 2) : [4, 7];
-for (const keys of targetKeys) {
-  const train = examples(keys, false), test = examples(keys, true);
-  if (!train.rows || !test.rows) {
-    if (!allKeysMode) throw new Error(`${keys}K needs both training and held-out Ranked maps`);
-    continue;
-  }
-  const weights = laneFeatures(keys, 1, 1, 75).map(() => 0);
-  const uniform = evaluate(test.data, weights) / test.rows;
+function trainWeights(train: ReturnType<typeof examples>, initial: number[]) {
+  const weights = [...initial];
   for (let i = 0; i < 120; i++) {
     const gradient = weights.map(() => 0);
     evaluate(train.data, weights, gradient);
     for (let k = 0; k < weights.length; k++) weights[k] -= 1.5 * (gradient[k] / train.rows + 0.001 * weights[k]);
   }
-  model[keys] = weights.map((v) => +v.toFixed(4));
+  return weights;
+}
+
+const blend = (prior: number[], fit: number[], share: number) => prior.map((w, i) => w + share * (fit[i] - w));
+
+/** Select shrinkage toward the shipped prior using only the training corpus. */
+function selectShare(keys: number, prior: number[]) {
+  const shares = [0.25, 0.5, 0.75, 1];
+  const loss = shares.map(() => 0);
+  const foldOf = (chart: Chart) => Math.floor(chart.creator_id / 5) % 3;
+  let validated = 0;
+  for (let fold = 0; fold < 3; fold++) {
+    const validationCharts = trainCharts.filter((chart) => foldOf(chart) === fold);
+    const validationSongs = songGroups(validationCharts);
+    const train = examples(keys, trainCharts.filter((chart) => foldOf(chart) !== fold && !validationSongs.has(chart.audio_hash)), 0);
+    const validation = examples(keys, validationCharts, 1);
+    if (!train.rows || !validation.rows) continue;
+    const fit = trainWeights(train, prior);
+    for (const [i, share] of shares.entries()) loss[i] += evaluate(validation.data, blend(prior, fit, share));
+    validated += validation.rows;
+  }
+  if (!validated) throw new Error(`${keys}K needs a validation fold when using baseline weights`);
+  return shares[loss.indexOf(Math.min(...loss))];
+}
+
+const model: Record<number, number[]> = {};
+const targetKeys = keysArg ? [...new Set(keysArg.split(',').map(Number))]
+  : allKeysMode ? Array.from({ length: 17 }, (_, i) => i + 2) : [4, 7];
+if (targetKeys.some((key) => !Number.isInteger(key) || key < 2 || key > 18)) throw new Error('Keys must be integers from 2 to 18');
+const baseline = baselinePath ? JSON.parse(readFileSync(baselinePath, 'utf8')) as Record<number, number[]> : {};
+for (const keys of targetKeys) {
+  const train = examples(keys, trainCharts, 0), test = examples(keys, heldCharts, 1);
+  if (!train.rows || !test.rows) {
+    if (keysArg || !allKeysMode) throw new Error(`${keys}K needs both training and held-out Ranked maps`);
+    continue;
+  }
+  const zero = laneFeatures(keys, 1, 1, 75).map(() => 0);
+  const prior = baseline[keys];
+  if (prior && (prior.length !== zero.length || !prior.every(Number.isFinite))) throw new Error(`Invalid ${keys}K baseline weights`);
+  const share = prior ? selectShare(keys, prior) : 1;
+  const fit = trainWeights(train, prior ?? zero);
+  model[keys] = (prior ? blend(prior, fit, share) : fit).map((v) => +v.toFixed(4));
+  const uniform = evaluate(test.data, zero) / test.rows;
   const describe = ({ songs, mappers, rows }: typeof train) => ({ songs, mappers, rows });
-  console.log(JSON.stringify({ keys, train: describe(train), heldOut: describe(test), uniform, trained: evaluate(test.data, model[keys]) / test.rows }));
+  console.log(JSON.stringify({
+    keys, train: describe(train), heldOut: describe(test), uniform,
+    baseline: prior ? evaluate(test.data, prior) / test.rows : undefined,
+    fittedShare: prior ? share : undefined,
+    trained: evaluate(test.data, model[keys]) / test.rows,
+  }));
 }
 writeFileSync(output, JSON.stringify(model) + '\n');

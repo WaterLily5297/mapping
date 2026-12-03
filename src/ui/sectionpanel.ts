@@ -159,6 +159,13 @@ export function initSectionPanel(deps: SectionPanelDeps): SectionPanelApi {
     tva.innerHTML = `<div class="tva-head">${icon('target')}Target vs result <span class="hint">${st.notes} notes</span></div>${targetVsActualSvg(rows, { width: 320 })}`;
   };
 
+  $<HTMLInputElement>('st-sec-apply-reference-flow').addEventListener('change', (e) => {
+    const sec = selected();
+    if (!sec?.referencePatternId) return;
+    sec.applyReferenceFlow = (e.target as HTMLInputElement).checked;
+    deps.onChanged();
+  });
+
   const renderEditor = () => {
     const sec = selected();
     edEl.hidden = !sec;
@@ -174,6 +181,11 @@ export function initSectionPanel(deps: SectionPanelDeps): SectionPanelApi {
 
     const c = sec.constraints ?? {};
     const isBr = sec.isBreak || sec.pattern === 'break';
+    $('st-sec-flow-option').hidden = !sec.referencePatternId;
+    $('st-sec-flow-label').textContent = sec.referencePatternName ? `Apply reference flow · ${sec.referencePatternName}` : 'Apply reference flow';
+    const flow = $<HTMLInputElement>('st-sec-apply-reference-flow');
+    flow.checked = sec.applyReferenceFlow === true;
+    flow.disabled = isBr;
     $<HTMLInputElement>('st-sec-min-nps').value = c.minNps !== undefined ? String(c.minNps) : '';
     $<HTMLInputElement>('st-sec-max-nps').value = c.maxNps !== undefined ? String(c.maxNps) : '';
     $<HTMLInputElement>('st-sec-min-chord').value = c.minChord !== undefined ? String(c.minChord) : '';

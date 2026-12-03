@@ -226,6 +226,7 @@
                   <div id="st-sec-hands" class="sec-hands" aria-live="polite"></div>
                 </div>
               </div>
+              <label class="chk" id="st-sec-flow-option" hidden><input id="st-sec-apply-reference-flow" type="checkbox" /> <span id="st-sec-flow-label">Apply reference flow</span></label>
               <h4 class="tier-head"><svg aria-hidden="true"><use href="#i-shield"/></svg>Strict constraints <span class="stage-chips" data-stages="post-process"></span></h4>
               <div class="sec-constraints">
                 <label title="Guaranteed minimum NPS inside this section (leave blank for natural)">Min NPS <input id="st-sec-min-nps" type="number" min="0.5" max="45" step="0.5" placeholder="auto" /></label>
@@ -857,11 +858,12 @@
         <h3>Reference arrangement library</h3>
         <div class="row wrap">
           <button id="ed-ref-find" title="Match the selected Editor notes against the Reference Library">Find similar references</button>
+          <button type="button" id="ed-ref-audio" aria-controls="ed-ref-matches">Suggest from audio at cursor</button>
           <button id="ed-ref-save" title="Save the selected 1–8 beat Editor snippet to your local Reference Library">Save selection</button>
           <button id="ed-ref-open" title="Open the full Reference Library view">Open Reference</button>
         </div>
         <p class="muted small">Select 1–8 beats in the editor to match against canonical arrangements or save your own reference snippet locally.</p>
-        <div id="ed-ref-matches" class="ref-sim-list"></div>
+        <div id="ed-ref-matches" class="ref-sim-list" aria-live="polite"></div>
       </section>
 
       <section data-panel="check" hidden>
@@ -1090,6 +1092,7 @@
           <p class="muted small">Canonical osu!mania arrangement handbook &amp; personal local snippet library (1K–18K). Study flow, fingering, and Good-vs-Bad modding contrasts, audition with hitsounds, or apply directly in Editor &amp; Studio.</p>
         </div>
         <div class="ref-head-actions">
+          <button type="button" class="secondary small" id="ref-suggest-audio" aria-controls="ref-audio-matches">Suggest from audio at cursor</button>
           <button type="button" class="secondary small" id="ref-save-from-editor"><svg class="ic"><use href="#i-plus"/></svg>Save Editor selection</button>
           <button type="button" class="secondary small" id="ref-import-chart"><svg class="ic"><use href="#i-upload"/></svg>Import .osu/.osz</button>
           <input id="ref-import-chart-file" type="file" accept=".osu,.osz" hidden />
@@ -1099,6 +1102,7 @@
         </div>
       </div>
 
+      <div id="ref-audio-matches" class="ref-sim-list" aria-live="polite"></div>
       <div class="ref-toolbar">
         <div class="ref-cats" id="ref-cats" role="group" aria-label="Pattern categories"></div>
         <div class="ref-filters">

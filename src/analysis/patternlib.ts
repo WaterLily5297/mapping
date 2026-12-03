@@ -78,6 +78,8 @@ export interface PatternReference {
   createdAt?: number;
 }
 
+export type ReferenceFlowPattern = Pick<PatternReference, 'nativeKeys' | 'notes' | 'sectionPreset' | 'v32Tags'>;
+
 export interface AdaptOptions {
   mirror?: boolean;
   shift?: number;
@@ -100,13 +102,16 @@ export interface PatternMetrics {
   kinematics: KinematicsReport;
 }
 
-export interface SimilarReferenceMatch {
+export interface ReferenceMatch {
   ref: PatternReference;
   score: number;
+  reason: string;
+}
+
+export interface SimilarReferenceMatch extends ReferenceMatch {
   rhythmSim: number;
   chordSim: number;
   lnSim: number;
-  reason: string;
 }
 
 export const PATTERN_CATEGORIES: ReadonlyArray<{ id: PatternCategory; label: string; short: string }> = [
@@ -1250,7 +1255,7 @@ export function findSimilarReferences(
  */
 export function applyArrangementToSelection(
   selectedNotes: readonly Note[],
-  ref: PatternReference,
+  ref: ReferenceFlowPattern,
   keys: number,
   opts: AdaptOptions = {},
 ): Note[] {

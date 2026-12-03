@@ -15,6 +15,7 @@ import {
   type MusicalUse,
   type PatternCategory,
   type PatternReference,
+  type ReferenceMatch,
 } from '../analysis/patternlib';
 import { icon, setPlayState } from './icons';
 import { handSplitSvg, referencePatternSvg } from './svgviz';
@@ -31,6 +32,7 @@ import {
 export interface ReferencePanelOpts {
   getEditorKeys: () => number;
   getEditorSelectionCount: () => number;
+  suggestFromEditorAudio: (library: readonly PatternReference[]) => ReferenceMatch[] | null;
   onInsertInEditor: (ref: PatternReference, adapt: AdaptOptions) => void;
   onRearrangeSelection: (ref: PatternReference, adapt: AdaptOptions) => void;
   onSaveSelectionFromEditor: () => Promise<PatternReference | null>;
@@ -42,6 +44,7 @@ export interface ReferencePanelApi {
   refresh: () => void;
   openWithId: (id: string) => void;
   getLibrary: () => PatternReference[];
+  suggestFromAudio: () => Promise<ReferenceMatch[] | null>;
   addUserRef: (ref: PatternReference) => Promise<void>;
   setKeys: (keys: number) => void;
 }
@@ -50,6 +53,28 @@ const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T | null;
+
+export function renderReferenceMatches(box: HTMLElement, matches: readonly ReferenceMatch[] | null, canApplyFlow: boolean) {
+  if (!matches) {
+    box.innerHTML = '<div class="muted small">Load audio in the editor first.</div>';
+    return;
+  }
+  if (!matches.length) {
+    box.innerHTML = '<div class="muted small">No matches found.</div>';
+    return;
+  }
+  box.innerHTML = matches.map((m) => `
+      <div class="ref-sim-row">
+        <div class="ref-sim-info">
+          <b>${esc(m.ref.name)}</b> <span class="mono small">${Math.round(m.score * 100)}%</span>
+          <div class="muted small">${esc(m.reason)}</div>
+        </div>
+        <div class="ref-sim-btns">
+          ${canApplyFlow ? `<button type="button" class="secondary tiny" data-sim-apply="${esc(m.ref.id)}">Apply flow</button>` : ''}
+          <button type="button" class="ghost tiny" data-sim-open="${esc(m.ref.id)}">Study</button>
+        </div>
+      </div>`).join('');
+}
 
 export function initReferencePanel(opts: ReferencePanelOpts): ReferencePanelApi {
   const audition = new RefAuditionPlayer();
@@ -492,25 +517,48 @@ export function initReferencePanel(opts: ReferencePanelOpts): ReferencePanelApi 
     opts.status(`Saved "${saved.name}" to your local Reference Library.`);
   }
 
-  // Initial load
-  void listUserRefs().then((rows) => {
+  const userRefsReady = listUserRefs().then((rows) => {
     userRefs = rows;
     renderAll();
+  });
+  const suggestFromAudio = async () => {
+    await userRefsReady;
+    return opts.suggestFromEditorAudio(getLibrary());
+  };
+  const openWithId = (id: string) => {
+    const ref = getLibrary().find((r) => r.id === id);
+    if (ref) {
+      stopAudition();
+      selectedId = id;
+      auditionBpm = Math.round((ref.bpmRange[0] + ref.bpmRange[1]) / 2);
+      if (!filterReferences([ref], { category: filterCat, use: filterUse, source: filterSource, text: filterText }).length) {
+        filterCat = filterUse = filterSource = 'all';
+        filterText = '';
+        const search = $<HTMLInputElement>('ref-search');
+        if (search) search.value = '';
+        const source = $<HTMLSelectElement>('ref-source');
+        if (source) source.value = 'all';
+        const scene = $<HTMLSelectElement>('ref-use');
+        if (scene) scene.value = 'all';
+      }
+    }
+    renderAll();
+  };
+  $('ref-suggest-audio')?.addEventListener('click', async () => {
+    const box = $('ref-audio-matches');
+    if (box) renderReferenceMatches(box, await suggestFromAudio(), false);
+  });
+  $('ref-audio-matches')?.addEventListener('click', (e) => {
+    const button = (e.target as HTMLElement).closest<HTMLElement>('[data-sim-open]');
+    if (button?.dataset.simOpen) openWithId(button.dataset.simOpen);
   });
   renderAll();
 
   return {
     refresh: () => renderDetail(),
-    openWithId: (id: string) => {
-      if (getLibrary().some((r) => r.id === id)) {
-        stopAudition();
-        selectedId = id;
-        const ref = getSelected();
-        auditionBpm = Math.round((ref.bpmRange[0] + ref.bpmRange[1]) / 2);
-      }
-      renderAll();
-    },
+    openWithId,
     getLibrary,
+    suggestFromAudio,
     addUserRef,
     setKeys: (k: number) => {
       const nextK = Math.max(1, Math.min(18, Math.round(k)));

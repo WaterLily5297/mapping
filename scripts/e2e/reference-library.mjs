@@ -23,6 +23,20 @@ const ok = (cond, msg) => {
   console.log(`ok  ${msg}`);
 };
 
+function audioFixture() {
+  const rate = 22050, frames = rate * 12;
+  const buffer = Buffer.alloc(44 + 2 * frames);
+  buffer.write('RIFF', 0); buffer.writeUInt32LE(36 + frames * 2, 4); buffer.write('WAVEfmt ', 8);
+  buffer.writeUInt32LE(16, 16); buffer.writeUInt16LE(1, 20); buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(rate, 24); buffer.writeUInt32LE(rate * 2, 28); buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34); buffer.write('data', 36); buffer.writeUInt32LE(frames * 2, 40);
+  for (let frame = 0; frame < frames; frame++) {
+    const t = frame / rate, phase = t % (1 / 3);
+    buffer.writeInt16LE(Math.round(20000 * Math.sin(2 * Math.PI * 92 * phase) * Math.exp(-45 * phase)), 44 + 2 * frame);
+  }
+  return { name: 'reference-clicks.wav', mimeType: 'audio/wav', buffer };
+}
+
 const browser = await chromium.launch(
   process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
     ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
@@ -101,6 +115,38 @@ ok(simCount >= 3, `Find similar references returned ${simCount} ranked matches`)
 await page.click('#ed-ref-matches [data-sim-apply] >> nth=0');
 const statusAfterFlow = await page.locator('#status').textContent();
 ok(statusAfterFlow && statusAfterFlow.includes('Rearranged'), `rearranged selection with reference flow (${statusAfterFlow})`);
+
+await page.click('#ed-ref-audio');
+ok(/Load audio/.test(await page.locator('#ed-ref-matches').textContent()), 'audio suggestions handle an empty Editor');
+await page.setInputFiles('#open-audio', audioFixture());
+await page.waitForFunction(() => /Audio reference-clicks.wav loaded/.test(document.getElementById('status').textContent));
+await page.click('#ed-ref-audio');
+await page.waitForSelector('#ed-ref-matches .ref-sim-row');
+ok(await page.locator('#ed-ref-matches .ref-sim-row').count() === 4, 'Editor suggests four references for the audio under the cursor');
+await page.locator('#ed-ref-matches [data-sim-open]').first().click();
+await page.waitForSelector('#view-reference:not([hidden])');
+await page.click('#ref-suggest-audio');
+await page.waitForSelector('#ref-audio-matches .ref-sim-row');
+ok(await page.locator('#ref-audio-matches .ref-sim-row').count() === 4, 'the Reference Library suggests the same four patterns');
+const suggested = await page.locator('#ref-audio-matches .ref-sim-row b').first().textContent();
+await page.fill('#ref-search', 'no matching pattern');
+await page.locator('#ref-audio-matches [data-sim-open]').first().click();
+ok(await page.locator('#ref-detail-title').textContent() === suggested, 'a suggestion opens even if a library filter excluded it');
+
+await page.click('#appbar .viewtabs button[data-view="studio"]');
+await page.setInputFiles('#st-file', audioFixture());
+await page.waitForFunction(() => !document.getElementById('st-generate').disabled, null, { timeout: 60000 });
+await page.click('#st-gen-mode button[data-mode="parts"]');
+ok(!await page.locator('#st-sec-flow-option').isVisible(), 'unpinned sections hide the flow option');
+await page.click('#appbar .viewtabs button[data-view="reference"]');
+await page.click('#ref-apply-studio');
+const flow = page.locator('#st-sec-apply-reference-flow');
+ok(await flow.isVisible() && !await flow.isChecked(), 'pinning a reference offers opt-in flow');
+await flow.check();
+await page.click('#st-engine button[data-engine="builtin"]');
+await page.click('#st-generate');
+await page.waitForSelector('#st-result:not([hidden])', { timeout: 60000 });
+ok(await flow.isChecked(), 'Quick rules generation keeps the selected reference-flow setting');
 
 ok(errors.length === 0, `zero page/console errors${errors.length ? `: ${errors.join('; ')}` : ''}`);
 
