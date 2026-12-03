@@ -9,6 +9,13 @@ The first proposed experiment asks whether additional supervision of column
 events can improve consecutive mania arrangements while retaining the other
 event predictions. Its success has not been measured on generated beatmaps.
 
+The intended next contribution is a change to V32-based generation logic:
+separate a supplied rhythmic skeleton from column assignment, with explicit
+layout and long-note state. The existing loss prototype is an experimental
+baseline for that work, not an implementation of the new task. See the
+[logic improvement and contribution plan](CONTRIBUTION_PLAN.md) for the
+hypotheses, comparisons, attribution and distinction from distillation.
+
 ## What is available
 
 | Component | State |
@@ -40,6 +47,8 @@ There is deliberately no `train` or `infer` command in this template.
 - `evaluation/result.template.json`: unfilled evaluation results. Unknown
   results are `null`, not zero or a fabricated success.
 - `lib/arrangement_objective.py`: the isolated training-loss prototype.
+- `CONTRIBUTION_PLAN.md`: proposed V32 logic improvements and the evidence needed
+  to describe their contribution; none of its new generation mechanisms is wired in.
 - `template.py`: read-only status and template-contract validation.
 - `tests/`: configuration, mathematical loss, gradient and small adapter tests.
 - `proposals/multiaudio-dataset.patch`: an unapplied prerequisite proposal for
