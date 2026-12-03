@@ -36,6 +36,8 @@ import { buildPairwisePreference, evaluateTourneyAlignment, fitTourneyPreference
 import type { VibeResult, VibeSound } from '../automap/vibemapping';
 import type { CentreRule, VibeInput, VibeTrace } from '../vibe';
 import { setButtonIcon } from './icons';
+import type { MusicCues } from '../ai/cues';
+import { genParamsHtml, type GenEngine, type GenParams } from './genparams';
 
 export interface ComposeDeps {
   editor: Editor;
@@ -52,7 +54,7 @@ export interface ComposeDeps {
 export type EditorMode = 'compose' | 'timing' | 'design';
 /** which sidebar tabs belong to which workspace */
 export const MODE_TABS: Record<EditorMode, string[]> = {
-  compose: ['tools', 'auto', 'patterns', 'phrases', 'sources', 'check', 'help'],
+  compose: ['tools', 'auto', 'patterns', 'phrases', 'analysis', 'sources', 'check', 'help'],
   timing: ['timing', 'sv', 'help'],
   design: ['song', 'design', 'help'],
 };
@@ -546,6 +548,32 @@ export function initCompose(d: ComposeDeps) {
     $('draft-log').hidden = true;
     $('draft-log').replaceChildren();
     const pb = $('gen-pair-box'); if (pb) pb.hidden = true;
+    const gp = $('gen-params'); if (gp) { gp.hidden = true; gp.replaceChildren(); $('gen-params-empty').hidden = false; }
+  };
+
+  /** the settings behind the preview and target vs result (read-only) */
+  const genParamsBox = $('gen-params');
+  const renderGenParams = (r: Generated, sc: { lo: number; hi: number }) => {
+    const engine: GenEngine = r.draft ? 'draft' : r.vibe2 ? 'vibe-v2' : r.vibe ? 'vibe-v1' : r.instruments ? 'instruments' : 'sound';
+    const strict = engine === 'vibe-v1' || engine === 'vibe-v2' || engine === 'draft';
+    const sel = (id: string) => { const el = $<HTMLSelectElement>(id); return el?.selectedOptions[0]?.textContent ?? el?.value ?? ''; };
+    const params: GenParams = {
+      engine,
+      keys: r.keys,
+      scope: sc,
+      stars: strict ? null : r.targetStars,
+      holds: Number($<HTMLInputElement>('gen-holds').value),
+      weights: { attack: Number($<HTMLInputElement>('gen-wa').value), timbre: Number($<HTMLInputElement>('gen-wt').value), voice: Number($<HTMLInputElement>('gen-wv').value) },
+      sensitivity: Number($<HTMLInputElement>('gen-sens').value),
+      priorityMarks: state.marks.length,
+      voiceRegions: d.sources.voiceRegions().length,
+      learnedLanes: engine === 'instruments' && hasLaneModel(r.keys) ? learnedLanes.checked : null,
+      alignRerank: !strict && !!$<HTMLInputElement>('gen-align-rerank')?.checked,
+      vibe: strict ? { holdMs: Number($<HTMLInputElement>('gen-vibe-hold').value) || 100, centre: sel('gen-vibe-centre'), from: sel('gen-vibe-from') } : null,
+    };
+    genParamsBox.innerHTML = genParamsHtml(params, { name: r.name, stars: r.stars, notes: r.notes, report: r.report });
+    genParamsBox.hidden = false;
+    $('gen-params-empty').hidden = true;
   };
 
   const describeVibe2 = (tr: VibeTrace) => {
@@ -634,6 +662,7 @@ export function initCompose(d: ComposeDeps) {
     else { compareSlot.ranked = r; compareSlot.active = 'ranked'; }
     updateCompareButtons();
     $('gen-note').textContent = `Preview ${d.fmtTime(sc.lo)}–${d.fmtTime(sc.hi)}: ${describe(r)}. Outlined in the lanes; Regenerate puts it in.`;
+    renderGenParams(r, sc);
     drawPreviewTimeline(timeline, sc, r.notes, r.keys, r.targetStars, r.music, d.fmtTime, (time) => {
       ed.seek(Math.max(0, time));
       if (!d.audio.playing) void d.audio.toggle().catch((err: Error) => d.status(err.message));
@@ -1107,7 +1136,40 @@ export function initCompose(d: ComposeDeps) {
   setMode(startMode);
   showLaneOption();
 
+  // ------------------------------------------------------------------ for the Analysis tab (read-only)
+  let cuesCache: { key: string; cues: Pick<MusicCues, 'cues' | 'breaks' | 'stereo'> } | null = null;
+  let cuesPending: { key: string; p: Promise<Pick<MusicCues, 'cues' | 'breaks' | 'stereo'> | null> } | null = null;
+  const cuesKey = () => { const r = redLines(ed.map)[0]; return `${songKey()}|${r?.beatLength ?? 500}|${r?.time ?? 0}`; };
+  const analysis = {
+    /** what Compose has found so far; nothing is computed here */
+    snapshot: () => ({
+      sections: state.sections,
+      onsets: attacksFor.startsWith(`${songKey()}|`) ? attacks.map((a) => a.time) : null,
+      music,
+      cues: cuesCache?.key === cuesKey() ? cuesCache.cues : null,
+    }),
+    findSounds: () => findSounds(),
+    findMusic: () => findMusic().catch(() => false),
+    findSections: () => { if (!state.sections) analyzeSongSections(); return !!state.sections; },
+    findCues: async () => {
+      const pcm = d.audio.samples;
+      if (!pcm) return null;
+      const key = cuesKey();
+      if (cuesCache?.key === key) return cuesCache.cues;
+      if (cuesPending?.key !== key) {
+        const r = redLines(ed.map)[0];
+        const p = call<{ cues: Pick<MusicCues, 'cues' | 'breaks' | 'stereo'> }>({ type: 'cues', mono: pcm, rate: 22050, left: d.audio.stereo?.[0], right: d.audio.stereo?.[1], beatMs: r?.beatLength ?? 500, beatOffsetMs: r?.time ?? 0 })
+          .then((x) => { if (cuesKey() === key) cuesCache = { key, cues: x.cues }; return x.cues; })
+          .catch(() => null)
+          .finally(() => { if (cuesPending?.key === key) cuesPending = null; });
+        cuesPending = { key, p };
+      }
+      return cuesPending.p;
+    },
+  };
+
   return {
+    analysis,
     refresh: () => { loadIfNew(); showLaneOption(); renderMarks(); renderStems(); drawBar(); lastFeel = ''; renderFeel(); },
     setMode,
     exportState: (): ComposeState | null => (state.sections || state.marks.length ? state : null),

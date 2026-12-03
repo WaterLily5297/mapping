@@ -27,7 +27,7 @@ import type { Attack } from './attacks';
 import { starRating } from '../analysis/difficulty';
 import { alignLnReleases, applyChartMotifSymmetry } from './phrasemotif';
 import type { AudioProfile } from './audiofeatures';
-import { estimateSongCeiling, enforceSectionCeilings } from './songceiling';
+import { enforceSectionCeilings } from './songceiling';
 
 /** notes that feel in sync in osu! sit this far before the sound's acoustic start (measured: scripts/bench/attack-bench.ts) */
 export let SYNC_LEAD_MS = -18;
@@ -174,6 +174,8 @@ const interp = (xs: number[], ys: number[], x: number) => {
 };
 /** the hard limits are this share of the ranked 5th percentiles: those are typical tightest spacings, not floors */
 export const LIMIT_SHARE = 0.75;
+/** how far from your Target ★ a ceiling trim may leave the chart */
+export const STAR_TOLERANCE = 0.1;
 /** shortest repeat of a lane (ms), shortest gap between rows (ms) and largest chord, for the target and key count */
 export function limits(stars: number, keys: number) {
   // Low key counts (1K..3K) repeat the same column much more often, so their same-lane jack floor
@@ -389,11 +391,9 @@ function makeSnapper(o: SoundDrivenOptions): (t: number) => number {
  */
 export function generateSoundDriven(atk: Attack[], o: SoundDrivenOptions): SoundDrivenResult {
   const bpmEst = o.timing?.length && o.timing[0].beatLength > 0 ? 60000 / o.timing[0].beatLength : 140;
-  let targetStars = o.stars;
-  if (o.audioProfile && o.respectCeiling !== false && !o.range) {
-    const sc = estimateSongCeiling(o.audioProfile, bpmEst, o.keys);
-    if (targetStars > sc.recommendedMaxSr) targetStars = sc.recommendedMaxSr;
-  }
+  // your Target ★ is followed even above the song's natural ceiling; the ceiling only shapes the
+  // chart below (quiet parts lighter) and only while the stars stay on your target
+  const targetStars = o.stars;
   const lim = limits(targetStars, o.keys);
   const w = soundWeights(atk, o), pos = soundPositions(atk);
   // local regeneration: sounds outside the range never become notes (positions still use their neighbours)
@@ -428,8 +428,12 @@ export function generateSoundDriven(atk: Attack[], o: SoundDrivenOptions): Sound
       respectCeiling: true,
     });
     if (enforced.trimmedNotes > 0) {
-      best.b.map = enforced.map;
-      best.stars = best.b.map.notes.length ? starRating(best.b.map).stars : 0;
+      const trimmedStars = enforced.map.notes.length ? starRating(enforced.map).stars : 0;
+      // keep the trim only when it does not move the chart off your target
+      if (Math.abs(trimmedStars - targetStars) <= Math.max(STAR_TOLERANCE, Math.abs(best.stars - targetStars))) {
+        best.b.map = enforced.map;
+        best.stars = trimmedStars;
+      }
     }
   }
   if (best && best.b.map.notes.length > 0 && o.keys >= 2) {

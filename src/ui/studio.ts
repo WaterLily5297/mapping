@@ -987,11 +987,10 @@ export function initStudio(deps: StudioDeps) {
     const d0 = rankedShapeDefault(req.keys, req.stars);
     const mixTags = req.shapeMix && d0 ? mixToAiTags(req.shapeMix, d0.mix, req.keys) : { want: [], avoid: [] };
     let tags = [...new Set([...styleTags, ...tagsOf('want'), ...mixTags.want])];
-    // style/dump asks for notes on nearly every sound: only when overmapping is allowed
-    const dumpDropped = req.respectCeiling && tags.includes('style/dump');
-    if (dumpDropped) tags = tags.filter((t) => t !== 'style/dump');
+    // style/dump asks for notes on nearly every sound: sent as asked (your tags win), with a warning
+    const dumpPastCeiling = req.respectCeiling && tags.includes('style/dump');
     // Only send explicit user/mix avoid tags (never force negative-only CFG=1.5 on default V32 runs)
-    const avoid = [...new Set([...tagsOf('avoid'), ...mixTags.avoid, ...(dumpDropped ? ['style/dump'] : [])])].filter((t) => !tags.includes(t));
+    const avoid = [...new Set([...tagsOf('avoid'), ...mixTags.avoid])].filter((t) => !tags.includes(t));
     const r = await fetch('api/ai/jobs', {
       method: 'POST', headers: API_HEADERS,
       body: JSON.stringify({
@@ -1029,7 +1028,7 @@ export function initStudio(deps: StudioDeps) {
       const partLabel = partOpts ? ` · ${partOpts.onlySectionId ? '1 section regenerated' : `${partOpts.sections.length} sections stitched`}${sf && (sf.lnsTrimmed || sf.seamJacksMoved) ? ` (${sf.lnsTrimmed} LNs, ${sf.seamJacksMoved} seam jacks fixed)` : ''}` : '';
       const engine = mug ? `AI · MuG Diffusion v1 (4K, non-commercial) · ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s` : `AI · Mapperatorinator ${$<HTMLSelectElement>('st-model').value === 'v32-mini' ? 'V32-mini' : 'V32'} mania model${lora ? ` + LoRA ${lora}` : ''}${mapperId ? ` · style of ${mapperName(mapperId)}` : ''}${s.candidates ? ` · best of ${s.candidates.scores.length}` : ''}${partLabel} · ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s`;
       const tagCheck = Array.isArray(s.styleCheck) ? (s.styleCheck as { tag: string; matched: boolean }[]).map((c) => ({ tag: c.tag.trim(), matched: !!c.matched })) : undefined;
-      if (dumpDropped) toast('style/dump was not sent: it asks for notes on nearly every sound. Turn on "Allow overmapping" to use it.', 'warn');
+      if (dumpPastCeiling) toast('style/dump was sent as you asked: it puts notes on nearly every sound, past the song ceiling.', 'warn');
       if (autoMapperSkipped) toast('No reference mapper this time: you asked for a style, and Auto picks a mapper by keys and stars only (their style would override yours). Pick one by hand to use it.', 'info');
       return { report: rep.report, req, reached: Math.abs(rep.report.stars - req.stars) <= 0.15, notes: m.notes, engine, ai: true, tagCheck, advanced: s.advanced, issues: Array.isArray(s.issues) ? s.issues as ParamIssue[] : undefined, fitPartial: !!s.fitPartial };
     }

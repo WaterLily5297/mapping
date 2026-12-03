@@ -6,6 +6,7 @@ import type { AudioPlayer } from './audio';
 import { type PatternResult, PATTERN_INFO } from '../analysis/patterns';
 import { type FeelSummary, feelColor, HOTSPOT_LABEL } from '../analysis/feelsummary';
 import type { KinematicsReport } from '../analysis/kinematics';
+import { ZOOM_DEFAULT, clampZoom } from './zoom';
 
 export type Mode = 'select' | 'note' | 'hold';
 
@@ -42,8 +43,8 @@ export class Editor {
   selected = new Set<Note>();
   mode: Mode = 'note';
   divisor = 4;
-  /** pixels per millisecond (zoom) */
-  pxPerMs = 0.45;
+  /** pixels per millisecond (zoom); set it through setZoom() so the toolbar follows */
+  pxPerMs = ZOOM_DEFAULT;
   colorBySnap = false;
   showWaveform = true;
   hitTicks = true;
@@ -279,7 +280,18 @@ export class Editor {
     this.seek(Math.max(0, t));
   }
 
-  zoom(f: number): void { this.pxPerMs = Math.max(0.05, Math.min(3, this.pxPerMs * f)); }
+  zoom(f: number): void { this.setZoom(this.pxPerMs * f); }
+
+  /** set the vertical zoom (clamped) and tell the toolbar */
+  setZoom(pxPerMs: number): void {
+    const next = clampZoom(pxPerMs);
+    if (next === this.pxPerMs) return;
+    this.pxPerMs = next;
+    this.onZoom(next);
+  }
+
+  /** called after the zoom changed (wheel, keys or setZoom) */
+  onZoom: (pxPerMs: number) => void = () => {};
 
   // ------------------------------------------------------------ input
 

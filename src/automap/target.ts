@@ -69,15 +69,13 @@ export function generateForStars(
   const depth = opts._depth ?? 0;
   const maxDepth = 4;
   let ceilingMaxSr: number | undefined;
-  let effectiveTarget = opts.targetStars;
+  const effectiveTarget = opts.targetStars;
   if (depth === 0 && opts.audioProfile) {
     const tempoBpm = opts.bpm ?? estimateTempo(a).bpm;
     const sc = estimateSongCeiling(opts.audioProfile, tempoBpm, opts.keys);
+    // reported only: your Target ★ is followed even above the song's natural ceiling (the ceiling
+    // still decides where the notes go, and the fit below brings the stars back to your target)
     ceilingMaxSr = sc.recommendedMaxSr;
-    if (opts.respectCeiling !== false && effectiveTarget > sc.recommendedMaxSr) {
-      effectiveTarget = sc.recommendedMaxSr;
-      opts = { ...opts, targetStars: effectiveTarget };
-    }
   }
   const target = effectiveTarget;
   // 8K N+1: the star search runs on the 7K part (so the difficulty fit never touches the scratch

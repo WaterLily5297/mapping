@@ -159,7 +159,7 @@
                 <button class="ghost small" id="st-fit-ceiling" type="button" title="Snap difficulty target to the song's natural expected ceiling">Fit ceiling</button>
               </div>
               <div class="hint" id="st-ceiling-sub"></div>
-              <label class="chk" title="Unrestricted mode: ignore song & section ceilings and allow dense over-stuffing / dump patterns to hit targets above the song's natural ceiling (Quick rules, Sound-driven, and AI)."><input type="checkbox" id="st-allow-overmap" /> Allow overmapping / over-stuffing (ignore song &amp; section ceilings)</label>
+              <label class="chk" title="Off: the song & section ceilings shape where notes go (quiet parts lighter) and warn when your settings go past them; your Target ★, constraints and tags are always followed. On: the ceilings are ignored entirely (Quick rules, Sound-driven, and AI)."><input type="checkbox" id="st-allow-overmap" /> Allow overmapping / over-stuffing (ignore song &amp; section ceilings)</label>
             </div>
           </div>
           <div class="field">
@@ -269,7 +269,7 @@
                 <h4>Model <span class="stage-chips" data-stages="pre-inference"></span></h4>
                 <label class="slider-row" title="Sampling temperature (empty: maniamap's 0.78)">Temperature <input id="st-adv-temp" type="number" min="0.1" max="1.5" step="0.01" placeholder="auto" /></label>
                 <label class="slider-row" title="Nucleus sampling top-p (empty: 0.85, or lower with onset precision)">Top-p <input id="st-adv-topp" type="number" min="0.1" max="1" step="0.01" placeholder="auto" /></label>
-                <label class="slider-row" title="Classifier-free guidance: how strongly the style tags are followed. Empty: adaptive (1 without tags, 1.5 with asked-for tags, 1.1 with avoided tags only; never above 1.2 then)">CFG <input id="st-adv-cfg" type="number" min="0" max="5" step="0.1" placeholder="auto" /></label>
+                <label class="slider-row" title="Classifier-free guidance: how strongly the style tags are followed. Empty: adaptive (1 without tags, 1.5 with asked-for tags, 1.1 with avoided tags only). A value you type is sent as typed (0–5), with a warning when it is outside the stable range">CFG <input id="st-adv-cfg" type="number" min="0" max="5" step="0.1" placeholder="auto" /></label>
                 <label class="slider-row" title="Negative: denser, positive: sparser">Timeshift bias <input id="st-adv-tsb" type="number" min="-10" max="10" step="0.1" placeholder="0" /></label>
                 <label class="chk" title="With Best of 2 or 3: each section of the song takes its notes from the candidate that serves your settings best there"><input id="st-adv-sections" type="checkbox" /> Pick the best candidate per section</label>
                 <button class="ghost small" id="st-adv-reset" type="button">Reset to neutral</button>
@@ -452,6 +452,17 @@
       <label class="chk"><input id="wave" type="checkbox" checked /> waveform</label>
       <label class="chk"><input id="ticks" type="checkbox" checked /> hit ticks</label>
     </div>
+    <div class="group zoom-group" title="Vertical zoom: how far apart notes are. Ctrl+wheel or + and − also change it">
+      <span class="lbl">Zoom</span>
+      <button id="zoom-out" class="small" aria-label="Zoom out">−</button>
+      <input id="zoom" type="range" min="0" max="1000" step="1" aria-label="Vertical zoom" />
+      <button id="zoom-in" class="small" aria-label="Zoom in">+</button>
+      <select id="zoom-fit" aria-label="Fit beats on screen" title="Show this many beats above the judgement line">
+        <option value="">fit…</option><option value="2">2 beats</option><option value="4">4 beats</option><option value="8">8 beats</option><option value="16">16 beats</option>
+      </select>
+      <button id="zoom-reset" class="small" title="Back to the default spacing">reset</button>
+      <span id="zoom-v" class="muted small" aria-live="off"></span>
+    </div>
   </header>
 
   <nav id="modebar" aria-label="Editor workspaces">
@@ -476,6 +487,7 @@
         <button data-tab="auto">Auto-map</button>
         <button data-tab="patterns">Patterns</button>
         <button data-tab="phrases">Phrases</button>
+        <button data-tab="analysis">Analysis</button>
         <button data-tab="sources">Sources</button>
         <button data-tab="check">Check</button>
         <button data-tab="sv">SV</button>
@@ -688,14 +700,25 @@
         <div id="ph-list" class="list"></div>
       </section>
 
-      <section data-panel="sources" hidden>
-        <h3>Audio intelligence <span class="ja" lang="ja" aria-hidden="true">音響解析</span></h3>
+      <section data-panel="analysis" hidden>
+        <h3>Song analysis <span class="ja" lang="ja" aria-hidden="true">楽曲解析</span></h3>
+        <p class="muted small">Everything the analysis found in the song, with numbers. Click a time to jump there. Read-only: nothing here changes the chart.</p>
+        <div class="row wrap">
+          <button id="an-run" class="primary" title="Also find the song structure, cues and drum breaks, onsets and instruments">Analyse everything</button>
+          <span id="an-status" class="muted small" role="status"></span>
+        </div>
+        <h4>Audio intelligence <span class="ja" lang="ja" aria-hidden="true">音響解析</span></h4>
         <div id="ed-audio-intel" class="analysis-card audio-intel" hidden>
           <div id="ed-audio-chips" class="chips"></div>
           <canvas id="ed-audio-canvas" class="audio-dash" title="Click anywhere to seek"></canvas>
           <div id="ed-audio-secs" class="audio-secs"></div>
         </div>
         <p id="ed-audio-empty" class="muted small">Open audio to inspect 4-band spectrum, percussive vs harmonic balance, stereo panning, rhythmic subdivisions, and musical sections.</p>
+        <div id="an-body" class="song-analysis"></div>
+      </section>
+
+      <section data-panel="sources" hidden>
+        <p class="muted small">The full analysis of the song (sections, sound character, cues, breaks, onsets, instruments) is in the <b>Analysis</b> tab.</p>
         <h3>Instruments and vocals <span class="ja" lang="ja" aria-hidden="true">パート</span></h3>
         <p class="muted small">Where each part starts and stops. Stems you load are the most reliable, then the voice and background separated on this computer, then a MIDI file; the estimate from the mix alone is rough and marked as such. Accept what is right into your annotations, correct the edges, add what is missing. None of this changes the chart.</p>
         <div class="src-sep">
@@ -907,6 +930,7 @@
         </div>
         <div class="row wrap"><button id="gen-preview">Preview</button><button id="gen-apply" class="primary">Regenerate</button><button id="gen-cancel">Clear</button></div>
         <p id="gen-note" class="muted small">Notes at the song's own sounds (to the millisecond), lanes following the sound's direction. Notes outside the scope and holds crossing its edges stay.</p>
+        <details id="gen-params-wrap" class="workbench-details gen-params" open><summary>Parameters and result</summary><div id="gen-params" hidden></div><p id="gen-params-empty" class="muted small">Preview a scope to see the settings that made it and how the result compares with the target.</p></details>
         <div id="gen-pair-box" class="row wrap" hidden>
           <span id="gen-pair-scores" class="muted small">A/B review:</span>
           <button id="gen-pair-diff" type="button" title="Jump to the 4-second window where Current (A) and Preview (B) differ most">Jump to diff</button>

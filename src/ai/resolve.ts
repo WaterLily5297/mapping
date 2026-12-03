@@ -4,6 +4,13 @@
  * generating, so that settings which contradict each other are resolved by a fixed priority order
  * and reported, instead of silently cancelling each other further down the pipeline.
  *
+ * Your settings are followed strictly: a value you set (Target ★, Min/Max NPS and chord, LN %,
+ * fast jacks, asked-for tags, CFG and the other AI Advanced values) is never lowered, raised or
+ * dropped by an automatic safeguard (the song ceiling, the adaptive CFG, a pattern preset's needs).
+ * The safeguard reports what it would have done instead, as a warning. Only physical limits
+ * (1..18 keys, a chord no wider than the keys, the input ranges) and a conflict between two of
+ * your own settings change a value, and both are reported.
+ *
  * Priority, highest first (a higher rule wins a conflict with a lower one):
  *   1. Physical limits: 1..18 keys, a chord never wider than the key count (1K: always 1),
  *      no negative densities, ratios in [0, 1].
@@ -11,14 +18,16 @@
  *   3. Strict per-section constraints the user typed (Min/Max NPS, Min/Max chord, LN %, fast
  *      jacks). A reference chart applied to a section counts as typed constraints. Within them,
  *      the Max side wins over the Min side.
- *   4. The song ceiling (when "Allow overmapping" is off): caps the target stars. It does NOT
- *      override typed constraints; those are kept and reported.
+ *   4. The song ceiling (when "Allow overmapping" is off): advice only. It shapes where notes go
+ *      (quiet parts lighter) but never lowers your Target ★ or overrides typed constraints; going
+ *      above it is reported.
  *   5. Pattern intent: Force my patterns > section pattern preset / Style card > reference chart
  *      shape mix > Pattern mix.
  *   6. Target ★ / MSD ± tolerance: the model's difficulty input is moved to what the constraints
  *      above leave reachable, so V32 is not asked for notes that are then thinned away.
- *   7. AI Advanced Settings model values (temperature, top_p, cfg_scale, timeshift_bias): clamped
- *      to safe ranges; cfg_scale is adaptive to the positive / negative tags actually sent.
+ *   7. AI Advanced Settings model values (temperature, top_p, cfg_scale, timeshift_bias): kept
+ *      as typed inside their input ranges (risky values are reported); only an automatic cfg_scale
+ *      adapts to the positive / negative tags actually sent.
  *
  * Pure: no I/O, no DOM. Never imports src/analysis/feel* or src/vibe/*.
  */
@@ -97,8 +106,11 @@ export const CFG_POSITIVE = 1.5;
  */
 export const CFG_NEGATIVE_ONLY = 1.1;
 export const CFG_NEGATIVE_ONLY_MAX = 1.2;
-/** never more than this, whoever asks */
+/** the automatic cfg_scale never goes above this */
 export const CFG_MAX = 3;
+/** the input range of a cfg_scale you type (AI Advanced Settings / --cfg): kept as typed inside it */
+export const CFG_TYPED_MIN = 0;
+export const CFG_TYPED_MAX = 5;
 /** with many more negatives than positives the push away dominates: cap lower */
 export const CFG_NEGATIVE_HEAVY_MAX = 2;
 
@@ -111,38 +123,36 @@ export interface CfgResolution { cfg: number; issues: ParamIssue[] }
 export function resolveCfgScale(o: { positive?: readonly string[]; negative?: readonly string[]; requested?: number }): CfgResolution {
   const pos = new Set((o.positive ?? []).map((t) => t.trim()).filter(Boolean)).size;
   const neg = new Set((o.negative ?? []).map((t) => t.trim()).filter(Boolean)).size;
-  const req = fin(o.requested) ? o.requested : undefined;
   const issues: ParamIssue[] = [];
   const issue = (code: string, severity: ParamIssue['severity'], message: string, resolution: string) =>
     issues.push({ code, severity, stage: 'pre-inference', params: ['CFG', 'Style tags'], message, resolution });
-  if (!pos && !neg) {
-    if (req !== undefined && req !== CFG_NEUTRAL) issue('cfg-without-tags', 'info', `CFG ${req} has no effect without style tags.`, 'cfg_scale 1 is sent (V32 as trained).');
-    return { cfg: CFG_NEUTRAL, issues };
-  }
-  if (!pos) {
-    const want = req ?? CFG_NEGATIVE_ONLY;
-    const cfg = clamp(want, CFG_NEUTRAL, CFG_NEGATIVE_ONLY_MAX);
-    if (req !== undefined && req > CFG_NEGATIVE_ONLY_MAX) {
-      issue('cfg-negative-only', 'warn', `CFG ${req} with only avoided tags pushes V32 away from them with nothing to aim for, which collapses its output.`, `cfg_scale capped at ${cfg} while no tag is asked for.`);
-    } else if (req !== undefined && req < CFG_NEUTRAL) {
-      issue('cfg-below-one', 'info', `CFG ${req} below 1 would move towards the avoided tags.`, `cfg_scale raised to ${cfg}.`);
+  // a value you typed is sent as typed (only the input range applies); the risks are reported
+  if (fin(o.requested)) {
+    const req = o.requested;
+    const cfg = clamp(req, CFG_TYPED_MIN, CFG_TYPED_MAX);
+    if (cfg !== req) issue('cfg-range', 'warn', `CFG ${req} is outside ${CFG_TYPED_MIN}–${CFG_TYPED_MAX}.`, `cfg_scale ${cfg} is sent.`);
+    const kept = 'Kept as you set it.';
+    if (!pos && !neg) {
+      if (cfg !== CFG_NEUTRAL) issue('cfg-without-tags', 'info', `CFG ${cfg} has no style tags to act on.`, `${kept} V32 behaves as trained (cfg 1) only without it.`);
+    } else if (!pos) {
+      if (cfg > CFG_NEGATIVE_ONLY_MAX) issue('cfg-negative-only', 'warn', `CFG ${cfg} with only avoided tags pushes V32 away from them with nothing to aim for, which can collapse its output (empty measures, collapsed lanes).`, `${kept} The automatic value would be ${CFG_NEGATIVE_ONLY}.`);
+      else if (cfg < CFG_NEUTRAL) issue('cfg-below-one', 'info', `CFG ${cfg} below 1 moves towards the avoided tags.`, kept);
+    } else {
+      const heavy = neg > pos * 2 + 1;
+      const hi = heavy ? CFG_NEGATIVE_HEAVY_MAX : CFG_MAX;
+      if (cfg < CFG_NEUTRAL) issue('cfg-below-one', 'info', `CFG ${cfg} below 1 weakens the tags you asked for and favours the avoided ones.`, kept);
+      else if (cfg > hi) {
+        issue(heavy ? 'cfg-negative-heavy' : 'cfg-too-high', 'warn',
+          heavy ? `CFG ${cfg} with ${neg} avoided tags against ${pos} asked-for tags mostly pushes away from the avoided ones.` : `CFG ${cfg} is above the stable range of V32 (up to ${hi}).`,
+          `${kept} Expect stray or missing notes; ${hi} or less is stable.`);
+      }
     }
     return { cfg: +cfg.toFixed(3), issues };
   }
-  let cfg = req ?? CFG_POSITIVE;
-  if (cfg < CFG_NEUTRAL) {
-    issue('cfg-below-one', 'info', `CFG ${cfg} below 1 weakens the tags you asked for and favours the avoided ones.`, 'cfg_scale raised to 1.');
-    cfg = CFG_NEUTRAL;
-  }
-  const heavy = neg > pos * 2 + 1;
-  const hi = heavy ? CFG_NEGATIVE_HEAVY_MAX : CFG_MAX;
-  if (cfg > hi) {
-    issue(heavy ? 'cfg-negative-heavy' : 'cfg-too-high', 'warn',
-      heavy ? `CFG ${cfg} with ${neg} avoided tags against ${pos} asked-for tags mostly pushes away from the avoided ones.` : `CFG ${cfg} is above the stable range of V32.`,
-      `cfg_scale capped at ${hi}.`);
-    cfg = hi;
-  }
-  return { cfg: +cfg.toFixed(3), issues };
+  // automatic: adapts to the tags actually sent
+  if (!pos && !neg) return { cfg: CFG_NEUTRAL, issues };
+  if (!pos) return { cfg: CFG_NEGATIVE_ONLY, issues };
+  return { cfg: CFG_POSITIVE, issues };
 }
 
 // ------------------------------------------------------------------ tag hygiene
@@ -318,8 +328,7 @@ export function resolveSection(sec: SectionSpec, ctx: {
     tags = tags.filter((t) => !chordTag(t));
   }
   if (pattern === 'chordjack' && c.allowJacks === false) {
-    add({ code: 'chordjack-jacks', severity: 'info', stage: 'post-process', params: ['Pattern', 'Allow fast jacks'], message: 'Chordjack is made of repeated columns, but fast jacks are off.', resolution: 'Fast jacks allowed in this section (the pattern needs them).' });
-    c.allowJacks = true;
+    add({ code: 'chordjack-jacks', severity: 'warn', stage: 'post-process', params: ['Pattern', 'Allow fast jacks'], message: 'Chordjack is made of repeated columns, but you turned fast jacks off.', resolution: 'Your setting wins: fast jacks stay off, so repeats that come too fast move to a neighbouring column. Turn fast jacks on for real chordjacks.' });
   }
   const lnMin = LN_PATTERN_MIN[pattern];
   if (lnMin !== undefined && fin(c.lnRatio) && c.lnRatio < lnMin) {
@@ -347,8 +356,7 @@ export function resolveSection(sec: SectionSpec, ctx: {
   }
   let stars = clamp(requestedStars, 0.5, 12.5);
   if (ctx.respectCeiling && ctx.ceiling && fin(ctx.ceiling.recommendedMaxSr) && stars > ctx.ceiling.recommendedMaxSr + tol) {
-    add({ code: 'stars-over-ceiling', severity: 'warn', stage: 'pre-inference', params: ['Target ★', 'Song ceiling'], message: `★${stars.toFixed(2)} is above the song's natural ceiling ★${ctx.ceiling.recommendedMaxSr.toFixed(2)}.`, resolution: `Target lowered to ★${ctx.ceiling.recommendedMaxSr.toFixed(2)}. Turn on Allow overmapping to keep it.` });
-    stars = ctx.ceiling.recommendedMaxSr;
+    add({ code: 'stars-over-ceiling', severity: 'warn', stage: 'pre-inference', params: ['Target ★', 'Song ceiling'], message: `★${stars.toFixed(2)} is above the song's natural ceiling ★${ctx.ceiling.recommendedMaxSr.toFixed(2)}.`, resolution: `Your ★${stars.toFixed(2)} is kept (your settings win over the ceiling); expect notes on weaker sounds. Lower it to ★${ctx.ceiling.recommendedMaxSr.toFixed(2)} for a natural density.` });
   }
 
   // 6. target stars vs what the density bounds leave reachable
@@ -428,8 +436,7 @@ export function resolveGenerationParams(i: GenerationParamsInput): ResolvedGener
   const respect = i.respectCeiling !== false;
   if (i.ceiling && fin(i.ceiling.recommendedMaxSr) && stars > i.ceiling.recommendedMaxSr + tolerance) {
     if (respect) {
-      issues.push({ code: 'stars-over-ceiling', severity: 'warn', stage: 'pre-inference', params: ['Target ★', 'Song ceiling'], message: `★${stars.toFixed(2)} is above the ${i.ceiling.genre ?? 'song'} ceiling ★${i.ceiling.recommendedMaxSr.toFixed(2)}.`, resolution: `Target lowered to ★${i.ceiling.recommendedMaxSr.toFixed(2)}. Turn on Allow overmapping to keep it.` });
-      stars = i.ceiling.recommendedMaxSr;
+      issues.push({ code: 'stars-over-ceiling', severity: 'warn', stage: 'pre-inference', params: ['Target ★', 'Song ceiling'], message: `★${stars.toFixed(2)} is above the ${i.ceiling.genre ?? 'song'} ceiling ★${i.ceiling.recommendedMaxSr.toFixed(2)}.`, resolution: `Your ★${stars.toFixed(2)} is kept (your settings win over the ceiling); expect notes on weaker sounds. Lower it to ★${i.ceiling.recommendedMaxSr.toFixed(2)} for a natural density.` });
     } else {
       issues.push({ code: 'overmapping-on', severity: 'info', stage: 'pre-inference', params: ['Target ★', 'Allow overmapping'], message: `★${stars.toFixed(2)} is above the song ceiling ★${i.ceiling.recommendedMaxSr.toFixed(2)}.`, resolution: 'Allow overmapping is on: the target is kept and expect notes on weak sounds.' });
     }
@@ -437,9 +444,7 @@ export function resolveGenerationParams(i: GenerationParamsInput): ResolvedGener
   let tags = [...(i.tags ?? [])];
   let avoid = [...(i.avoid ?? [])];
   if (respect && tags.includes('style/dump')) {
-    issues.push({ code: 'dump-needs-overmap', severity: 'warn', stage: 'pre-inference', params: ['Style tags', 'Allow overmapping'], message: 'style/dump asks for notes on nearly every sound.', resolution: 'Sent as avoided instead; turn on Allow overmapping to ask for it.' });
-    tags = tags.filter((t) => t !== 'style/dump');
-    avoid = [...avoid, 'style/dump'];
+    issues.push({ code: 'dump-needs-overmap', severity: 'warn', stage: 'pre-inference', params: ['Style tags', 'Song ceiling'], message: 'style/dump asks for notes on nearly every sound, past the song ceiling.', resolution: 'Sent as you asked (your tags win over the ceiling); expect a dense chart.' });
   }
   const dd = dedupeTags(tags, avoid);
   tags = dd.tags; avoid = dd.avoid; issues.push(...dd.issues);

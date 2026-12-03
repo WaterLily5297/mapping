@@ -13,12 +13,15 @@ import { generateFromMusic, type MusicChartOptions } from '../automap/musicchart
 import { generateVibe, VIBE_ATTACKS, type VibeOptions, type VibeSource } from '../automap/vibemapping';
 import { findSounds, placeVibe, type FoundSounds, type VibeInput, type VibeSettings } from '../vibe';
 import { rerankForTourneyAlignment } from '../analysis/tourneyalign';
+import { extractCues } from '../ai/cues';
 
 export type ComposeOptions = SoundDrivenOptions & Pick<MusicChartOptions, 'learnedLanes'>;
 
 export type ComposeIn =
   | { id: number; type: 'attacks'; mono: Float32Array; rate: number; left?: Float32Array; right?: Float32Array; sensitivity: number }
   | { id: number; type: 'music'; parts: PartInput[] }
+  /** the song's cues (drums / bass / vocals / melody) and drum breaks, for the Analysis tab */
+  | { id: number; type: 'cues'; mono: Float32Array; rate: number; left?: Float32Array; right?: Float32Array; beatMs: number; beatOffsetMs: number }
   | { id: number; type: 'generate'; instruments?: boolean; alignRerank?: boolean; opts: ComposeOptions; variants?: { name: string; patch: Partial<ComposeOptions> }[] }
   /** Previous PR #15 Vibe Mapping v1 (kept intact for comparison) */
   | { id: number; type: 'vibe'; key: string; audio?: Omit<VibeSource, 'attacks'>[]; sensitivity: number; opts: VibeOptions }
@@ -40,6 +43,9 @@ self.onmessage = (e: MessageEvent<ComposeIn>) => {
     } else if (m.type === 'music') {
       music = buildMusicMap(m.parts);
       post({ id: m.id, ok: true, music });
+    } else if (m.type === 'cues') {
+      const r = extractCues(m.mono, m.rate, { left: m.left, right: m.right, beatMs: m.beatMs, beatOffsetMs: m.beatOffsetMs, maxCues: 3000 });
+      post({ id: m.id, ok: true, cues: { cues: r.cues, breaks: r.breaks, stereo: r.stereo } });
     } else if (m.type === 'vibe') {
       if (m.audio) vibe = { key: m.key, sources: m.audio.map((a) => ({ ...a, attacks: detectAttacks(a.pcm, a.rate, { left: a.left, right: a.right, sensitivity: m.sensitivity, ...VIBE_ATTACKS }) })) };
       if (vibe?.key !== m.key) { post({ id: m.id, ok: false, error: 'need-audio' }); return; }

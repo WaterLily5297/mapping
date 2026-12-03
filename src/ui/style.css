@@ -868,3 +868,38 @@ svg.viz { width: 100%; height: auto; display: block; overflow: visible; font-fam
 .viz-empty .es-ln { fill: color-mix(in srgb, var(--hand-0) 35%, transparent); }
 .viz-empty .es-judge { fill: var(--accent); opacity: .7; }
 .card-title > svg { width: 16px; height: 16px; }
+
+/* editor zoom */
+.zoom-group input[type=range] { width: 110px; }
+.zoom-group #zoom-v { min-width: 11em; font-variant-numeric: tabular-nums; }
+.zoom-group select { max-width: 7em; }
+
+/* Analysis tab */
+.song-analysis h4 { margin: 12px 0 4px; }
+.an-kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 0; font-size: 12.5px; }
+.an-kv dt { color: var(--muted); }
+.an-kv dd { margin: 0; overflow-wrap: anywhere; }
+.an-bars { display: grid; gap: 6px; }
+.an-bargroup .viz-bars { width: 100%; height: auto; }
+.an-sub { font-size: 11.5px; font-weight: 600; color: var(--muted); margin-bottom: 2px; }
+.an-table-wrap { overflow-x: auto; }
+.an-table { width: 100%; border-collapse: collapse; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.an-table th, .an-table td { text-align: left; padding: 3px 5px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.an-table th { font-weight: 600; color: var(--muted); white-space: nowrap; }
+.an-table tr.an-over td { background: color-mix(in srgb, #f59e0b 12%, transparent); }
+.an-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+.an-tag { display: inline-block; font-size: 10px; padding: 0 5px; border-radius: 6px; background: var(--line); }
+.an-tag.an-warn { background: #f59e0b; color: #1a1205; }
+.an-seek { font: inherit; font-size: 11.5px; padding: 1px 6px; min-height: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.an-list { display: grid; gap: 3px; }
+.an-row { display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; }
+.an-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.an-missing { margin: 10px 0 0; padding-left: 18px; }
+
+/* Workbench: the parameters behind a preview */
+.gen-params { margin-top: 8px; }
+.gen-params .viz { width: 100%; height: auto; }
+.gp-grid { display: grid; grid-template-columns: max-content 1fr max-content; gap: 2px 8px; font-size: 12px; align-items: baseline; }
+.gp-grid .gp-k { color: var(--muted); }
+.gp-grid .gp-where { font-size: 10.5px; color: var(--muted); }
+.gp-grid .gp-changed { font-weight: 600; }

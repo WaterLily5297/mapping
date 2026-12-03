@@ -7,7 +7,7 @@
  *
  * Checks: the panel shows only for the AI engine and starts neutral (no `advanced` in the request);
  * set controls go to the server as normalized settings; forced patterns carry the style card;
- * a wanted style/dump is not sent while overmapping is off (it is avoided instead); Auto leaves the
+ * a wanted style/dump is sent as asked even while overmapping is off (your settings win); Auto leaves the
  * reference mapper out when a style is asked for; the result card shows the advanced report.
  */
 import { createRequire } from 'node:module';
@@ -94,11 +94,11 @@ ok(b.advanced.patterns.force === true && b.advanced.patterns.style === 'tech' &&
 ok(b.mapperId === undefined, 'Auto leaves the reference mapper out when a style is asked for');
 ok(await page.locator('#r-adv').isVisible() && /score 70\.0 → 85\.0/.test(await page.textContent('#r-adv')) && /breakNotesRemoved 5/.test(await page.textContent('#r-adv')), 'the result card shows the advanced report');
 
-// a wanted style/dump is not sent while overmapping is off
+// a wanted style/dump is sent as asked (your settings win) while overmapping is off
 await page.click('#st-tags-wrap > summary');
 await page.click('#st-tags button[title^="style/dump:"]');
 b = await generate();
-ok(!b.tags.includes('style/dump') && b.avoid.includes('style/dump'), 'style/dump is avoided, not asked for, while overmapping is off');
+ok(b.tags.includes('style/dump') && !b.avoid.includes('style/dump'), 'style/dump is sent as asked while overmapping is off (your settings win)');
 await page.click('#st-adv-reset');
 ok((await page.textContent('#st-ai-adv-sum')).trim() === 'neutral', 'reset returns to neutral');
 ok(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join('; ') : ''}`);

@@ -745,6 +745,7 @@ Example, on a user's 4K Expert+ AI chart at 7.15★ (local, not committed):
 
 - With *Break following 1* on the first chart, notes in breaks that are on no sound go: 83 notes. The break score rises from 77.3 to 96.8, and the grid snap moves 88 notes to the tick nearest their sound.
 - `style/dump` is now sent only when *Allow overmapping* is on. Otherwise it goes to the avoid list, with a notice.
+- Superseded: your settings are now followed strictly (see `src/ai/resolve.ts`). `style/dump` is sent as asked, with a warning when it goes past the song ceiling; the ceiling never lowers your Target ★; a CFG you type is sent as typed (0–5) with a warning when it is outside the stable range; fast jacks you turned off stay off in a Chordjack section.
 - *Auto* no longer adds a reference mapper when you ask for a style (style card, style tags, pattern mix or forced patterns). It picks one only by keys and stars, so that mapper's style would override yours. Studio says so, and the CLI defaults the same way.
 
 ### More training data
@@ -967,7 +968,7 @@ The result screen ("Shapes & movement") and `maniamap info` show both. `scripts/
 | Key | Action |
 |---|---|
 | Space | play / pause |
-| Wheel, ↑ ↓ | move one snap (Shift ×4); Ctrl+wheel or + / − zoom |
+| Wheel, ↑ ↓ | move one snap (Shift ×4); Ctrl+wheel or + / − zoom (also the Zoom slider in the toolbar, remembered per browser) |
 | `[` `]` | snap divisor |
 | 1 / 2 / 3 | select / note / hold mode |
 | Left click / drag | place note; in hold mode, drag to set the LN length; drag a note to move the selection |
