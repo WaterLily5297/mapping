@@ -1,0 +1,33 @@
+{
+  "example_only": true,
+  "id": "example-chart",
+  "osu_path": "songs/example/chart.osu",
+  "audio_path": "songs/example/audio.ogg",
+  "osu_sha256": null,
+  "audio_sha256": null,
+  "keys": 7,
+  "layout": null,
+  "source": {
+    "kind": "unknown",
+    "original_keys": 7,
+    "transform": "none",
+    "beatmap_id": null,
+    "beatmapset_id": null,
+    "ranked_status": null,
+    "mapper_id": null,
+    "mapper_name": null,
+    "url": null,
+    "retrieved_at": null
+  },
+  "tournament_appearances": [],
+  "labels": {
+    "skill_tags": [],
+    "model_descriptors": [],
+    "source": "unreviewed"
+  },
+  "groups": {
+    "recording": null,
+    "song": null,
+    "chart_family": null
+  }
+}
