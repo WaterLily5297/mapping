@@ -8,6 +8,12 @@ audio, `.osz` and Ranked `.osu` files stay outside Git.
 Every run has a step limit and a time limit. Stop after any step whose output looks
 wrong and keep the files: a failed run is a result too.
 
+## One command
+
+`DATASET=/path/to/maniamap-lora-dataset bash experiments/v33/run_all.sh` runs steps 0 to 7 below
+in order, can be resumed, and prints every setting it uses. The steps below are the same commands
+run by hand.
+
 ## 0. Variables and checks
 
 ```bash

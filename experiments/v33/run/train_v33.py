@@ -366,6 +366,8 @@ def run_eval(a) -> None:
     from osuT5.event import EventType
     import osuT5.utils as U
     pool = [str(dev / "data" / r.BeatmapSetFolder / r.AudioFile) for r in pd.read_parquet(dev / "metadata.parquet").itertuples()]
+    if a.audio_variant == "swap" and len({str(Path(x).resolve()) for x in pool}) < 2:
+        sys.exit("--audio-variant swap needs at least two different dev recordings")
     patch_dataset(a.truncated_eos, a.audio_variant, sorted(set(pool)), a.prefix)
     cfg = compose_train_config(mai, common_overrides(a, a.base, None, dev) + ["dataloader.num_workers=0"])
     args = OmegaConf.to_object(cfg)
@@ -387,6 +389,8 @@ def run_eval(a) -> None:
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(res, indent=2), encoding="utf-8")
     print(json.dumps({k: res[k] for k in ("ce", "ce_full", "truncated_windows", "windows")}, indent=1))
+    if not res["windows"]:
+        sys.exit("no dev windows were evaluated; the result above is empty")
 
 
 def select_checkpoint(history: list[dict], objective: str, regression_limit: float | None) -> dict:

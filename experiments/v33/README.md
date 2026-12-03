@@ -52,7 +52,8 @@ claims of trained weights, verified quality or a changed default model.
   preservation, technique statistics, bootstrap over songs.
 - `tests/`: stdlib, PyTorch and optional upstream wiring tests.
 - `CONTRIBUTION_PLAN.md`: the original plan; `REPORT.md`: findings and status;
-  `RUNBOOK.md`: exact local commands.
+  `RUNBOOK.md`: exact local commands; `run_all.sh`: all of them in one resumable command;
+  `HANDOFF.md`: how another assistant or person continues the work.
 - `proposals/multiaudio-dataset.patch`: an unapplied proposal for the dataset builder.
 
 ## Proposed model-level experiment
