@@ -185,6 +185,7 @@ def chart_stats(chart, skeleton) -> dict:
 
 
 def load_dataset(root: Path) -> list[dict]:
+    root = root.resolve()  # absolute paths in charts.jsonl, so later tools can run from anywhere
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
     rows = []
     for m in manifest["beatmaps"]:
@@ -194,6 +195,7 @@ def load_dataset(root: Path) -> list[dict]:
 
 
 def scan(root: Path) -> list[dict]:
+    root = root.resolve()
     rows = []
     for osu in sorted(root.rglob("*.osu")):
         rows.append({"osu": osu, "audio": None, "manifest": None})
