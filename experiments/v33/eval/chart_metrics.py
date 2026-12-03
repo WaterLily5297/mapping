@@ -166,7 +166,10 @@ def evaluate_case(case: dict, base: Path) -> dict:
                "violations": Counter(v["reason"] for v in rep.violations)}
         for bad in chart.metadata.get("invalid_objects", []):
             row["violations"][bad["reason"]] += 1
-        if skel:
+        own_skel = (case.get("skeleton_by_candidate") or {}).get(name)
+        if own_skel:
+            row["skeleton"] = skeleton_preservation(load(own_skel), chart)
+        elif skel:
             row["skeleton"] = skeleton_preservation(skel, chart)
         if ref:
             row["onsets_vs_reference"] = onset_match(ref, chart)
@@ -202,21 +205,32 @@ def main() -> None:
     for c in a.case:
         path = Path(c)
         results.append(evaluate_case(json.loads(path.read_text(encoding="utf-8")), path.parent))
-    names = sorted({n for r in results for n in r["candidates"]})
+    # candidates are named "<method>/<seed>": average seeds within a song, then bootstrap over songs
+    methods = sorted({n.split("/")[0] for r in results for n in r["candidates"]})
     summary = {}
-    for n in names:
-        rows = [r["candidates"].get(n, {}) for r in results]
-        summary[n] = {
-            "failed": sum(1 for x in rows if x.get("status") != "ok"),
-            "onset_f1": bootstrap_mean([x.get("onsets_vs_reference", {}).get("f1") for x in rows]),
-            "exact_column": bootstrap_mean([x.get("columns_vs_reference", {}).get("exact_column") for x in rows]),
-            "violations": sum(sum(x.get("violations", {}).values()) for x in rows),
-            "skeleton_exact": sum(1 for x in rows if x.get("skeleton", {}).get("exact")),
-        }
+    for m in methods:
+        per_song = {k: [] for k in ("onset_f1", "exact_column", "violations")}
+        failed = runs = skeleton_exact = 0
+        for r in results:
+            rows = [v for n, v in r["candidates"].items() if n.split("/")[0] == m]
+            if not rows:
+                continue
+            runs += len(rows)
+            failed += sum(1 for x in rows if x.get("status") != "ok")
+            skeleton_exact += sum(1 for x in rows if x.get("skeleton", {}).get("exact"))
+            ok = [x for x in rows if x.get("status") == "ok"]
+            f1 = [x["onsets_vs_reference"]["f1"] for x in ok if "onsets_vs_reference" in x]
+            col = [x["columns_vs_reference"]["exact_column"] for x in ok if "columns_vs_reference" in x]
+            per_song["onset_f1"].append(statistics.fmean(f1) if f1 else None)
+            per_song["exact_column"].append(statistics.fmean(col) if col else None)
+            per_song["violations"].append(statistics.fmean(sum(x["violations"].values()) for x in ok) if ok else None)
+        summary[m] = {"runs": runs, "failed": failed, "skeleton_exact": skeleton_exact,
+                      **{k: bootstrap_mean(v) for k, v in per_song.items()}}
     Path(a.out).write_text(json.dumps({"songs": results, "summary": summary}, indent=2), encoding="utf-8")
     for n, s in summary.items():
-        print(f"{n:28s} failed={s['failed']} violations={s['violations']} onsetF1={s['onset_f1'].get('mean')} "
-              f"exactCol={s['exact_column'].get('mean')} skeletonExact={s['skeleton_exact']}")
+        print(f"{n:24s} runs={s['runs']} failed={s['failed']} violations/run={s['violations'].get('mean')} "
+              f"onsetF1={s['onset_f1'].get('mean')} {s['onset_f1'].get('ci95')} exactCol={s['exact_column'].get('mean')} "
+              f"skeletonExact={s['skeleton_exact']}")
 
 
 if __name__ == "__main__":

@@ -23,7 +23,8 @@ def osu(keys: int, objects: list[str], extra_general: str = "") -> str:
     return "\n".join([
         "osu file format v14", "", "[General]", "AudioFilename: audio.mp3", "Mode: 3", extra_general, "",
         "[Metadata]", "Title:t", "Artist:a", "Creator:c", "Version:v", "",
-        "[Difficulty]", f"CircleSize:{keys}", "OverallDifficulty:8", "",
+        "[Difficulty]", "HPDrainRate:8", f"CircleSize:{keys}", "OverallDifficulty:8", "ApproachRate:5",
+        "SliderMultiplier:1.4", "SliderTickRate:1", "",
         "[TimingPoints]", "0,500,4,2,0,50,1,0", "", "[HitObjects]", *objects, "",
     ])
 
