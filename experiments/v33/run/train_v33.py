@@ -142,8 +142,14 @@ class DevAccumulator:
 # ----------------------------------------------------------------------------- patches
 
 
-def patch_dataset(truncated_eos: str, audio_variant: str | None, swap_pool: list[str]) -> None:
-    """Truncation flag (+ optional EOS-label drop) and audio variants, in the dataset itself."""
+def patch_dataset(truncated_eos: str, audio_variant: str | None, swap_pool: list[str], prefix: str = "upstream") -> None:
+    """Truncation flag (+ optional EOS-label drop), audio variants and the prefix control, in the dataset itself.
+
+    Upstream dev windows never carry a lookback prefix (data_utils._create_sequences sets
+    it to 0 when test=True), while inference uses lookback=0.2. ``prefix="lookback"``
+    gives every dev window the lookback prefix (no offset augmentation), so CE can be
+    compared with and without previous-window events on the same dev split.
+    """
     import numpy as np
     import torch
     from osuT5.dataset import data_utils, mmrs_dataset
@@ -196,6 +202,24 @@ def patch_dataset(truncated_eos: str, audio_variant: str | None, swap_pool: list
             raise ValueError(f"unknown audio variant {audio_variant}")
 
         mmrs_dataset.load_audio_file = load_variant
+
+    if prefix == "lookback":
+        create = data_utils.SequenceDatasetMixin._create_sequences
+
+        def create_with_prefix(self, *args, **kwargs):
+            if not self.test:
+                return create(self, *args, **kwargs)
+            # only the offset and lookback lines read self.test inside _create_sequences
+            saved = (self.test, self.args.frame_offset_augment_prob, self.args.lookback_prob)
+            self.test, self.args.frame_offset_augment_prob, self.args.lookback_prob = False, 0.0, 1.0
+            try:
+                return create(self, *args, **kwargs)
+            finally:
+                self.test, self.args.frame_offset_augment_prob, self.args.lookback_prob = saved
+
+        data_utils.SequenceDatasetMixin._create_sequences = create_with_prefix
+    elif prefix != "upstream":
+        raise ValueError(f"unknown prefix control {prefix}")
 
 
 def strip_extra(batch):
@@ -342,7 +366,7 @@ def run_eval(a) -> None:
     from osuT5.event import EventType
     import osuT5.utils as U
     pool = [str(dev / "data" / r.BeatmapSetFolder / r.AudioFile) for r in pd.read_parquet(dev / "metadata.parquet").itertuples()]
-    patch_dataset(a.truncated_eos, a.audio_variant, sorted(set(pool)))
+    patch_dataset(a.truncated_eos, a.audio_variant, sorted(set(pool)), a.prefix)
     cfg = compose_train_config(mai, common_overrides(a, a.base, None, dev) + ["dataloader.num_workers=0"])
     args = OmegaConf.to_object(cfg)
     shared = U.get_shared_training_state()
@@ -358,7 +382,7 @@ def run_eval(a) -> None:
     res = dev_pass(model, dev_loader, category_ids(tokenizer, EventType), a.seed, device, a.max_batches)
     res |= {"seconds": round(time.perf_counter() - t0, 2), "adapter": a.adapter, "audio_variant": a.audio_variant or "correct",
             "base": a.base, "tokenizer": tokenizer_fingerprint(tokenizer), "dev_split": split_fingerprint(dev),
-            "seed": a.seed, "tiny_random_model": a.tiny_random_model,
+            "seed": a.seed, "tiny_random_model": a.tiny_random_model, "extra_overrides": a.hydra, "prefix": a.prefix,
             "peak_cuda_mb": round(torch.cuda.max_memory_allocated() / 2**20, 1) if torch.cuda.is_available() else None}
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(res, indent=2), encoding="utf-8")
@@ -609,6 +633,8 @@ def main() -> None:
     e.add_argument("--adapter", default=None)
     e.add_argument("--audio-variant", default=None, help="correct | shift:MS | swap | silence")
     e.add_argument("--max-batches", type=int, default=None)
+    e.add_argument("--prefix", choices=["upstream", "lookback"], default="upstream",
+                   help="upstream: dev windows without a previous-window prefix; lookback: every window with it")
     a = p.parse_args()
     if a.cmd == "train":
         run_train(a)

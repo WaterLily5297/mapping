@@ -173,6 +173,22 @@ class StateMachine(unittest.TestCase):
         report = replay(sk, a)
         self.assertEqual([v["reason"] for v in report.violations], ["held_column"])
 
+    def test_hold_state_ablation_allows_overlap_but_validity_check_still_reports_it(self):
+        sk, _ = extract_skeleton(parse_osu(osu(2, [hold(0, 2, 0, 500), note(0, 2, 200), note(1, 2, 300)])))
+        st = ArrangementState(sk, StateConfig(track_holds=False))
+        assignment = {}
+        for ev in sk.events():
+            if ev.kind == "head":
+                self.assertEqual(st.legal_head_columns(ev.note_id), [0, 1])  # held column 0 stays open
+                assignment[ev.note_id] = st.apply(ev, 0)
+            else:
+                st.apply(ev)
+        self.assertIn("held_column", [v["reason"] for v in replay(sk, assignment).violations])
+        strict = ArrangementState(sk)
+        head = sk.events()[0]
+        strict.apply(head, 0)
+        self.assertEqual(strict.legal_head_columns(sk.events()[1].note_id), [1])
+
     def test_head_exactly_at_release_follows_config(self):
         sk, a = extract_skeleton(parse_osu(osu(4, [hold(0, 4, 0, 500), note(0, 4, 500)])))
         self.assertFalse(replay(sk, a).ok)

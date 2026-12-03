@@ -21,12 +21,13 @@ DIAG.json (paths may be relative to the file)::
 For every song and seed (all methods get the same audio, conditions, seeds and one
 candidate per seed):
 
-  raw/<song>/s<seed>.osu                  V32, maniamap's exact arguments (buildArgs)
-  delivered/<song>/s<seed>.osu            raw + maniamap postprocessAiMap (eval/deliver.ts)
-  adapter-<name>/<song>/s<seed>.osu       V32 + adapter, same arguments
-  skel-human/<song>/s<seed>/arranged.osu  human skeleton, V32 columns (oracle timing; diagnosis only)
-  skel-raw/<song>/s<seed>/arranged.osu    the V32 raw skeleton of the same seed, V32 columns
-  skel-raw-<adapter>/...                  the same shared V32 skeleton, adapter columns
+  raw/<song>/s<seed>/raw.osu                          V32, maniamap's exact arguments (buildArgs)
+  delivered/<song>/s<seed>.osu                        raw + maniamap postprocessAiMap (eval/deliver.ts)
+  adapter-<name>/<song>/s<seed>/raw.osu               V32 + adapter, same arguments
+  skel_human_v32/<song>/s<seed>/arranged.osu          human skeleton, V32 columns (oracle timing; diagnosis only)
+  skel_raw_v32/<song>/s<seed>/arranged.osu            the V32 raw skeleton of the same seed, V32 columns
+  skel_raw_v32_noholdstate/<song>/s<seed>/...         ablation: same skeleton, no active-hold state in decoding
+  skel_raw_<adapter>/<song>/s<seed>/...               the same shared V32 skeleton, adapter columns
 
 Then ``cases/<song>.json`` and ``metrics.json`` from eval/chart_metrics.py. Failed
 generations stay in the table. Nothing here changes maniamap's default model.
@@ -139,12 +140,14 @@ def main() -> None:
                     case["candidates"][f"adapter_{name}/{tag}"] = str(f)
             skel_jobs = []
             if "skel-human" in only and song.get("human"):
-                skel_jobs.append(("skel_human_v32", song["human"], None))
+                skel_jobs.append(("skel_human_v32", song["human"], None, []))
             if "skel-raw" in only and raw.exists():
-                skel_jobs.append(("skel_raw_v32", str(raw), None))
+                skel_jobs.append(("skel_raw_v32", str(raw), None, []))
+                # ablation of the auxiliary mechanism: same skeleton, no active-hold state while decoding
+                skel_jobs.append(("skel_raw_v32_noholdstate", str(raw), None, ["--ablate-hold-state"]))
                 for name, path in adapters.items():
-                    skel_jobs.append((f"skel_raw_{name}", str(raw), path))
-            for method, source, lora in skel_jobs:
+                    skel_jobs.append((f"skel_raw_{name}", str(raw), path, []))
+            for method, source, lora, extra in skel_jobs:
                 d = out / method / sid / tag
                 if not (d / "report.json").exists():
                     cmd = [py, str(HERE / "skeleton_arrange.py"), "--mai-dir", str(mai), "--skeleton-osu", source,
@@ -161,6 +164,7 @@ def main() -> None:
                         cmd += ["--layout", song["hands"]]
                     if a.tiny_random_model:
                         cmd.append("--tiny-random-model")
+                    cmd += extra
                     d.mkdir(parents=True, exist_ok=True)
                     code, sec = run(cmd, REPO, d / "log.txt")
                     runs.append({"song": sid, "seed": seed, "method": method, "exit": code, "seconds": sec})

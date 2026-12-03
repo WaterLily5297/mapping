@@ -204,6 +204,10 @@ def main() -> None:
     p.add_argument("--snapping", choices=["timing", "model"], default="timing",
                    help="timing: force SNAPPING from the reference timing points (upstream parser rule); "
                         "model: let V32 sample it")
+    p.add_argument("--ablate-hold-state", action="store_true",
+                   help="ablation: do not block columns held by an active LN while decoding (output still checked)")
+    p.add_argument("--no-canonical-chords", action="store_true",
+                   help="ablation: allow any order of interchangeable chord heads")
     p.add_argument("--tiny-random-model", action="store_true", help=argparse.SUPPRESS)
     a, hydra_overrides = p.parse_known_args()
 
@@ -215,8 +219,10 @@ def main() -> None:
     text = source.read_text(encoding="utf-8-sig")
     chart = parse_osu(text)
     skeleton, source_assignment = extract_skeleton(chart, a.layout)
-    cfg = StateConfig(release_gap_ms=a.release_gap_ms)
-    source_replay = replay(skeleton, source_assignment, cfg)
+    check_cfg = StateConfig(release_gap_ms=a.release_gap_ms)  # validity rules for every report
+    cfg = StateConfig(release_gap_ms=a.release_gap_ms, canonical_chords=not a.no_canonical_chords,
+                      track_holds=not a.ablate_hold_state)  # what the decoder enforces
+    source_replay = replay(skeleton, source_assignment, check_cfg)
     (out / "skeleton.json").write_text(json.dumps(skeleton.to_json()), encoding="utf-8")
     reference = out / "timing_reference.osu"
     reference.write_text(timing_only_reference(text), encoding="utf-8")
@@ -298,8 +304,9 @@ def main() -> None:
         report["status"] = "complete" if complete else "failed"
         if complete:
             objects = reconstruct(skeleton, assignment)
-            check = replay(skeleton, assignment, cfg)
+            check = replay(skeleton, assignment, check_cfg)
             report["output_replay"] = check.to_json()
+            report["valid"] = check.ok  # False is possible only under an ablation
             raw = sorted(upstream_out.glob("*.osu"))
             base = raw[-1].read_text(encoding="utf-8-sig") if raw else text
             if raw:

@@ -330,9 +330,13 @@ class StateConfig:
     exactly at a release time in the same column is rejected (osu! cannot show both).
     ``canonical_chords``: interchangeable heads must take ascending columns; this
     removes permutation redundancy and is not a pattern preference.
+    ``track_holds``: False is an ablation only. Held columns stay available to new
+    heads, so the output can overlap an active LN; validity is then judged
+    afterwards with the default rules, never by this relaxed state.
     """
     release_gap_ms: int = 0
     canonical_chords: bool = True
+    track_holds: bool = True
 
 
 @dataclass
@@ -381,7 +385,7 @@ class ArrangementState:
             if c in used:
                 continue
             end = self.hold_until.get(c)
-            if end is not None and n.time <= end + self.config.release_gap_ms:
+            if self.config.track_holds and end is not None and n.time <= end + self.config.release_gap_ms:
                 continue
             free.append(c)
         # Keep the chord completable: later heads at this time need free columns, and later
@@ -418,6 +422,8 @@ class ArrangementState:
     def release(self, note_id: int) -> int:
         column = self.forced_column(note_id)
         if self.hold_note.get(column) != note_id:
+            if not self.config.track_holds:  # ablation: a later head overwrote this hold's column
+                return column
             raise IllegalPlacement(f"release of {note_id}: column {column} is not held by it")
         # the column stays blocked until end + gap; the dicts keep the end time for that check
         del self.hold_note[column]
