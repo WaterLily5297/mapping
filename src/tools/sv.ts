@@ -63,3 +63,82 @@ export function svCurve(map: Beatmap, t0: number, t1: number): [number, number][
   for (const p of svPoints(map)) if (p.time > t0 && p.time <= t1) out.push([p.time, svAt(map, p.time)]);
   return out;
 }
+
+export type SectionSvPreset = 'subtle-dynamics' | 'climax-lift' | 'drop-breath';
+
+export type SvSectionInput =
+  | { startMs: number; endMs: number; mood: string }
+  | { t0: number; t1: number; mood: string };
+
+const secBounds = (s: SvSectionInput): [number, number] =>
+  'startMs' in s ? [s.startMs, s.endMs] : [s.t0, s.t1];
+
+/**
+ * Apply a restrained, Ranked-readable SV dynamics curve driven by Audio Intelligence sections.
+ * Touches only green lines; leaves red lines and notes completely intact (one undoable commit).
+ */
+export function applySectionSvTemplate(
+  map: Beatmap,
+  sections: readonly SvSectionInput[],
+  preset: SectionSvPreset = 'subtle-dynamics',
+): { map: Beatmap; added: number } {
+  if (!sections.length) return { map, added: 0 };
+  const [firstStart] = secBounds(sections[0]);
+  const [, lastEnd] = secBounds(sections[sections.length - 1]);
+  const tStart = Math.max(0, Math.round(firstStart));
+  const tEnd = Math.round(lastEnd);
+  let next = removeSvIn(map, tStart, tEnd);
+  let added = 0;
+
+  const multFor = (mood: string): number => {
+    const m = mood.toLowerCase();
+    if (preset === 'climax-lift') {
+      if (m.includes('climax')) return 1.12;
+      if (m.includes('build')) return 1.04;
+      if (m.includes('calm') || m.includes('break')) return 0.94;
+      return 1.0;
+    }
+    if (preset === 'drop-breath') {
+      if (m.includes('climax')) return 1.1;
+      if (m.includes('build')) return 0.95;
+      if (m.includes('calm') || m.includes('break')) return 0.88;
+      return 1.0;
+    }
+    // subtle-dynamics (default Ranked-safe ±8%)
+    if (m.includes('climax')) return 1.08;
+    if (m.includes('build')) return 1.02;
+    if (m.includes('calm') || m.includes('break')) return 0.92;
+    return 1.0;
+  };
+
+  for (let i = 0; i < sections.length; i++) {
+    const s = sections[i];
+    const [raw0, raw1] = secBounds(s);
+    const s0 = Math.max(0, Math.round(raw0));
+    const s1 = Math.max(s0 + 1, Math.round(raw1));
+    const m = s.mood.toLowerCase();
+    const nextMood = sections[i + 1]?.mood.toLowerCase() ?? '';
+
+    if (m.includes('build') && nextMood.includes('climax') && s1 - s0 >= 1500) {
+      const rampStart = preset === 'drop-breath' ? 0.92 : 0.96;
+      const rampEnd = preset === 'climax-lift' ? 1.12 : 1.08;
+      const beforeCount = svPoints(next).length;
+      next = svRamp(next, s0, s1, rampStart, rampEnd, 1, 'ease');
+      added += Math.max(0, svPoints(next).length - beforeCount);
+    } else if (preset === 'drop-breath' && m.includes('climax') && s1 - s0 >= 1200) {
+      // Brief 1-beat emphasis punch at the drop downbeat, then settle to climax cruise
+      const red = redLineAt(next, s0);
+      const beatMs = red?.beatLength ?? 400;
+      next = setSvAt(next, s0, 1.18);
+      next = setSvAt(next, Math.min(s1, Math.round(s0 + beatMs)), 1.08);
+      added += 2;
+    } else {
+      next = setSvAt(next, s0, multFor(s.mood));
+      added += 1;
+    }
+  }
+  // Reset cleanly to 1.0x after the final section
+  next = setSvAt(next, tEnd, 1.0);
+  added += 1;
+  return { map: next, added };
+}

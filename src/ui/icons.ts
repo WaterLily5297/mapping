@@ -7,7 +7,7 @@
 export const ICONS = [
   'play', 'pause', 'upload', 'music', 'spark', 'edit', 'download', 'plus', 'minus', 'dice', 'x', 'layers', 'check', 'mark', 'alert',
   'refresh', 'undo', 'redo', 'star', 'arrow-up', 'arrow-down', 'arrow-right', 'prev', 'next', 'seek', 'merge', 'split',
-  'info', 'sliders', 'shield', 'target', 'funnel', 'file', 'hands', 'chart',
+  'info', 'sliders', 'shield', 'target', 'funnel', 'file', 'hands', 'chart', 'book',
 ] as const;
 export type IconName = (typeof ICONS)[number];
 

@@ -37,6 +37,16 @@ import { setPlayState, setButtonIcon, icon, setStarText } from './icons';
 import { barsSvg, radarSvg } from './svgviz';
 import { buildSongAnalysis, songAnalysisHtml } from './songanalysis';
 import { loadZoom, saveZoom, sliderToZoom, zoomToSlider, zoomLabel, zoomForBeats, ZOOM_DEFAULT } from './zoom';
+import {
+  applyArrangementToSelection,
+  extractReferenceFromNotes,
+  findSimilarReferences,
+  insertReferenceAtCursor,
+  type AdaptOptions,
+  type PatternReference,
+} from '../analysis/patternlib';
+import { applySectionSvTemplate, type SectionSvPreset } from '../tools/sv';
+import { initReferencePanel } from './refpanel';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const $$ = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)];
@@ -1464,20 +1474,26 @@ function refreshUI() {
 refreshUI();
 runPatterns();
 
-// ------------------------------------------------------------------ views: Generate (studio) and Editor
+// ------------------------------------------------------------------ views: Generate (studio), Editor, and Reference Library
 
 const VIEW_KEY = 'maniamap.view';
-type View = 'studio' | 'editor';
+type View = 'studio' | 'editor' | 'reference';
+let refPanel: ReturnType<typeof initReferencePanel> | null = null;
 function setView(v: View) {
   $('view-studio').hidden = v !== 'studio';
   $('view-editor').hidden = v !== 'editor';
+  $('view-reference').hidden = v !== 'reference';
   editor.active = v === 'editor';
   $$('#appbar .viewtabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  if (v === 'reference' && refPanel) {
+    refPanel.setKeys(getKeys(editor.map));
+    refPanel.refresh();
+  }
   try { localStorage.setItem(VIEW_KEY, v); } catch { /* storage unavailable */ }
 }
 $$('#appbar .viewtabs button').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view as View)));
 
-initStudio({
+const studioApi = initStudio({
   audio,
   isVisible: () => !$('view-studio').hidden,
   openInEditor: (osu) => {
@@ -1492,8 +1508,149 @@ initStudio({
     status(`Opened the generated ${getKeys(map)}K chart (${map.notes.length} notes). Edit it by hand, then Export .osz.`);
   },
 });
+
+const applyReferenceToEditorSelection = (ref: PatternReference, adapt: AdaptOptions = {}) => {
+  if (!editor.selected.size) {
+    status('Select notes in Editor first to rearrange their lane flow.');
+    return;
+  }
+  const selList = [...editor.selected];
+  const arranged = applyArrangementToSelection(selList, ref, getKeys(editor.map), adapt);
+  const next = cloneBeatmap(editor.map);
+  const unselected = editor.map.notes.filter((n) => !editor.selected.has(n)).map((n) => ({ ...n }));
+  next.notes = sortNotes([...unselected, ...arranged]);
+  editor.commit(next, `rearranged selection with "${ref.name}"`);
+  const placed = new Set(
+    arranged
+      .map((r) => next.notes.find((n) => n.time === r.time && n.column === r.column))
+      .filter((x): x is NonNullable<typeof x> => !!x),
+  );
+  editor.selected = placed;
+  setView('editor');
+  refreshUI();
+  status(`Rearranged ${arranged.length} selected note(s) using "${ref.name}" (exact rhythm timestamps preserved; Ctrl+Z to undo).`);
+};
+
+const insertReferenceInEditor = (ref: PatternReference, adapt: AdaptOptions = {}) => {
+  const { next, inserted, startMs } = insertReferenceAtCursor(editor.map, ref, audio.now(), {
+    ...adapt,
+    divisor: editor.divisor,
+  });
+  editor.commit(next, `inserted "${ref.name}"`);
+  editor.selected = new Set(
+    inserted
+      .map((r) => next.notes.find((n) => n.time === r.time && n.column === r.column))
+      .filter((x): x is NonNullable<typeof x> => !!x),
+  );
+  setView('editor');
+  editor.seek(startMs);
+  refreshUI();
+  status(`Inserted "${ref.name}" (${inserted.length} notes, ${getKeys(next)}K) at ${fmtTime(startMs)} (Ctrl+Z to undo).`);
+};
+
+refPanel = initReferencePanel({
+  getEditorKeys: () => getKeys(editor.map),
+  getEditorSelectionCount: () => editor.selected.size,
+  onInsertInEditor: insertReferenceInEditor,
+  onRearrangeSelection: applyReferenceToEditorSelection,
+  onSaveSelectionFromEditor: async () => {
+    if (!editor.selected.size) {
+      status('Select 1–8 beats of notes in Editor first, then click Save selection.');
+      return null;
+    }
+    const name = window.prompt('Name for this reference arrangement:', `${editor.map.metadata.get('Title') || 'Custom'} · ${getKeys(editor.map)}K`);
+    if (name === null) return null;
+    return extractReferenceFromNotes([...editor.selected], editor.map, { name: name.trim() || undefined });
+  },
+  onApplyToStudioSection: (ref) => {
+    const ok = studioApi.applyPatternReference(ref);
+    if (ok) setView('studio');
+  },
+  status,
+});
+
+// Editor Patterns tab -> Reference Library quick actions
+$('ed-ref-open')?.addEventListener('click', () => setView('reference'));
+$('ed-ref-save')?.addEventListener('click', async () => {
+  if (!editor.selected.size) { status('Select 1–8 beats of notes in the editor first.'); return; }
+  const name = window.prompt('Name for this reference arrangement:', `${editor.map.metadata.get('Title') || 'Custom'} · ${getKeys(editor.map)}K`);
+  if (name === null) return;
+  try {
+    const ref = extractReferenceFromNotes([...editor.selected], editor.map, { name: name.trim() || undefined });
+    await refPanel?.addUserRef(ref);
+  } catch (err) {
+    status(`Could not save reference: ${(err as Error).message}`);
+  }
+});
+$('ed-ref-find')?.addEventListener('click', () => {
+  const box = $('ed-ref-matches');
+  if (!box || !refPanel) return;
+  if (!editor.selected.size) {
+    box.innerHTML = `<div class="muted small">Select at least 2 notes in the editor first to find matching canonical arrangements.</div>`;
+    return;
+  }
+  const matches = findSimilarReferences([...editor.selected], editor.map, refPanel.getLibrary(), getKeys(editor.map), 4);
+  if (!matches.length) {
+    box.innerHTML = `<div class="muted small">No matches found.</div>`;
+    return;
+  }
+  box.innerHTML = matches
+    .map((m) => `
+      <div class="ref-sim-row">
+        <div class="ref-sim-info">
+          <b>${m.ref.name}</b> <span class="mono small">${Math.round(m.score * 100)}%</span>
+          <div class="muted small">${m.reason}</div>
+        </div>
+        <div class="ref-sim-btns">
+          <button type="button" class="secondary tiny" data-sim-apply="${m.ref.id}">Apply flow</button>
+          <button type="button" class="ghost tiny" data-sim-open="${m.ref.id}">Study</button>
+        </div>
+      </div>`)
+    .join('');
+});
+$('ed-ref-matches')?.addEventListener('click', (e) => {
+  const applyBtn = (e.target as HTMLElement).closest<HTMLElement>('[data-sim-apply]');
+  if (applyBtn?.dataset.simApply && refPanel) {
+    const ref = refPanel.getLibrary().find((r) => r.id === applyBtn.dataset.simApply);
+    if (ref) applyReferenceToEditorSelection(ref);
+    return;
+  }
+  const openBtn = (e.target as HTMLElement).closest<HTMLElement>('[data-sim-open]');
+  if (openBtn?.dataset.simOpen && refPanel) {
+    refPanel.openWithId(openBtn.dataset.simOpen);
+    setView('reference');
+  }
+});
+
+// Editor SV tab -> Section dynamics template driven by Audio Intelligence
+$('sv-sec-apply')?.addEventListener('click', () => {
+  const secs = edAudioProfile?.profile.sections;
+  if (!secs?.length) {
+    status('Open audio and let Audio Intelligence analyse sections first.');
+    return;
+  }
+  const preset = ($<HTMLSelectElement>('sv-sec-preset')?.value || 'subtle-dynamics') as SectionSvPreset;
+  const res = applySectionSvTemplate(editor.map, secs, preset);
+  if (!res.added) { status('No sections available for SV template.'); return; }
+  editor.commit(res.map, `SV section dynamics (${preset})`);
+  refreshUI();
+  status(`Applied "${preset}" SV curve (${res.added} green line(s) across ${secs.length} sections; Ctrl+Z to undo).`);
+});
+
 initArtSlot();
 
 let startView: View = 'studio';
-try { if (localStorage.getItem(VIEW_KEY) === 'editor' && restored) startView = 'editor'; } catch { /* storage unavailable */ }
-setView(location.hash === '#editor' ? 'editor' : location.hash === '#generate' ? 'studio' : startView);
+try {
+  const saved = localStorage.getItem(VIEW_KEY);
+  if (saved === 'editor' && restored) startView = 'editor';
+  else if (saved === 'reference') startView = 'reference';
+} catch { /* storage unavailable */ }
+setView(
+  location.hash === '#editor'
+    ? 'editor'
+    : location.hash === '#reference'
+      ? 'reference'
+      : location.hash === '#generate'
+        ? 'studio'
+        : startView,
+);

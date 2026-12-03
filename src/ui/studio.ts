@@ -14,6 +14,7 @@ import { STEREO_WIDTH_AUTO } from '../automap/analysis';
 import { referenceMappers, mapperName } from '../ai/mappers';
 import { MANIA_DESCRIPTORS } from '../ai/descriptors';
 import { MIX_SHAPES, SHAPE_INFO, type MixShape, type ShapeMix } from '../analysis/shapes';
+import type { PatternReference } from '../analysis/patternlib';
 import { rankedShapeDefault, normalizeMix, mixToAiTags } from './shapemix';
 import { layoutsFor, type KeyLayout } from '../automap/generate';
 import { SHAPE_MODEL } from '../automap/shapemodel';
@@ -1492,6 +1493,10 @@ export function initStudio(deps: StudioDeps) {
   renderStyles();
   renderMapset();
   updateCta();
+
+  return {
+    applyPatternReference: (ref: PatternReference) => sectionPanel.applyPatternReference(ref),
+  };
 }
 
 function fmt(ms: number): string {

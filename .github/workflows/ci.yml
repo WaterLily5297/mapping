@@ -46,6 +46,7 @@ jobs:
           npx tsx scripts/e2e/editor-feel.ts http://127.0.0.1:4197
           node scripts/e2e/studio-ai-advanced.mjs http://127.0.0.1:4197
           node scripts/e2e/editor-display.mjs http://127.0.0.1:4197
+          node scripts/e2e/reference-library.mjs http://127.0.0.1:4197
       - uses: actions/upload-artifact@v4
         with:
           name: release

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Pattern Reference Library & Arrangement Engine (`1K–18K`).**
+  - Added a dedicated frontend **Reference** view (`#view-reference`, `src/analysis/patternlib.ts`, `src/ui/refpanel.ts`, `src/ui/refstore.ts`, `src/ui/refaudition.ts`) styled to match the industrial field-terminal UI and rendered in pure SVG (`referencePatternSvg` in `src/ui/svgviz.ts`).
+  - Ships with 24 canonical, copyright-free osu!mania arrangement archetypes across **Flow & Stream**, **Chord & Emphasis**, **Tech & Motifs**, **LN Architecture**, and **Good vs Bad** modding contrasts — each with musical context, fingering mechanics, pitfalls, validated V32 tags, live 1K–18K adaptation (including 4-hand co-op on `11K–18K`), mirror/shift controls, kinematic flow overlay, and zero-asset Web Audio synth hitsound audition.
+  - Supports a browser-local personal reference library (`IndexedDB` with `localStorage` fallback + JSON export/import + local `.osu`/`.osz` snippet import), saving any 1–8 beat Editor selection, matching Editor selections against the database (`findSimilarReferences`), inserting snapped arrangements at the Editor cursor (`insertReferenceAtCursor`), rearranging an Editor selection's column flow while preserving exact timestamps and LN durations (`applyArrangementToSelection`), and pinning a reference pattern directly to a Studio Part-by-Part section (`applyReferencePatternToSection`).
+- **Dynamic section SV templates & AI post-process step trace.**
+  - Added Ranked-readable section SV dynamics templates (`applySectionSvTemplate` in `src/tools/sv.ts`, Editor **SV** tab `#sv-sec-preset` / `#sv-sec-apply`) driven by Audio Intelligence sections (`subtle-dynamics`, `climax-lift`, `drop-breath`), touching green lines only in one undoable step.
+  - Added structured per-step post-process tracing (`PostprocessStepTrace` in `src/ai/postprocess.ts`, exposed via `/api/ai/jobs/:id` `postTrace`) recording whether each post-process stage was applied, reverted by kinematics/cleanliness guards, or skipped.
+
 ## 1.13.0 — 2026-12-03
 
 - **A new industrial look.** The whole app (Generate, Editor, Compose Workbench) now reads like a field terminal: light ceramic panels in light mode and graphite in dark mode, ink text, 1px hairline frames with corner ticks and brackets, square controls with cut corners on the main actions, and one signal yellow for the main action and the current tab, with teal for selection. Section labels have an index bar and an uppercase condensed title; panel headers are yellow plates with a hazard-stripe tail; numbers and data labels are monospace. The playfield, song bar, audio dashboards and Workbench canvases use the same yellow and teal accents (`src/ui/palette.ts`) and stay dark. An original theme: no game logos, art or fonts are used. Fonts: Barlow Condensed and JetBrains Mono replace M PLUS Rounded 1c (all bundled, nothing is loaded from the internet). Every id, class used by scripts and keyboard shortcut is unchanged.

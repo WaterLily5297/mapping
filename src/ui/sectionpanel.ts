@@ -10,9 +10,10 @@ import { unzipSync, strFromU8 } from 'fflate';
 import {
   SECTION_PATTERNS, getSectionPattern, buildPatternExample, analyzeReferenceChart, settingsFromReference,
   planSections, splitSection, mergeWithNext, updateSectionRange, addManualSection, moveBoundary,
-  fmtSectionTime, parseSectionTime,
+  fmtSectionTime, parseSectionTime, applyReferencePatternToSection,
   type SectionSpec, type SectionPatternId, type ReferenceChartProfile, type SectionActuals,
 } from '../ai/sections';
+import type { PatternReference } from '../analysis/patternlib';
 import { resolveSection, STAGE_LABEL, type ParamIssue, type ResolvedSection } from '../ai/resolve';
 import { patternPreviewSvg, handSplitSvg, sectionTimelineSvg, targetVsActualSvg, timeAtX, isCoop, type TargetRow } from './svgviz';
 import { icon, setButtonIcon } from './icons';
@@ -51,6 +52,8 @@ export interface SectionPanelApi {
   resolved: () => ResolvedSection[];
   /** move the timeline's playhead (cheap; call every frame) */
   tick: (ms: number) => void;
+  /** pin a Pattern Reference Library entry to the currently selected section (enabling Part mode) */
+  applyPatternReference: (ref: PatternReference) => boolean;
 }
 
 export type GeneratedSectionStat = { id: string; notes: number; stars: number; target?: number; requested?: number } & Partial<SectionActuals>;
@@ -523,6 +526,22 @@ export function initSectionPanel(deps: SectionPanelDeps): SectionPanelApi {
         const x = ((Math.max(0, Math.min(dur, ms)) / dur) * svg.viewBox.baseVal.width).toFixed(1);
         line.setAttribute('x1', x); line.setAttribute('x2', x);
       } else if (svg) renderTimeline();
+    },
+    applyPatternReference: (ref) => {
+      if (!partMode) setMode(true);
+      if (!sections.length && deps.getDurationMs() > 0) rebuildFromAudio();
+      const idx = sections.findIndex((s) => s.id === selectedId);
+      const targetIdx = idx >= 0 ? idx : sections.findIndex((s) => !s.isBreak);
+      if (targetIdx < 0) {
+        deps.toast('Import a song first to pin a reference pattern to a section.', 'warn');
+        return false;
+      }
+      sections[targetIdx] = applyReferencePatternToSection(sections[targetIdx], ref);
+      selectedId = sections[targetIdx].id;
+      renderAll();
+      deps.onChanged();
+      deps.toast(`Applied reference "${ref.name}" (${sections[targetIdx].pattern}) to "${sections[targetIdx].name}".`);
+      return true;
     },
   };
 }
