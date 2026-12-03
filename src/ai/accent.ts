@@ -5,24 +5,19 @@
  * extracted music cues (fine, per sound). Pure; song-agnostic.
  */
 import type { AudioProfile } from '../automap/audiofeatures';
+import { inverseSalienceTimeline } from '../automap/inverseaudio';
 import type { MusicCue } from './cues';
 
 export type AccentFn = (t: number) => number;
 
 const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x);
 
-/** coarse accent from the profile timelines: percussive activity, novelty and energy */
+/** coarse accent from the profile timelines: multi-band salience (percussive, novelty, vocal/harmonic rise, sub-bass, prominence) */
 export function accentFromProfile(p: Pick<AudioProfile, 'durationMs' | 'bins' | 'tracks'> | null | undefined): AccentFn | undefined {
   if (!p || !(p.durationMs > 0) || !(p.bins > 0)) return undefined;
-  const { percussive, novelty, energy } = p.tracks;
-  const n = p.bins;
-  const v = new Array<number>(n);
-  let hi = 1e-9;
-  for (let i = 0; i < n; i++) {
-    v[i] = 0.5 * (percussive[i] ?? 0) + 0.3 * (novelty[i] ?? 0) + 0.2 * (energy[i] ?? 0);
-    if (v[i] > hi) hi = v[i];
-  }
-  for (let i = 0; i < n; i++) v[i] /= hi;
+  const v = inverseSalienceTimeline(p);
+  const n = v.length;
+  if (!n) return undefined;
   return (t) => v[Math.max(0, Math.min(n - 1, Math.floor((t / p.durationMs) * n)))] ?? 0;
 }
 

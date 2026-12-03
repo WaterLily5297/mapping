@@ -14,6 +14,7 @@ import type { AudioProfile } from '../automap/audiofeatures';
 import { enforceSectionCeilings } from '../automap/songceiling';
 import { varyRepetition } from '../automap/repetition';
 import { alignLnTailsToHarmonicDecay } from '../automap/longnotes';
+import { harmonizeSameAudioNoteCounts } from '../automap/inverseaudio';
 
 export interface AiPostOptions {
   keys: number;
@@ -172,6 +173,14 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
       changed: 0,
       detail: o.respectCeiling === false ? 'disabled (allow overmapping)' : 'no audio profile',
     });
+  }
+  // Silently align row note counts / chord sizes across acoustically identical bars while keeping
+  // column arrangements free and varied (same audio -> consistent chord count, varied form).
+  if (o.audioProfile && o.engine !== 'mug' && map.notes.length >= 24) {
+    map = harmonizeSameAudioNoteCounts(map, o.audioProfile, {
+      range: o.range,
+      jackMs: limits(o.stars ?? 4, o.keys).jackMs,
+    }).map;
   }
   // Sustain-aware LN tail trimming: trim LNs whose tails stretch past a steep harmonic decay into silence
   // (skipped when dense/inverse LN coverage was explicitly requested).

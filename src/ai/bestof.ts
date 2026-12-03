@@ -2,6 +2,8 @@ import type { Beatmap } from '../core/beatmap';
 import { LoopGuard } from '../core/guard';
 import type { Analysis } from '../automap/analysis';
 import { detectOnsets } from '../automap/analysis';
+import type { AudioProfile } from '../automap/audiofeatures';
+import { scoreInverseAudioFit } from '../automap/inverseaudio';
 import { chartQuality } from '../automap/quality';
 import { analyzeKinematics } from '../analysis/kinematics';
 import type { AiOptions, AiJob } from './mapperatorinator';
@@ -28,6 +30,10 @@ export async function aiBestOf<P extends { map: Beatmap }>(n: number, opts: AiOp
   maxIterations?: number; maxMs?: number;
   /** Advanced Settings: an extra score added to each candidate's (0 … 1, the user's criteria) */
   extraScore?: (p: P) => number;
+  /** Optional audio profile for implicit inverse envelope scoring */
+  audioProfile?: Pick<AudioProfile, 'durationMs' | 'bins' | 'tracks'>;
+  /** Optional time range when ranking single-section candidates */
+  range?: { lo: number; hi: number };
 }): Promise<{ best: P; scores: number[]; picked: number; all: P[] }> {
   const log = o.log ?? (() => {});
   const cap = Math.max(1, Math.min(o.maxIterations ?? MAX_AI_CANDIDATES, Math.floor(n)));
@@ -53,7 +59,8 @@ export async function aiBestOf<P extends { map: Beatmap }>(n: number, opts: AiOp
     // (never imports standalone Feel-Scoring; keeps onset sync & star accuracy primary while favoring
     // cleaner, higher-flow, lower-squeeze candidates across 1K..18K).
     const extra = o.extraScore ? o.extraScore(p) : 0;
-    const q = cq + 0.01 * kin.kinematicsScore + 0.004 * kin.flowScore + extra;
+    const invBonus = o.audioProfile ? 0.006 * scoreInverseAudioFit(p.map, o.audioProfile, o.range).score : 0;
+    const q = cq + 0.01 * kin.kinematicsScore + 0.004 * kin.flowScore + invBonus + extra;
     scores.push(q);
     all.push(p);
     log(`candidate ${k + 1}/${cap}: score ${q.toFixed(2)} (quality ${cq.toFixed(2)}, kin ${kin.kinematicsScore.toFixed(1)}, flow ${kin.flowScore.toFixed(1)}${o.extraScore ? `, advanced ${extra.toFixed(2)}` : ''})`);
