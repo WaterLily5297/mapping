@@ -14,6 +14,7 @@ import { shapeFamilyWeights } from '../automap/generate';
 import { analyzeShapes, type Shape, type ShapeMix } from '../analysis/shapes';
 import { classifyPatterns } from '../analysis/patterns';
 import { analyzeKinematics } from '../analysis/kinematics';
+import { varyRepetition } from '../automap/repetition';
 
 export interface PatternForce {
   /** the style to force (default: inferred from the tags, else balanced) */
@@ -129,6 +130,11 @@ export function forcePatterns(map: Beatmap, o: PatternForce): { map: Beatmap; re
       out.push({ ...r[Math.min(j, r.length - 1)], column: col, endTime });
     });
   });
+  // the pattern engine replays shapes for repeated rhythms: past the second play a loop gets other lanes
+  if (red0 && K >= 2) {
+    const b0 = red0.beatLength;
+    varyRepetition(out, { keys: K, barMs: b0 * Math.max(1, Math.round(red0.meter || 4)), offset: red0.time, jackMs: Math.max(b0 / 2 - 3, b0 / 4 + 3, 91), seed: o.seed ?? 7 });
+  }
   const next = cloneBeatmap(map);
   next.notes = sortNotes(out.map((n) => (n.endTime === undefined ? (({ endTime: _e, ...x }) => x)(n) as Note : n)));
   const fixed = fixOverlaps(next);

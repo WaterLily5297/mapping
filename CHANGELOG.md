@@ -13,6 +13,10 @@
   - A CFG you type is sent as typed inside its input range 0–5, with a warning when it is outside V32's stable range (before: capped at 1.2 with avoided tags only, 2–3 otherwise, raised to 1 below 1). An empty CFG stays adaptive as before.
   - A Chordjack section where you turned fast jacks off keeps them off, with a warning (before: turned them on).
   - Conflicts between two of your own settings are resolved as before (Max over Min, a typed NPS / chord / LN % over the ★ the model is asked for) and reported.
+- **Less pattern repetition in generated charts (1K–18K, every engine).**
+  - Motif reuse (`applyMotifSymmetry` for Quick rules, `applyChartMotifSymmetry` for AI and sound-driven charts) copied the first bar of a rhythm onto every later bar with that rhythm, so steady passages became one bar (or one bar and its mirror) looped for the whole passage. A motif now plays in at most 4 bars in a row (`MAX_CONSECUTIVE_REUSE`, A A' A A'); the next bar keeps its own columns and starts a new motif.
+  - New loop control `src/automap/repetition.ts`: `measureRepetition` finds bars that only repeat a loop (a bar, a mirrored pair, or a cycle of a few rows that runs across bar lines, as V32 makes on steady rhythms) and `varyRepetition` gives every bar past the second play another lane order. Only columns change: row times, chord sizes and hold lengths stay, and a variation is kept only if it adds no faster jack, no hold overlap, no 3-note hand and (5K+) no wider hand movement. Runs in AI post-processing (whole song and each section), after Force my patterns and in Quick rules (not with stereo direction). Asking for `expression/repetition` allows a third play; `maniamap ai --keep-loops` turns it off.
+  - `scripts/bench/repetition.ts` reports loops in any `.osu`/`.osz` before and after.
 
 ## 1.12.0 — 2026-12-03
 
