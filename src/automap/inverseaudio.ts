@@ -9,7 +9,10 @@
  * accent picking — pure, song-agnostic, zero UI surface, never touches `src/vibe/*` and never
  * imports `src/analysis/feel*`.
  */
-import { type Beatmap, getKeys, isLN } from '../core/beatmap';
+import { type Beatmap, type Note, cloneBeatmap, getKeys, isLN, makeNote, sortNotes } from '../core/beatmap';
+import { analyzeKinematics } from '../analysis/kinematics';
+import { dirt } from '../tools/cleanliness';
+import { fixOverlaps } from '../tools/transforms';
 import type { AudioProfile } from './audiofeatures';
 
 export interface SynthesizedChartEnvelopes {
@@ -35,6 +38,15 @@ export interface InverseAudioFit {
   ghostPenalty: number;
   /** 0..1 share of prominent audio peaks missed by the chart (lower is better). */
   missedAccentPenalty: number;
+  /** 0..1 note-count / chord-size consistency across acoustically identical bars (column form free). */
+  noteCountConsistency: number;
+}
+
+export interface AudioBarMatch {
+  anchorStartMs: number;
+  repeatStartMs: number;
+  barMs: number;
+  similarity: number;
 }
 
 const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x);
@@ -218,13 +230,13 @@ export function scoreInverseAudioFit(
   const n = profile.bins;
   const dur = profile.durationMs;
   if (!n || dur <= 0 || !map.notes.length) {
-    return { score: 50, attackSync: 0.5, sustainSync: 0.5, contrastAlignment: 0.5, ghostPenalty: 0, missedAccentPenalty: 0 };
+    return { score: 50, attackSync: 0.5, sustainSync: 0.5, contrastAlignment: 0.5, ghostPenalty: 0, missedAccentPenalty: 0, noteCountConsistency: 1 };
   }
 
   const lo = range ? Math.max(0, Math.floor((range.lo / dur) * n)) : 0;
   const hi = range ? Math.min(n, Math.ceil((range.hi / dur) * n)) : n;
   if (hi - lo < 3) {
-    return { score: 50, attackSync: 0.5, sustainSync: 0.5, contrastAlignment: 0.5, ghostPenalty: 0, missedAccentPenalty: 0 };
+    return { score: 50, attackSync: 0.5, sustainSync: 0.5, contrastAlignment: 0.5, ghostPenalty: 0, missedAccentPenalty: 0, noteCountConsistency: 1 };
   }
 
   const env = synthesizeChartEnvelopes(map, n, dur);
@@ -278,11 +290,14 @@ export function scoreInverseAudioFit(
   }
   const missedAccentPenalty = peakCount > 0 ? clamp01(missedPeaks / peakCount) : 0;
 
+  const noteCountConsistency = measureSameAudioNoteCountConsistency(map, profile, range);
+
   const rawScore =
-    36 * attackSync +
-    28 * contrastAlignment +
-    16 * sustainSync +
-    20 * (1 - 0.65 * ghostPenalty - 0.35 * missedAccentPenalty);
+    30 * attackSync +
+    24 * contrastAlignment +
+    14 * sustainSync +
+    18 * (1 - 0.65 * ghostPenalty - 0.35 * missedAccentPenalty) +
+    14 * noteCountConsistency;
 
   return {
     score: +clamp01(rawScore / 100) * 100,
@@ -291,5 +306,307 @@ export function scoreInverseAudioFit(
     contrastAlignment: +contrastAlignment.toFixed(4),
     ghostPenalty: +ghostPenalty.toFixed(4),
     missedAccentPenalty: +missedAccentPenalty.toFixed(4),
+    noteCountConsistency: +noteCountConsistency.toFixed(4),
   };
+}
+
+// ------------------------------------------------------------------ Same-audio note-count consistency (form-free)
+
+function handIndex(col: number, K: number): number {
+  if (K <= 1) return 0;
+  if (K <= 10) {
+    if (K % 2 === 1 && K < 10 && col === (K - 1) / 2) return -1;
+    return col < K / 2 ? 0 : 1;
+  }
+  const half = Math.floor(K / 2);
+  if (col < half) return col < Math.floor(half / 2) ? 0 : 1;
+  return col - half < Math.floor((K - half) / 2) ? 2 : 3;
+}
+
+/**
+ * Find bars whose multi-band acoustic fingerprint and overall loudness are nearly identical
+ * (so the exact same musical phrase at the same dynamic level maps to consistent note counts /
+ * chord sizes, while louder layered repeats remain free to escalate naturally).
+ */
+export function findMatchingAudioBars(
+  profile: Pick<AudioProfile, 'durationMs' | 'bins' | 'tracks'>,
+  barMs: number,
+  offset = 0,
+  opts: { minSimilarity?: number; minEnergyRatio?: number } = {},
+): AudioBarMatch[] {
+  const n = profile.bins;
+  const dur = profile.durationMs;
+  if (!n || dur <= 0 || !(barMs >= 400)) return [];
+  const minSim = opts.minSimilarity ?? 0.92;
+  const minEnergyRatio = opts.minEnergyRatio ?? 0.85;
+
+  const { subBass, lowMid, vocalMid, highAir, percussive, harmonic, energy } = profile.tracks;
+  const sampleAt = (arr: readonly number[] | undefined, ms: number): number => {
+    if (!arr?.length) return 0;
+    const f = Math.max(0, Math.min(arr.length - 1, (ms / dur) * arr.length));
+    const i0 = Math.floor(f);
+    const i1 = Math.min(arr.length - 1, i0 + 1);
+    const frac = f - i0;
+    return (arr[i0] ?? 0) * (1 - frac) + (arr[i1] ?? 0) * frac;
+  };
+
+  const SLOTS = 8;
+  const bars: { startMs: number; vec: number[]; meanEnergy: number }[] = [];
+  for (let t = Math.max(0, offset); t + barMs <= dur + 5; t += barMs) {
+    const vec: number[] = [];
+    let eSum = 0;
+    for (let s = 0; s < SLOTS; s++) {
+      const ms = t + ((s + 0.5) / SLOTS) * barMs;
+      const e = sampleAt(energy, ms);
+      eSum += e;
+      vec.push(
+        sampleAt(subBass, ms),
+        sampleAt(lowMid, ms),
+        sampleAt(vocalMid, ms),
+        sampleAt(highAir, ms),
+        sampleAt(percussive, ms),
+        sampleAt(harmonic, ms),
+        e,
+      );
+    }
+    const meanEnergy = eSum / SLOTS;
+    if (meanEnergy < 0.08) continue; // skip silent/break bars
+    bars.push({ startMs: t, vec, meanEnergy });
+  }
+
+  const matches: AudioBarMatch[] = [];
+  for (let j = 1; j < bars.length; j++) {
+    const cur = bars[j];
+    let bestIdx = -1;
+    let bestSim = minSim;
+    for (let i = 0; i < j; i++) {
+      const prev = bars[i];
+      const hiE = Math.max(prev.meanEnergy, cur.meanEnergy);
+      const loE = Math.min(prev.meanEnergy, cur.meanEnergy);
+      if (hiE <= 1e-6 || loE / hiE < minEnergyRatio) continue;
+      const sim = cosine01(prev.vec, cur.vec);
+      if (sim >= bestSim) {
+        bestSim = sim;
+        bestIdx = i;
+        break; // anchor to earliest matching occurrence so all repeats align cleanly
+      }
+    }
+    if (bestIdx >= 0) {
+      matches.push({
+        anchorStartMs: bars[bestIdx].startMs,
+        repeatStartMs: cur.startMs,
+        barMs,
+        similarity: +bestSim.toFixed(4),
+      });
+    }
+  }
+  return matches;
+}
+
+/** Quantize a bar's note counts (chord sizes, column-agnostic) onto a 16-slot (1/4-beat) grid. */
+function barSlotNoteCounts(notes: readonly Note[], startMs: number, barMs: number): number[] {
+  const counts = new Array<number>(16).fill(0);
+  const endMs = startMs + barMs;
+  for (const nt of notes) {
+    if (nt.time < startMs - 10 || nt.time >= endMs - 10) continue;
+    const slot = Math.max(0, Math.min(15, Math.round(((nt.time - startMs) / barMs) * 16)));
+    counts[slot] += 1;
+  }
+  return counts;
+}
+
+/**
+ * Measure 0..1 note-count / chord-size consistency across acoustically identical bars.
+ * Completely invariant to column layout / arrangement form: `[0,2]` and `[1,3]` both count as 2.
+ */
+export function measureSameAudioNoteCountConsistency(
+  map: Beatmap,
+  profile: Pick<AudioProfile, 'durationMs' | 'bins' | 'tracks'>,
+  range?: { lo: number; hi: number },
+): number {
+  const red = map.timingPoints.find((tp) => tp.uninherited && tp.beatLength > 0);
+  if (!red || !map.notes.length) return 1;
+  const barMs = red.beatLength * Math.max(1, Math.round(red.meter || 4));
+  let matches = findMatchingAudioBars(profile, barMs, red.time);
+  if (range) {
+    matches = matches.filter((m) => m.repeatStartMs >= range.lo - 20 && m.repeatStartMs < range.hi);
+  }
+  if (!matches.length) return 1;
+
+  let agreeSum = 0;
+  let counted = 0;
+  for (const m of matches) {
+    const a = barSlotNoteCounts(map.notes, m.anchorStartMs, m.barMs);
+    const b = barSlotNoteCounts(map.notes, m.repeatStartMs, m.barMs);
+    let diff = 0;
+    let denom = 0;
+    for (let s = 0; s < 16; s++) {
+      diff += Math.abs(a[s] - b[s]);
+      denom += Math.max(a[s], b[s]);
+    }
+    if (denom <= 0) continue;
+    agreeSum += Math.max(0, 1 - diff / denom);
+    counted++;
+  }
+  return counted > 0 ? clamp01(agreeSum / counted) : 1;
+}
+
+export interface NoteCountHarmonizeReport {
+  barsChecked: number;
+  barsAdjusted: number;
+  notesAdded: number;
+  notesTrimmed: number;
+}
+
+/**
+ * Silently harmonize row note counts (chord sizes) on acoustically identical bars without copying
+ * column shapes — so identical audio moments carry the same rhythmic weight / chord count while
+ * their lane patterns stay free and varied across 1K–18K. Guarded by cleanliness + kinematics.
+ */
+export function harmonizeSameAudioNoteCounts(
+  map: Beatmap,
+  profile: Pick<AudioProfile, 'durationMs' | 'bins' | 'tracks'>,
+  opts: { range?: { lo: number; hi: number }; jackMs?: number } = {},
+): { map: Beatmap; report: NoteCountHarmonizeReport } {
+  const K = getKeys(map);
+  const red = map.timingPoints.find((tp) => tp.uninherited && tp.beatLength > 0);
+  const empty: NoteCountHarmonizeReport = { barsChecked: 0, barsAdjusted: 0, notesAdded: 0, notesTrimmed: 0 };
+  if (!red || map.notes.length < 16 || K < 1) return { map, report: empty };
+
+  const barMs = red.beatLength * Math.max(1, Math.round(red.meter || 4));
+  let matches = findMatchingAudioBars(profile, barMs, red.time);
+  if (opts.range) {
+    matches = matches.filter((m) => m.repeatStartMs >= opts.range!.lo - 20 && m.repeatStartMs < opts.range!.hi);
+  }
+  if (!matches.length) return { map, report: empty };
+
+  const jackMs = opts.jackMs ?? 135;
+  let cur = cloneBeatmap(map);
+  const report: NoteCountHarmonizeReport = { barsChecked: matches.length, barsAdjusted: 0, notesAdded: 0, notesTrimmed: 0 };
+
+  const groupBarRows = (notes: Note[], startMs: number, endMs: number): Note[][] => {
+    const inside = sortNotes(notes.filter((n) => n.time >= startMs - 6 && n.time < endMs - 6));
+    const rows: Note[][] = [];
+    for (const nt of inside) {
+      const last = rows[rows.length - 1];
+      if (last && Math.abs(last[0].time - nt.time) <= 6) last.push(nt);
+      else rows.push([nt]);
+    }
+    return rows;
+  };
+
+  for (const m of matches) {
+    const aRows = groupBarRows(cur.notes, m.anchorStartMs, m.anchorStartMs + m.barMs);
+    const bRows = groupBarRows(cur.notes, m.repeatStartMs, m.repeatStartMs + m.barMs);
+    if (!aRows.length || !bRows.length) continue;
+
+    // Build relative-time lookup for anchor row sizes & anchor columns
+    const anchorInfo = aRows.map((r) => ({
+      rel: r[0].time - m.anchorStartMs,
+      size: Math.min(K, r.length),
+      cols: new Set(r.map((n) => n.column)),
+    }));
+
+    const cand = cloneBeatmap(cur);
+    const candBRows = groupBarRows(cand.notes, m.repeatStartMs, m.repeatStartMs + m.barMs);
+    const toRemove = new Set<Note>();
+    const toAdd: Note[] = [];
+
+    // Precompute column load inside the repeat bar for balanced additions/trims
+    const colLoad = new Array<number>(K).fill(0);
+    for (const r of candBRows) for (const nt of r) colLoad[nt.column]++;
+
+    for (const br of candBRows) {
+      const rowT = br[0].time;
+      const rel = rowT - m.repeatStartMs;
+      // Match to closest anchor row within 28 ms
+      let matched: (typeof anchorInfo)[number] | undefined;
+      let bestDt = 29;
+      for (const ai of anchorInfo) {
+        const dt = Math.abs(ai.rel - rel);
+        if (dt < bestDt) { bestDt = dt; matched = ai; }
+      }
+      if (!matched || br.length === matched.size) continue;
+
+      if (br.length > matched.size) {
+        // Trim extra notes while keeping LNs and hand-balanced non-jack columns
+        const dropCount = br.length - matched.size;
+        const ranked = [...br].sort((x, y) => {
+          // Prefer keeping LNs over plain taps
+          const lnDiff = Number(isLN(x)) - Number(isLN(y));
+          if (lnDiff !== 0) return lnDiff;
+          // Prefer dropping columns that jack with nearby notes or have higher load
+          const xJack = cand.notes.some((o) => o !== x && o.column === x.column && Math.abs(o.time - rowT) > 6 && Math.abs(o.time - rowT) < jackMs);
+          const yJack = cand.notes.some((o) => o !== y && o.column === y.column && Math.abs(o.time - rowT) > 6 && Math.abs(o.time - rowT) < jackMs);
+          if (xJack !== yJack) return xJack ? -1 : 1;
+          return colLoad[y.column] - colLoad[x.column];
+        });
+        for (let k = 0; k < dropCount && k < ranked.length; k++) {
+          toRemove.add(ranked[k]);
+          colLoad[ranked[k].column] = Math.max(0, colLoad[ranked[k].column] - 1);
+        }
+      } else {
+        // Add notes on free, non-LN-occupied, jack-free, hand-balanced columns (preferring varied columns != anchor)
+        const need = matched.size - br.length;
+        const used = new Set(br.map((n) => n.column));
+        for (let k = 0; k < need; k++) {
+          let bestCol = -1;
+          let bestScore = Infinity;
+          for (let c = 0; c < K; c++) {
+            if (used.has(c)) continue;
+            // Never overlap an active LN or existing note on column c
+            const clash = cand.notes.some(
+              (o) => !toRemove.has(o) && o.column === c && (o.endTime ?? o.time) >= rowT - 30 && o.time <= rowT + 30,
+            );
+            if (clash) continue;
+            let sc = colLoad[c] * 0.6;
+            // Penalize fast jacks with neighboring notes
+            const nearJack = cand.notes.some(
+              (o) => !toRemove.has(o) && o.column === c && Math.abs(o.time - rowT) > 6 && Math.abs(o.time - rowT) < jackMs,
+            );
+            if (nearJack) sc += 80;
+            // Balance hands across the row (avoid 3+ notes on one hand)
+            if (K >= 4) {
+              const h = handIndex(c, K);
+              const sameHand = [...used].filter((u) => handIndex(u, K) === h).length;
+              if (sameHand >= 2) sc += 65;
+              else if (sameHand === 1) sc += 10;
+            }
+            // Gently prefer a DIFFERENT column from the anchor so the form stays fresh & varied!
+            if (matched.cols.has(c)) sc += 6;
+            if (sc < bestScore) { bestScore = sc; bestCol = c; }
+          }
+          if (bestCol < 0) break;
+          used.add(bestCol);
+          colLoad[bestCol]++;
+          toAdd.push(makeNote(rowT, bestCol));
+        }
+      }
+    }
+
+    if (!toRemove.size && !toAdd.length) continue;
+
+    const nextNotes = cand.notes.filter((n) => !toRemove.has(n));
+    nextNotes.push(...toAdd);
+    cand.notes = sortNotes(nextNotes);
+    const fixed = fixOverlaps(cand);
+    if (fixed.notes.length !== cand.notes.length) continue;
+
+    const dirtBefore = dirt(cur);
+    const dirtAfter = dirt(fixed);
+    const kinBefore = analyzeKinematics(cur).kinematicsScore;
+    const kinAfter = analyzeKinematics(fixed).kinematicsScore;
+    if (
+      dirtAfter.fastJacks <= dirtBefore.fastJacks + 1 &&
+      dirtAfter.handImbalance <= dirtBefore.handImbalance + 0.05 &&
+      kinAfter >= kinBefore - 1.5
+    ) {
+      cur = fixed;
+      report.barsAdjusted++;
+      report.notesAdded += toAdd.length;
+      report.notesTrimmed += toRemove.size;
+    }
+  }
+
+  return { map: cur, report };
 }

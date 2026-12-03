@@ -5,7 +5,10 @@ import { describe, it, expect } from 'vitest';
 import { createBeatmap, makeNote, sortNotes } from '../src/core/beatmap';
 import type { AudioProfile } from '../src/automap/audiofeatures';
 import {
+  findMatchingAudioBars,
+  harmonizeSameAudioNoteCounts,
   inverseSalienceTimeline,
+  measureSameAudioNoteCountConsistency,
   scoreInverseAudioFit,
   synthesizeChartEnvelopes,
 } from '../src/automap/inverseaudio';
@@ -124,5 +127,87 @@ describe('implicit inverse audio reconstruction (1K–18K)', () => {
     expect(env.bins).toBe(50);
     expect(Math.max(...env.attack)).toBeCloseTo(1, 5);
     expect(Math.max(...env.sustain)).toBeGreaterThan(0);
+  });
+
+  it('enforces consistent row note counts on acoustically identical bars while keeping column forms varied (4K, 7K, 14K)', () => {
+    // 120 BPM => beat = 500ms, bar = 2000ms. 4 bars = 8000ms:
+    // Bar 0 (0..2s) and Bar 2 (4..6s) are acoustically identical; Bar 1 (2..4s) is much louder (climax escalation).
+    const bins = 80; // 100ms per bin
+    const durationMs = 8000;
+    const subBass = new Array<number>(bins).fill(0.1);
+    const lowMid = new Array<number>(bins).fill(0.1);
+    const vocalMid = new Array<number>(bins).fill(0.1);
+    const highAir = new Array<number>(bins).fill(0.1);
+    const percussive = new Array<number>(bins).fill(0.1);
+    const harmonic = new Array<number>(bins).fill(0.1);
+    const energy = new Array<number>(bins).fill(0.1);
+    const zeros = new Array<number>(bins).fill(0);
+
+    const fillBar = (bStart: number, scale: number) => {
+      for (let k = 0; k < 20; k++) {
+        const i = bStart + k;
+        subBass[i] = (k % 5 === 0 ? 0.7 : 0.2) * scale;
+        lowMid[i] = (0.35 + 0.1 * (k % 4)) * scale;
+        vocalMid[i] = (0.45 + 0.15 * Math.sin(k * 0.5)) * scale;
+        highAir[i] = (k % 2 === 0 ? 0.4 : 0.2) * scale;
+        percussive[i] = (k % 5 === 0 ? 0.8 : 0.18) * scale;
+        harmonic[i] = 0.5 * scale;
+        energy[i] = (0.55 + (k % 5 === 0 ? 0.15 : 0)) * scale;
+      }
+    };
+    fillBar(0, 0.7);   // Bar 0: anchor
+    fillBar(20, 1.0);  // Bar 1: louder escalation (energy ratio 0.70 < 0.85 -> NOT equated)
+    fillBar(40, 0.7);  // Bar 2: acoustically identical to Bar 0
+    fillBar(60, 0.7);  // Bar 3: acoustically identical to Bar 0
+
+    const profile: AudioProfile = {
+      durationMs,
+      bins,
+      hasStereo: false,
+      tracks: { subBass, lowMid, vocalMid, highAir, percussive, harmonic, pan: zeros, width: zeros, brightness: zeros, novelty: percussive, energy },
+      summary: {
+        bandShare: { subBass: 0.25, lowMid: 0.2, vocalMid: 0.35, highAir: 0.2 },
+        percussiveShare: 0.45, harmonicShare: 0.55, stereoWidth: 0, panBias: 0, brightness: 0.5, dynamicRangeDb: 12,
+        subdivision: { halfBeat: 0.5, quarterBeat: 0.3, triplet: 0.1, fastBurst: 0.1, syncopation: 0.2, dominant: '1/2' },
+      },
+      sections: [],
+    };
+
+    const barMatches = findMatchingAudioBars(profile, 2000, 0);
+    // Bar 2 and Bar 3 match Bar 0, while louder Bar 1 is NOT forced to match Bar 0
+    expect(barMatches.some((m) => m.anchorStartMs === 0 && m.repeatStartMs === 4000)).toBe(true);
+    expect(barMatches.some((m) => m.anchorStartMs === 0 && m.repeatStartMs === 6000)).toBe(true);
+    expect(barMatches.some((m) => m.repeatStartMs === 2000)).toBe(false);
+
+    for (const K of [4, 7, 14]) {
+      // Same row note counts [2, 1, 2, 1] with DIFFERENT columns -> consistency === 1.0
+      const variedSameCount = createBeatmap({ keys: K, bpm: 120, offset: 0 });
+      const b0 = [makeNote(0, 0), makeNote(0, K - 1), makeNote(500, 1), makeNote(1000, 0), makeNote(1000, Math.min(K - 1, 2)), makeNote(1500, K - 1)];
+      const b2DiffForm = [makeNote(4000, 1), makeNote(4000, Math.max(2, K - 2)), makeNote(4500, 0), makeNote(5000, 1), makeNote(5000, K - 1), makeNote(5500, 0)];
+      const b3DiffForm = [makeNote(6000, 0), makeNote(6000, Math.max(1, Math.floor(K / 2))), makeNote(6500, K - 1), makeNote(7000, 1), makeNote(7000, K - 2), makeNote(7500, 0)];
+      variedSameCount.notes = sortNotes([...b0, ...b2DiffForm, ...b3DiffForm]);
+      expect(measureSameAudioNoteCountConsistency(variedSameCount, profile)).toBeCloseTo(1, 3);
+
+      // Now make Bar 2 inconsistent: 1-note taps where Bar 0 had 2-note jumps, and a 3-note chord where Bar 0 had a 1-note tap
+      const inconsistent = createBeatmap({ keys: K, bpm: 120, offset: 0 });
+      const b2Wrong = [
+        makeNote(4000, 1), // should be 2 notes
+        makeNote(4500, 0), makeNote(4500, 2), makeNote(4500, K - 1), // should be 1 note
+        makeNote(5000, 2), // should be 2 notes
+        makeNote(5500, 0),
+      ];
+      inconsistent.notes = sortNotes([...b0, ...b2Wrong, ...b3DiffForm]);
+      const beforeCons = measureSameAudioNoteCountConsistency(inconsistent, profile);
+      expect(beforeCons).toBeLessThan(0.9);
+
+      const { map: harmonized, report } = harmonizeSameAudioNoteCounts(inconsistent, profile);
+      const afterCons = measureSameAudioNoteCountConsistency(harmonized, profile);
+      expect(report.barsAdjusted).toBeGreaterThanOrEqual(1);
+      expect(afterCons).toBeGreaterThan(beforeCons);
+      // Verify Bar 2's row at t=4000 now has 2 notes AND did not blindly clone Bar 0's exact [0, K-1] columns
+      const row4000 = harmonized.notes.filter((n) => n.time === 4000).map((n) => n.column).sort((a, b) => a - b);
+      expect(row4000.length).toBe(2);
+      expect(row4000).not.toEqual([0, K - 1]);
+    }
   });
 });
