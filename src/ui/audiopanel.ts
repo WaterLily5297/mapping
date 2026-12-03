@@ -11,12 +11,13 @@
  */
 import type { AudioProfile, SectionMood } from '../automap/audiofeatures';
 import type { SongCeilingProfile } from '../automap/songceiling';
+import { SIGNAL, COOL, BUILD } from './palette';
 
 const MOOD_COLORS: Record<SectionMood, string> = {
   Calm: '#38bdf8',
-  Groove: '#818cf8',
-  Build: '#f59e0b',
-  Climax: '#ff5fa8',
+  Groove: COOL,
+  Build: BUILD,
+  Climax: SIGNAL,
 };
 
 function fmtMmSs(ms: number): string {
@@ -284,7 +285,7 @@ export function drawAudioDashboard(
   // Playhead cursor
   if (profile.durationMs > 0) {
     const px = Math.max(0, Math.min(W, (playheadMs / profile.durationMs) * W));
-    ctx.fillStyle = '#ff5fa8';
+    ctx.fillStyle = SIGNAL;
     ctx.fillRect(Math.round(px), 0, 1.5, H);
   }
 }

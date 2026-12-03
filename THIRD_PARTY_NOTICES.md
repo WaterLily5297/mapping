@@ -77,8 +77,9 @@ after reading, but do not copy code from:
   converter and an LN transformer with short/long ratio settings; maniamap's converters are
   a separate design (order-keeping mappings, dirt metrics)
 
-## Fonts: M PLUS Rounded 1c and IBM Plex Sans (SIL Open Font License 1.1)
+## Fonts: Barlow Condensed, JetBrains Mono and IBM Plex Sans (SIL Open Font License 1.1)
 
-The app bundles the Latin subsets of **M PLUS Rounded 1c** (Copyright 2016 The M+ FONTS Project
-Authors) and **IBM Plex Sans** (Copyright © 2017 IBM Corp.), via the `@fontsource` packages.
-Both are licensed under the SIL Open Font License, Version 1.1 (https://openfontlicense.org).
+The app bundles the Latin subsets of **Barlow Condensed** (Copyright 2017 The Barlow Project
+Authors), **JetBrains Mono** (Copyright 2020 The JetBrains Mono Project Authors) and
+**IBM Plex Sans** (Copyright © 2017 IBM Corp.), via the `@fontsource` packages.
+All three are licensed under the SIL Open Font License, Version 1.1 (https://openfontlicense.org).

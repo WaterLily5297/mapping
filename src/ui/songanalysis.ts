@@ -18,6 +18,7 @@ import type { SongCeilingProfile } from '../automap/songceiling';
 import type { MusicCues, CueGroup } from '../ai/cues';
 import type { SongSection } from '../automap/songmap';
 import { barsSvg, type BarRow } from './svgviz';
+import { SIGNAL, COOL, BUILD } from './palette';
 
 export const ANALYSIS_CUE_GROUPS: CueGroup[] = ['drums', 'bass', 'vocals', 'melody'];
 
@@ -174,7 +175,7 @@ export function buildSongAnalysis(i: SongAnalysisInput): SongAnalysis {
         share('High/air', b.highAir, '#38bdf8', 'Above 2500 Hz: hats, air, sparkle'),
       ] },
       { title: 'Character', rows: [
-        share('Percussive', s.percussiveShare, '#ff5fa8', 'Transient attacks (drums, taps): rice'),
+        share('Percussive', s.percussiveShare, SIGNAL, 'Transient attacks (drums, taps): rice'),
         share('Harmonic', s.harmonicShare, '#818cf8', 'Sustained tones (melody, pads): holds'),
         share('Brightness', s.brightness, '#fbbf24', 'Mean spectral centroid'),
         share('Stereo width', i.profile.hasStereo ? s.stereoWidth : 0, '#a78bfa', i.profile.hasStereo ? 'Side / (Mid + Side)' : 'Mono audio'),
@@ -287,7 +288,7 @@ export function buildSongAnalysis(i: SongAnalysisInput): SongAnalysis {
 // ------------------------------------------------------------------ markup
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-export const MOOD_COLOR: Record<SectionMood, string> = { Calm: '#38bdf8', Groove: '#818cf8', Build: '#f59e0b', Climax: '#ff5fa8' };
+export const MOOD_COLOR: Record<SectionMood, string> = { Calm: '#38bdf8', Groove: COOL, Build: BUILD, Climax: SIGNAL };
 const seekBtn = (t: number, text: string) => `<button type="button" class="an-seek" data-seek="${Math.round(t)}" title="Jump to ${fmtClock(t)}">${esc(text)}</button>`;
 
 /** the whole analysis as markup; buttons carry data-seek (ms) */
