@@ -159,7 +159,7 @@
                 <button class="ghost small" id="st-fit-ceiling" type="button" title="Snap difficulty target to the song's natural expected ceiling">Fit ceiling</button>
               </div>
               <div class="hint" id="st-ceiling-sub"></div>
-              <label class="chk" title="Unrestricted mode: ignore song & section ceilings and allow dense over-stuffing / dump patterns to hit targets above the song's natural ceiling (Quick rules, Sound-driven, and AI)."><input type="checkbox" id="st-allow-overmap" /> Allow overmapping / over-stuffing (ignore song &amp; section ceilings)</label>
+              <label class="chk" title="Off: the song & section ceilings shape where notes go (quiet parts lighter) and warn when your settings go past them; your Target ★, constraints and tags are always followed. On: the ceilings are ignored entirely (Quick rules, Sound-driven, and AI)."><input type="checkbox" id="st-allow-overmap" /> Allow overmapping / over-stuffing (ignore song &amp; section ceilings)</label>
             </div>
           </div>
           <div class="field">
@@ -269,7 +269,7 @@
                 <h4>Model <span class="stage-chips" data-stages="pre-inference"></span></h4>
                 <label class="slider-row" title="Sampling temperature (empty: maniamap's 0.78)">Temperature <input id="st-adv-temp" type="number" min="0.1" max="1.5" step="0.01" placeholder="auto" /></label>
                 <label class="slider-row" title="Nucleus sampling top-p (empty: 0.85, or lower with onset precision)">Top-p <input id="st-adv-topp" type="number" min="0.1" max="1" step="0.01" placeholder="auto" /></label>
-                <label class="slider-row" title="Classifier-free guidance: how strongly the style tags are followed. Empty: adaptive (1 without tags, 1.5 with asked-for tags, 1.1 with avoided tags only; never above 1.2 then)">CFG <input id="st-adv-cfg" type="number" min="0" max="5" step="0.1" placeholder="auto" /></label>
+                <label class="slider-row" title="Classifier-free guidance: how strongly the style tags are followed. Empty: adaptive (1 without tags, 1.5 with asked-for tags, 1.1 with avoided tags only). A value you type is sent as typed (0–5), with a warning when it is outside the stable range">CFG <input id="st-adv-cfg" type="number" min="0" max="5" step="0.1" placeholder="auto" /></label>
                 <label class="slider-row" title="Negative: denser, positive: sparser">Timeshift bias <input id="st-adv-tsb" type="number" min="-10" max="10" step="0.1" placeholder="0" /></label>
                 <label class="chk" title="With Best of 2 or 3: each section of the song takes its notes from the candidate that serves your settings best there"><input id="st-adv-sections" type="checkbox" /> Pick the best candidate per section</label>
                 <button class="ghost small" id="st-adv-reset" type="button">Reset to neutral</button>

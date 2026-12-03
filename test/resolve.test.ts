@@ -4,7 +4,7 @@ import { starRating } from '../src/analysis/difficulty';
 import {
   resolveCfgScale, resolveGenerationParams, resolveSection, dedupeTags, starsAtNps, ceilingNpsFor,
   sectionInferenceWindow, keepRange, formatIssue, PARAM_STAGES,
-  CFG_NEUTRAL, CFG_POSITIVE, CFG_NEGATIVE_ONLY, CFG_NEGATIVE_ONLY_MAX, CFG_MAX,
+  CFG_NEUTRAL, CFG_POSITIVE, CFG_NEGATIVE_ONLY, CFG_NEGATIVE_ONLY_MAX, CFG_MAX, CFG_TYPED_MAX,
 } from '../src/ai/resolve';
 import { accentFromCues, accentFromProfile, combineAccents } from '../src/ai/accent';
 import { fitAim, guardedFitDifficulty, MAX_FIT_EDIT_SHARE } from '../src/ai/calibrate';
@@ -27,30 +27,36 @@ describe('adaptive cfg_scale', () => {
   it('leaves V32 undistorted without tags', () => {
     expect(resolveCfgScale({}).cfg).toBe(CFG_NEUTRAL);
     expect(resolveCfgScale({ positive: [], negative: [] }).cfg).toBe(1);
+    // a value you typed is sent as typed, with a note
     const r = resolveCfgScale({ requested: 2.5 });
-    expect(r.cfg).toBe(1);
+    expect(r.cfg).toBe(2.5);
     expect(r.issues.map((i) => i.code)).toEqual(['cfg-without-tags']);
   });
-  it('never sends full-strength guidance with negative tags only', () => {
+  it('never sends full-strength guidance with negative tags only on its own, but keeps what you typed', () => {
     expect(resolveCfgScale({ negative: ['style/chordjack'] }).cfg).toBe(CFG_NEGATIVE_ONLY);
+    expect(CFG_NEGATIVE_ONLY).toBeLessThanOrEqual(CFG_NEGATIVE_ONLY_MAX);
     const asked = resolveCfgScale({ negative: ['style/chordjack'], requested: 1.5 });
-    expect(asked.cfg).toBe(CFG_NEGATIVE_ONLY_MAX);
+    expect(asked.cfg).toBe(1.5);
     expect(asked.issues[0].code).toBe('cfg-negative-only');
     expect(asked.issues[0].severity).toBe('warn');
-    for (const req of [undefined, 0, 0.5, 1, 1.2, 1.5, 3, 5]) {
-      const c = resolveCfgScale({ negative: ['a', 'b', 'c'], requested: req }).cfg;
-      expect(c).toBeGreaterThanOrEqual(1);
-      expect(c).toBeLessThanOrEqual(CFG_NEGATIVE_ONLY_MAX);
-    }
+    expect(asked.issues[0].resolution).toContain('Kept as you set it');
+    for (const req of [0, 0.5, 1, 1.2, 1.5, 3, 5]) expect(resolveCfgScale({ negative: ['a', 'b', 'c'], requested: req }).cfg).toBe(req);
   });
-  it('uses the style strength with positive tags and clamps explicit values', () => {
+  it('uses the style strength with positive tags; typed values stay inside the input range only', () => {
     expect(resolveCfgScale({ positive: ['style/jumpstream'] }).cfg).toBe(CFG_POSITIVE);
     expect(resolveCfgScale({ positive: ['style/jumpstream'], requested: 2.2 }).cfg).toBe(2.2);
-    expect(resolveCfgScale({ positive: ['style/jumpstream'], requested: 9 }).cfg).toBe(CFG_MAX);
-    expect(resolveCfgScale({ positive: ['style/jumpstream'], requested: 0.4 }).cfg).toBe(1);
-    // many more negatives than positives: capped lower
+    expect(resolveCfgScale({ positive: ['style/jumpstream'], requested: 2.2 }).issues).toEqual([]);
+    const high = resolveCfgScale({ positive: ['style/jumpstream'], requested: 4 });
+    expect(high.cfg).toBe(4);
+    expect(high.issues[0].code).toBe('cfg-too-high');
+    expect(CFG_MAX).toBeLessThan(4);
+    const out = resolveCfgScale({ positive: ['style/jumpstream'], requested: 9 });
+    expect(out.cfg).toBe(CFG_TYPED_MAX);
+    expect(out.issues[0].code).toBe('cfg-range');
+    expect(resolveCfgScale({ positive: ['style/jumpstream'], requested: 0.4 }).cfg).toBe(0.4);
+    // many more negatives than positives: warned at a lower value, still kept
     const heavy = resolveCfgScale({ positive: ['a'], negative: ['b', 'c', 'd', 'e'], requested: 3 });
-    expect(heavy.cfg).toBe(2);
+    expect(heavy.cfg).toBe(3);
     expect(heavy.issues[0].code).toBe('cfg-negative-heavy');
   });
   it('counts distinct trimmed tags', () => {
@@ -98,9 +104,11 @@ describe('resolveSection priority rules', () => {
     expect(r.tags.some((t) => /chordjack/.test(t))).toBe(false);
     expect(r.issues.find((i) => i.code === 'chord-pattern-single')?.severity).toBe('warn');
   });
-  it('Chordjack turns fast jacks on', () => {
+  it('Chordjack keeps fast jacks off when you turned them off, with a warning', () => {
     const r = resolveSection(sec({ pattern: 'chordjack', constraints: { allowJacks: false } }), { keys: 4, defaultStars: 4 });
-    expect(r.constraints!.allowJacks).toBe(true);
+    expect(r.constraints!.allowJacks).toBe(false);
+    expect(r.pattern).toBe('chordjack');
+    expect(r.issues.find((i) => i.code === 'chordjack-jacks')?.severity).toBe('warn');
   });
   it('Full LN with LN % = 0: LN % wins, the section becomes Auto without LN tags', () => {
     for (const p of ['ln-full', 'ln-inverse'] as const) {
@@ -124,10 +132,14 @@ describe('resolveSection priority rules', () => {
     const off = resolveSection(sec({ constraints: { minNps: 10 } }), { keys: 4, defaultStars: 4, respectCeiling: false, ceiling });
     expect(off.issues.some((i) => i.code === 'min-nps-over-ceiling')).toBe(false);
   });
-  it('the song ceiling caps the section target when overmapping is off', () => {
+  it('the song ceiling never lowers your section target; it warns instead', () => {
     const ceiling = { recommendedMaxSr: 3, sections: [] } as never;
-    expect(resolveSection(sec({ stars: 6 }), { keys: 4, defaultStars: 4, respectCeiling: true, ceiling }).stars).toBe(3);
-    expect(resolveSection(sec({ stars: 6 }), { keys: 4, defaultStars: 4, respectCeiling: false, ceiling }).stars).toBe(6);
+    const on = resolveSection(sec({ stars: 6 }), { keys: 4, defaultStars: 4, respectCeiling: true, ceiling });
+    expect(on.stars).toBe(6);
+    expect(on.issues.find((i) => i.code === 'stars-over-ceiling')?.severity).toBe('warn');
+    const off = resolveSection(sec({ stars: 6 }), { keys: 4, defaultStars: 4, respectCeiling: false, ceiling });
+    expect(off.stars).toBe(6);
+    expect(off.issues.find((i) => i.code === 'stars-over-ceiling')).toBeUndefined();
   });
   it('asks the model for what a tight Max NPS leaves reachable', () => {
     const r = resolveSection(sec({ stars: 9, constraints: { maxNps: 3 } }), { keys: 7, defaultStars: 4 });
@@ -164,20 +176,46 @@ describe('resolveSection priority rules', () => {
 });
 
 describe('resolveGenerationParams', () => {
-  it('clamps the target to the ceiling unless overmapping is allowed', () => {
+  it('keeps your target above the ceiling and warns while the ceiling is on', () => {
     const ceiling = { recommendedMaxSr: 4, sections: [], genre: 'Pop' } as never;
     const on = resolveGenerationParams({ engine: 'ai', keys: 7, stars: 6, respectCeiling: true, ceiling });
-    expect(on.stars).toBe(4);
+    expect(on.stars).toBe(6);
     expect(on.issues[0].code).toBe('stars-over-ceiling');
+    expect(on.issues[0].severity).toBe('warn');
+    expect(on.issues[0].resolution).toContain('kept');
     const off = resolveGenerationParams({ engine: 'ai', keys: 7, stars: 6, respectCeiling: false, ceiling });
     expect(off.stars).toBe(6);
     expect(off.issues[0].code).toBe('overmapping-on');
   });
-  it('moves style/dump to avoided when the ceiling is respected', () => {
+  it('sends style/dump as asked and warns while the ceiling is on', () => {
     const r = resolveGenerationParams({ engine: 'ai', keys: 4, stars: 4, tags: ['style/dump'], respectCeiling: true });
-    expect(r.tags).toEqual([]);
-    expect(r.avoid).toEqual(['style/dump']);
-    expect(r.cfgScale).toBeLessThanOrEqual(CFG_NEGATIVE_ONLY_MAX);
+    expect(r.tags).toEqual(['style/dump']);
+    expect(r.avoid).toEqual([]);
+    expect(r.cfgScale).toBe(CFG_POSITIVE);
+    expect(r.issues.find((i) => i.code === 'dump-needs-overmap')?.severity).toBe('warn');
+    expect(resolveGenerationParams({ engine: 'ai', keys: 4, stars: 4, tags: ['style/dump'], respectCeiling: false }).issues.find((i) => i.code === 'dump-needs-overmap')).toBeUndefined();
+  });
+  it('follows every typed value strictly, from 1K to 18K', () => {
+    const ceiling = { recommendedMaxSr: 2, sections: [{ t0: 0, t1: 60000, maxNps: 3 }], genre: 'Ballad' } as never;
+    for (const keys of [1, 4, 7, 10, 18]) {
+      const r = resolveGenerationParams({
+        engine: 'ai', keys, stars: 5.5, respectCeiling: true, ceiling, tags: ['style/dump'], avoid: ['style/LN'],
+        advanced: { model: { cfgScale: 2.4, temperature: 1.3 } },
+        sections: [{ id: 's1', name: 'Chorus', t0: 0, t1: 30000, mood: 'Climax', isBreak: false, enabled: true, stars: 6, pattern: 'chordjack', constraints: { minNps: 8, lnRatio: 0.2, allowJacks: false } } as never],
+      });
+      expect(r.stars).toBe(5.5);
+      expect(r.tags).toContain('style/dump');
+      expect(r.avoid).toContain('style/LN');
+      expect(r.cfgScale).toBe(2.4);
+      const s = r.sections[0];
+      expect(s.requestedStars).toBe(6);
+      expect(s.constraints?.minNps).toBe(8);
+      expect(s.constraints?.lnRatio).toBe(0.2);
+      expect(s.constraints?.allowJacks).toBe(false);
+      // every departure from the ceiling is reported, none is silent
+      expect(r.issues.some((i) => i.code === 'stars-over-ceiling')).toBe(true);
+      expect(r.issues.some((i) => i.code === 'min-nps-over-ceiling')).toBe(true);
+    }
   });
   it('neutral settings give V32 its native cfg and no issues', () => {
     const r = resolveGenerationParams({ engine: 'ai', keys: 4, stars: 3.5 });

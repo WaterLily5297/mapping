@@ -821,7 +821,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         timeshiftBias: body.timeshiftBias !== undefined ? Number(body.timeshiftBias) : undefined,
       };
       opts.stars = modelStars(keys, opts.stars!, !!opts.mapperId);
-      // style/dump (notes on nearly every sound) only when overmapping is allowed: resolveGenerationParams moved it to avoid
+      // style/dump (notes on nearly every sound) is sent as asked; resolveGenerationParams reports it when it goes past the ceiling
       const sj: ServerJob = { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now() };
       currentJob = sj;
       const pushLog = (line: string) => { sj.log.push(line); if (sj.log.length > 200) sj.log.shift(); };
