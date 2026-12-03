@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.12.0 — 2026-12-03
 
 - **SVG icons and charts across the UI.**
   - One SVG sprite in `index.html` (`<symbol id="i-…">`, 1.8 stroke, `currentColor`) and `src/ui/icons.ts` (`icon`, `iconEl`, `setButtonIcon`, `setPlayState`, `starBadgeHtml`, `setStarText`) replace the Unicode and emoji glyphs (play/pause, refresh, undo/redo, close, check, warning, arrows, stars) in Studio, the Editor, the Compose Workbench, the Sections panel, Mod Check and the report. The play button now carries `data-state="playing" | "paused"`.
