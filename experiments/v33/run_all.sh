@@ -175,15 +175,23 @@ EOF
   local only=(); [ "$TINY" = 1 ] && only=(--only skel-human,metrics --tiny-random-model)
   (cd "$REPO" && "$PY" "$V33/run/diagnostic_set.py" --config "$W/diag-$split.json" --out "$W/gen-$split" "${only[@]}") \
     2>&1 | tee "$W/logs/gen-$split.txt"
+  python3 "$V33/eval/sections.py" --gen "$W/gen-$split" | tee -a "$W/logs/gen-$split.txt"
   mark "gen-$split"
 }
 gen dev
 if [ "$FINAL" = 1 ]; then gen final; else log "final split not run (FINAL=1 runs it once every choice is fixed)"; fi
 
 # 7. results archive (no audio, no charts) ---------------------------------------------
+if [ "$TINY" != 1 ] && [ ! -d "$W/blind-dev" ]; then
+  methods=v32_raw,v32_delivered,skel_raw_v32
+  for run in full-dec arr-dec; do [ -d "$W/gen-dev/adapter-$run" ] && methods="$methods,adapter_$run"; done
+  python3 "$V33/eval/blind_review.py" --gen "$W/gen-dev" --out "$W/blind-dev" --methods "$methods" --include-human --osz \
+    || log "blind kit not built (see output above)"
+fi
 log "7/7 packing results"
 (cd "$W" && tar czf v33-results.tgz --ignore-failed-read settings.json logs/gpu.txt logs/env.txt \
    $(ls base/base_manifest.json audit/audit.json audit/split.json 2>/dev/null) tf \
    $(ls runs/*/run_manifest.json runs/*/trainable_parameters.json runs/*/dev_history.jsonl runs/*/selection.json runs/*/resources.json 2>/dev/null) \
-   $(ls gen-*/metrics.json gen-*/runs.jsonl 2>/dev/null)) 2>/dev/null || true
-log "done: $W/v33-results.tgz (send this back). Generated .osu files stay in $W/gen-*/ for a blind review."
+   $(ls gen-*/metrics.json gen-*/runs.jsonl gen-*/sections.json gen-*/sections.md 2>/dev/null)) 2>/dev/null || true
+log "done: $W/v33-results.tgz (send this back). Generated .osu files stay in $W/gen-*/."
+log "blind review: give $W/blind-dev/ to players (it contains audio: keep it private); keep $W/blind-dev.key.json away from them"

@@ -126,6 +126,9 @@ from `diagnostic_set.py` → `metrics.json`.
 None yet. `diagnostic_set.py` writes raw, delivered, adapter, and skeleton-arranged
 `.osu` files per song and seed under the work folder, outside Git.
 
+`eval/sections.py` lists the time ranges to compare per song (`sections.md`), and
+`eval/blind_review.py` builds the anonymous kit for players and scores their ratings.
+
 ## 7. Checkpoints and adapters
 
 None exist. Adapters will be saved under `$W/runs/<arm>/adapters/step_N/` on the

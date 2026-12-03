@@ -194,6 +194,21 @@ $PY $D/make_diag_config.py --audit $W/audit --split final --keys 4,7 --per-keys 
 cd $REPO && $PY $D/diagnostic_set.py --config $W/diag-final.json --out $W/gen-final
 ```
 
+### Sections and blind review
+
+```bash
+python3 $REPO/experiments/v33/eval/sections.py --gen $W/gen-dev        # -> gen-dev/sections.md
+python3 $REPO/experiments/v33/eval/blind_review.py --gen $W/gen-dev --out $W/blind-dev \
+  --methods v32_raw,v32_delivered,skel_raw_v32,adapter_arr-dec --include-human --osz
+# after players return their ratings.csv files:
+python3 $REPO/experiments/v33/eval/blind_review.py --score r1.csv,r2.csv --key $W/blind-dev.key.json
+```
+
+`sections.md` lists, per song and seed, the time ranges where methods differ most or
+break rules, so reviewers know where to look. The blind kit renames charts to
+"Chart A/B/..." and neutralises the metadata. Its key is written next to the kit,
+not inside it. The kit contains audio, so keep it private.
+
 ## 7. What to send back
 
 Please send back these small files. They contain no audio and no chart files:

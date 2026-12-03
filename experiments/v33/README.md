@@ -27,6 +27,7 @@ commands in [RUNBOOK.md](RUNBOOK.md).
 | Teacher-forcing diagnostics (audio shift/swap/silence, prefix, truncation) | `run/train_v33.py eval` |
 | Raw vs delivered vs skeleton vs adapter generation set | `run/make_diag_config.py`, `run/diagnostic_set.py`, `eval/deliver.ts`, `eval/chart_metrics.py` |
 | Real-data audit, V32 diagnostics, trained adapters, comparisons | **Not run** (see RUNBOOK.md) |
+| Blind review kit and scoring | `eval/blind_review.py`, `eval/sections.py`; tested on synthetic charts |
 | Human (blind) evaluation | **Pending** |
 | App integration and model selection | Not planned before results; V32 stays selected |
 
@@ -48,6 +49,8 @@ claims of trained weights, verified quality or a changed default model.
 - `run/skeleton_arrange.py`: arrange columns for a fixed skeleton with V32 (+ adapter).
 - `run/make_diag_config.py`, `run/diagnostic_set.py`: the fixed generation comparison.
 - `eval/deliver.ts`: maniamap's `postprocessAiMap` on raw output (the delivered path).
+- `eval/sections.py`: per-song time ranges where methods differ or break rules.
+- `eval/blind_review.py`: anonymous review kit, rating sheet, separate key and scoring.
 - `eval/chart_metrics.py`: completion, legality, onset/release alignment, skeleton
   preservation, technique statistics, bootstrap over songs.
 - `tests/`: stdlib, PyTorch and optional upstream wiring tests.

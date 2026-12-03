@@ -102,6 +102,7 @@ def main() -> None:
         song = {**song, "audio": rel(song["audio"]), "human": rel(song.get("human"))}
         sid = song["id"]
         case = {"song": sid, "keys": song["keys"], "hands": song.get("hands"), "reference": song.get("human"),
+                "audio": song["audio"],
                 "candidates": {}}
         for seed in cfg["seeds"]:
             tag = f"s{seed}"
