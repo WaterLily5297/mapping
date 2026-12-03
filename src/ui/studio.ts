@@ -4,6 +4,7 @@
  * Heavy work (analysis, generation, reports) runs in a worker.
  */
 import type { AdvancedReport } from '../ai/advancedrun';
+import type { PostprocessStepTrace } from '../ai/postprocess';
 import { isNeutral, normalizeAdvanced, NEUTRAL_ADVANCED, type AiAdvancedSettings } from '../ai/advanced';
 import { keyBasis } from './keybasis';
 import { zipSync, unzipSync, strFromU8, strToU8 } from 'fflate';
@@ -64,6 +65,7 @@ interface Result {
   /** AI Advanced Settings: what they did */ advanced?: AdvancedReport;
   /** settings that contradicted each other and how they were resolved */ issues?: ParamIssue[];
   /** the star fit was limited to keep most of the model's chart */ fitPartial?: boolean;
+  /** step-by-step AI post-process audit */ postTrace?: PostprocessStepTrace[];
 }
 
 type Engine = 'builtin' | 'ai' | 'mug' | 'sound';
@@ -1031,7 +1033,7 @@ export function initStudio(deps: StudioDeps) {
       const tagCheck = Array.isArray(s.styleCheck) ? (s.styleCheck as { tag: string; matched: boolean }[]).map((c) => ({ tag: c.tag.trim(), matched: !!c.matched })) : undefined;
       if (dumpPastCeiling) toast('style/dump was sent as you asked: it puts notes on nearly every sound, past the song ceiling.', 'warn');
       if (autoMapperSkipped) toast('No reference mapper this time: you asked for a style, and Auto picks a mapper by keys and stars only (their style would override yours). Pick one by hand to use it.', 'info');
-      return { report: rep.report, req, reached: Math.abs(rep.report.stars - req.stars) <= 0.15, notes: m.notes, engine, ai: true, tagCheck, advanced: s.advanced, issues: Array.isArray(s.issues) ? s.issues as ParamIssue[] : undefined, fitPartial: !!s.fitPartial };
+      return { report: rep.report, req, reached: Math.abs(rep.report.stars - req.stars) <= 0.15, notes: m.notes, engine, ai: true, tagCheck, advanced: s.advanced, issues: Array.isArray(s.issues) ? s.issues as ParamIssue[] : undefined, fitPartial: !!s.fitPartial, postTrace: Array.isArray(s.postTrace) ? s.postTrace as PostprocessStepTrace[] : undefined };
     }
   };
 
@@ -1217,6 +1219,20 @@ export function initStudio(deps: StudioDeps) {
         const line = document.createElement('div');
         line.className = `pat-tag ${c.matched ? 'ok' : 'miss'}`;
         line.textContent = `${c.tag} · ${c.matched ? 'found in the chart' : 'not clearly found: try Best of 2-3 or another seed'}`;
+        box.append(line);
+      }
+      pats.append(box);
+    }
+    if (res.postTrace?.length) {
+      const box = document.createElement('div');
+      box.className = 'pat-tags post-trace';
+      const head = document.createElement('b');
+      head.textContent = 'AI post-process trace';
+      box.append(head);
+      for (const step of res.postTrace) {
+        const line = document.createElement('div');
+        line.className = `pat-tag trace-${step.status}`;
+        line.textContent = `${step.step} [${step.status}] · ${step.detail}`;
         box.append(line);
       }
       pats.append(box);

@@ -7,8 +7,10 @@ import { createBeatmap, makeNote, sortNotes, writeOsu } from '../src/core/beatma
 import { validate } from '../src/tools/transforms';
 import { applySectionSvTemplate, svPoints } from '../src/tools/sv';
 import { MANIA_DESCRIPTORS } from '../src/ai/descriptors';
-import { SECTION_PATTERNS, applyReferencePatternToSection, applySectionReferenceFlow, type SectionSpec } from '../src/ai/sections';
+import { SECTION_PATTERNS, applyReferencePatternToSection, applySectionReferenceFlow, harmonizeRecurringSections, type SectionSpec } from '../src/ai/sections';
 import { postprocessAiMap } from '../src/ai/postprocess';
+import { alignLnTailsToHarmonicDecay } from '../src/automap/longnotes';
+import type { AudioProfile } from '../src/automap/audiofeatures';
 import {
   BUILTIN_PATTERN_LIBRARY,
   adaptPatternToKeys,
@@ -222,9 +224,67 @@ describe('Pattern Reference Library (1K–18K)', () => {
       'fixOverlaps',
       'breakFastJacks',
       'calmCeilingTrim',
+      'harmonicLnTails',
       'alignLnReleases',
       'motifSymmetry',
       'varyRepetition',
     ]);
+  });
+
+  it('trims LNs stretching into harmonic silence while preserving active sustained LNs', () => {
+    const map = createBeatmap({ keys: 4, bpm: 120, offset: 0 }); // beat = 500ms
+    // LN 1: starts at 0ms (harmonic active), ends at 2000ms, harmonic drops at 800ms -> should trim
+    // LN 2: starts at 3000ms, ends at 4500ms, harmonic stays strong -> should NOT trim
+    map.notes = [makeNote(0, 0, 2000), makeNote(3000, 2, 4500)];
+    const bins = 50; // 100ms per bin over 5000ms
+    const harmonic = Array.from({ length: bins }, (_, i) => (i < 8 ? 0.8 : i < 25 ? 0.03 : 0.75));
+    const energy = Array.from({ length: bins }, (_, i) => (i < 8 ? 0.85 : i < 25 ? 0.05 : 0.8));
+    const zeros = new Array<number>(bins).fill(0);
+    const profile: AudioProfile = {
+      durationMs: 5000,
+      bins,
+      hasStereo: false,
+      tracks: {
+        subBass: zeros, lowMid: zeros, vocalMid: harmonic, highAir: zeros,
+        percussive: zeros, harmonic, pan: zeros, width: zeros, brightness: zeros, novelty: zeros, energy,
+      },
+      summary: {
+        bandShare: { subBass: 0.2, lowMid: 0.2, vocalMid: 0.4, highAir: 0.2 },
+        percussiveShare: 0.3, harmonicShare: 0.7, stereoWidth: 0, panBias: 0, brightness: 0.5, dynamicRangeDb: 12,
+        subdivision: { halfBeat: 0.5, quarterBeat: 0.3, triplet: 0.1, fastBurst: 0.1, syncopation: 0.2, dominant: '1/2' },
+      },
+      sections: [],
+    };
+    const trimmed = alignLnTailsToHarmonicDecay(map, profile);
+    expect(trimmed).toBe(1);
+    expect(map.notes[0].time).toBe(0);
+    expect(map.notes[0].endTime!).toBeLessThan(1500);
+    expect(map.notes[0].endTime!).toBeGreaterThanOrEqual(500);
+    expect(map.notes[1].endTime).toBe(4500);
+  });
+
+  it('harmonizes recurring cluster sections (B1 -> B2) with mirrored continuity and intact timestamps', () => {
+    const map = createBeatmap({ keys: 4, bpm: 150, offset: 0 }); // beat = 400ms
+    const secA: SectionSpec = {
+      id: 's1', name: 'Chorus B1', t0: 0, t1: 4000, mood: 'Climax', isBreak: false, enabled: true,
+      stars: 4, pattern: 'stream', clusterId: 2, occurrence: 1,
+    };
+    const secB: SectionSpec = {
+      id: 's2', name: 'Chorus B2', t0: 8000, t1: 12000, mood: 'Climax', isBreak: false, enabled: true,
+      stars: 4, pattern: 'stream', clusterId: 2, occurrence: 2,
+    };
+    const colsA = [0, 1, 2, 3, 2, 1, 0, 1, 2, 3, 2, 1];
+    const colsB = [0, 2, 1, 3, 0, 2, 1, 3, 0, 2, 1, 3];
+    map.notes = sortNotes([
+      ...colsA.map((c, i) => makeNote(i * 200, c)),
+      ...colsB.map((c, i) => makeNote(8000 + i * 200, c)),
+    ]);
+    const beforeTimes = map.notes.map((n) => n.time);
+    const { map: next, report } = harmonizeRecurringSections(map, [secA, secB]);
+    expect(next.notes.map((n) => n.time)).toEqual(beforeTimes);
+    expect(report.sectionsLinked).toBe(1);
+    expect(report.notesRehomed).toBeGreaterThan(0);
+    // First note of B2 should now mirror B1's first column (0 -> 3)
+    expect(next.notes.find((n) => n.time === 8000)?.column).toBe(3);
   });
 });

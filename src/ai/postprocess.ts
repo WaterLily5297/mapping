@@ -13,6 +13,7 @@ import { analyzeKinematics } from '../analysis/kinematics';
 import type { AudioProfile } from '../automap/audiofeatures';
 import { enforceSectionCeilings } from '../automap/songceiling';
 import { varyRepetition } from '../automap/repetition';
+import { alignLnTailsToHarmonicDecay } from '../automap/longnotes';
 
 export interface AiPostOptions {
   keys: number;
@@ -170,6 +171,26 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
       status: 'skipped',
       changed: 0,
       detail: o.respectCeiling === false ? 'disabled (allow overmapping)' : 'no audio profile',
+    });
+  }
+  // Sustain-aware LN tail trimming: trim LNs whose tails stretch past a steep harmonic decay into silence
+  // (skipped when dense/inverse LN coverage was explicitly requested).
+  const wantsDenseLn = (o.requestedTags ?? []).some((t) => t.trim() === 'style/LN density');
+  let harmonicLnTrimmed = 0;
+  if (o.audioProfile && o.engine !== 'mug' && !wantsDenseLn) {
+    harmonicLnTrimmed = alignLnTailsToHarmonicDecay(map, o.audioProfile, { range: o.range });
+    trace.push({
+      step: 'harmonicLnTails',
+      status: harmonicLnTrimmed > 0 ? 'applied' : 'skipped',
+      changed: harmonicLnTrimmed,
+      detail: harmonicLnTrimmed > 0 ? `trimmed ${harmonicLnTrimmed} LN tail(s) onto harmonic decay` : 'LN tails match sustain',
+    });
+  } else {
+    trace.push({
+      step: 'harmonicLnTails',
+      status: 'skipped',
+      changed: 0,
+      detail: wantsDenseLn ? 'skipped (style/LN density requested)' : 'no audio profile',
     });
   }
   // Non-destructive LN release alignment (cleans 12..45 ms same-hand tail staggers without moving any onset)
