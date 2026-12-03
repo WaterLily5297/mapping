@@ -10,6 +10,8 @@ import {
 import { redLineAt, snapTime } from '../core/timing';
 import { rng } from '../core/rng';
 import { fixOverlaps, breakFastJacks, lnConvert, fullLN, inverseLN } from '../tools/transforms';
+import { dirt } from '../tools/cleanliness';
+import { analyzeKinematics } from '../analysis/kinematics';
 import { starRating } from '../analysis/difficulty';
 import { computeMsd } from '../analysis/msd';
 import { classifyPatterns } from '../analysis/patterns';
@@ -279,6 +281,10 @@ export interface SectionSpec {
   referencePatternId?: string;
   /** Human-readable name of the pinned Pattern Reference Library entry. */
   referencePatternName?: string;
+  /** Optional recurring-section cluster ID from Audio Intelligence (e.g. Chorus B1 & B2 share one clusterId). */
+  clusterId?: number;
+  /** 1-based occurrence number inside `clusterId` (1 = first time, 2 = repeat, ...). */
+  occurrence?: number;
   /** Optional per-section AI Advanced Settings override. */
   advanced?: Partial<AiAdvancedSettings>;
   /** Optional deterministic seed for regenerating this section independently. */
@@ -553,7 +559,7 @@ export function planSections(opts: {
   };
 
   const ceiling = opts.ceiling ?? (opts.audioProfile ? estimateSongCeiling(opts.audioProfile, opts.bpm, opts.keys) : null);
-  const baseSections: { t0: number; t1: number; mood: SectionSpec['mood']; label: string; maxSr: number; maxNps: number; maxChord: number }[] =
+  const baseSections: { t0: number; t1: number; mood: SectionSpec['mood']; label: string; maxSr: number; maxNps: number; maxChord: number; clusterId?: number; occurrence?: number }[] =
     ceiling?.sections.length
       ? ceiling.sections.map((s) => ({
           t0: s.t0,
@@ -563,6 +569,8 @@ export function planSections(opts: {
           maxSr: s.maxSr,
           maxNps: s.maxNps,
           maxChord: s.maxChordSize,
+          clusterId: s.clusterId,
+          occurrence: s.occurrence,
         }))
       : (() => {
           const step = Math.max(8000, Math.round(dur / Math.max(2, Math.min(6, Math.round(dur / 20000)))));
@@ -643,6 +651,8 @@ export function planSections(opts: {
       enabled: true,
       stars,
       pattern,
+      clusterId: isBreak ? undefined : p.clusterId,
+      occurrence: isBreak ? undefined : p.occurrence,
       constraints: isBreak
         ? { maxNps: 0, maxChord: 1 }
         : {
@@ -1316,4 +1326,106 @@ export function applySectionReferenceFlow(
   const next = cloneBeatmap(map);
   next.notes = sortNotes([...outside, ...arranged]);
   return fixOverlaps(next);
+}
+
+export interface ContinuityReport {
+  sectionsLinked: number;
+  notesRehomed: number;
+}
+
+/**
+ * Cross-section structural continuity for recurring musical clusters (e.g. Chorus B1 -> Chorus B2):
+ * For the opening 2 bars of a repeat section sharing `clusterId` with an earlier section, transfers
+ * the earlier section's opening lane motif (mirrored on even occurrences so hands stay balanced) onto
+ * rows with identical timestamps relative to the section start and matching chord size, keeping every
+ * timestamp and LN duration intact and reverting automatically if jacks, balance, or kinematics regress.
+ */
+export function harmonizeRecurringSections(
+  map: Beatmap,
+  sections: readonly SectionSpec[],
+): { map: Beatmap; report: ContinuityReport } {
+  const K = getKeys(map);
+  if (K < 2 || sections.length < 2) return { map, report: { sectionsLinked: 0, notesRehomed: 0 } };
+  const ordered = [...sections].filter((s) => !s.isBreak && s.clusterId !== undefined).sort((a, b) => a.t0 - b.t0);
+  if (ordered.length < 2) return { map, report: { sectionsLinked: 0, notesRehomed: 0 } };
+
+  const anchorByCluster = new Map<number, SectionSpec>();
+  let cur = cloneBeatmap(map);
+  const report: ContinuityReport = { sectionsLinked: 0, notesRehomed: 0 };
+
+  const groupRows = (notes: Note[]) => {
+    const rows: Note[][] = [];
+    for (const n of sortNotes(notes)) {
+      const last = rows[rows.length - 1];
+      if (last && Math.abs(last[0].time - n.time) <= 4) last.push(n);
+      else rows.push([n]);
+    }
+    return rows;
+  };
+
+  for (const sec of ordered) {
+    const cid = sec.clusterId!;
+    const anchor = anchorByCluster.get(cid);
+    if (!anchor) {
+      anchorByCluster.set(cid, sec);
+      continue;
+    }
+    const red = redLineAt(cur, sec.t0) ?? cur.timingPoints.find((tp) => tp.uninherited && tp.beatLength > 0);
+    const beatMs = red?.beatLength ?? 500;
+    const windowMs = Math.min(beatMs * 8, sec.t1 - sec.t0, anchor.t1 - anchor.t0);
+    if (windowMs < beatMs * 2) continue;
+
+    const aNotes = cur.notes.filter((n) => n.time >= anchor.t0 && n.time < anchor.t0 + windowMs);
+    const bNotes = cur.notes.filter((n) => n.time >= sec.t0 && n.time < sec.t0 + windowMs);
+    if (aNotes.length < 4 || bNotes.length < 4) continue;
+
+    const aRows = groupRows(aNotes);
+    const bRows = groupRows(bNotes);
+    const occ = sec.occurrence ?? 2;
+    const shouldMirror = occ % 2 === 0;
+
+    const cand = cloneBeatmap(cur);
+    const candWindowNotes = cand.notes.filter((n) => n.time >= sec.t0 && n.time < sec.t0 + windowMs);
+    const candRows = groupRows(candWindowNotes);
+
+    let rehomed = 0;
+    const limit = Math.min(aRows.length, candRows.length);
+    for (let i = 0; i < limit; i++) {
+      const ar = aRows[i];
+      const br = candRows[i];
+      if (ar.length !== br.length) continue;
+      const aRel = ar[0].time - anchor.t0;
+      const bRel = br[0].time - sec.t0;
+      if (Math.abs(aRel - bRel) > 45) continue;
+      const targetCols = ar.map((n) => (shouldMirror ? K - 1 - n.column : n.column)).sort((x, y) => x - y);
+      const sortedBr = [...br].sort((x, y) => x.column - y.column);
+      for (let j = 0; j < sortedBr.length; j++) {
+        if (sortedBr[j].column !== targetCols[j]) {
+          sortedBr[j].column = targetCols[j];
+          rehomed++;
+        }
+      }
+    }
+    if (rehomed === 0) continue;
+
+    cand.notes = sortNotes(cand.notes);
+    const fixedCand = fixOverlaps(cand);
+    if (fixedCand.notes.length !== cur.notes.length) continue;
+
+    const dirtBefore = dirt(cur);
+    const dirtAfter = dirt(fixedCand);
+    const kinBefore = analyzeKinematics(cur).kinematicsScore;
+    const kinAfter = analyzeKinematics(fixedCand).kinematicsScore;
+    if (
+      dirtAfter.fastJacks <= dirtBefore.fastJacks + 1 &&
+      dirtAfter.handImbalance <= dirtBefore.handImbalance + 0.04 &&
+      kinAfter >= kinBefore - 1.5
+    ) {
+      cur = fixedCand;
+      report.sectionsLinked++;
+      report.notesRehomed += rehomed;
+    }
+  }
+
+  return { map: cur, report };
 }

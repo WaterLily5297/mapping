@@ -484,18 +484,27 @@
   <main>
     <aside id="sidebar">
       <nav id="tabs">
-        <button data-tab="song" class="active">Song</button>
-        <button data-tab="timing">Timing</button>
-        <button data-tab="tools">Tools</button>
-        <button data-tab="auto">Auto-map</button>
-        <button data-tab="patterns">Patterns</button>
-        <button data-tab="phrases">Phrases</button>
-        <button data-tab="analysis">Analysis</button>
-        <button data-tab="sources">Sources</button>
-        <button data-tab="check">Check</button>
-        <button data-tab="sv">SV</button>
-        <button data-tab="design">Playtest &amp; Replay</button>
-        <button data-tab="help">Keys</button>
+        <div class="tab-group" data-group="chart">
+          <span class="tab-group-lbl" aria-hidden="true">Chart</span>
+          <button data-tab="song" class="active">Song</button>
+          <button data-tab="timing">Timing</button>
+          <button data-tab="tools">Tools</button>
+          <button data-tab="sv">SV</button>
+        </div>
+        <div class="tab-group" data-group="create">
+          <span class="tab-group-lbl" aria-hidden="true">Compose</span>
+          <button data-tab="auto">Auto-map</button>
+          <button data-tab="phrases">Phrases</button>
+        </div>
+        <div class="tab-group" data-group="analyse">
+          <span class="tab-group-lbl" aria-hidden="true">Analyse &amp; Test</span>
+          <button data-tab="analysis">Analysis</button>
+          <button data-tab="patterns">Patterns</button>
+          <button data-tab="sources">Sources</button>
+          <button data-tab="check">Check</button>
+          <button data-tab="design">Playtest &amp; Replay</button>
+          <button data-tab="help">Keys</button>
+        </div>
       </nav>
 
       <section data-panel="song">

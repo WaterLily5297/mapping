@@ -1252,3 +1252,28 @@ svg.viz { width: 100%; height: auto; display: block; overflow: visible; font-fam
 }
 .ref-sim-btns { display: flex; gap: 4px; flex-shrink: 0; }
 
+/* Editor sidebar grouped tabs & post-process trace */
+#tabs .tab-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 0;
+  width: 100%;
+  border-bottom: 1px solid var(--line);
+}
+#tabs .tab-group:last-child { border-bottom: none; }
+#tabs .tab-group-lbl {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+  min-width: 68px;
+  padding-right: 4px;
+}
+.post-trace .pat-tag { font-family: var(--mono); font-size: 11px; }
+.post-trace .trace-applied { color: var(--ok); }
+.post-trace .trace-reverted { color: var(--warn); }
+.post-trace .trace-skipped { color: var(--muted); }
+

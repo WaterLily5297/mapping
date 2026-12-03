@@ -11,6 +11,7 @@
 import { type Beatmap, type Note, isLN, sortNotes } from '../core/beatmap';
 import { redLineAt, snapTime } from '../core/timing';
 import type { Analysis } from './analysis';
+import type { AudioProfile } from './audiofeatures';
 import { LN_MODEL, type LnModel } from './lnmodel';
 
 export const LN_HEAD_FEATURES = [
@@ -148,3 +149,69 @@ export function placeLongNotes(map: Beatmap, a: Analysis, share: number, model: 
 }
 
 export { context as lnContext, layout as lnLayout };
+
+/**
+ * Trim long-note tails that stretch noticeably past a steep harmonic/vocal decay drop into silence,
+ * snapping the new release cleanly to the 1/4-beat grid without moving any note heads.
+ * Pure & song-agnostic across 1K–18K.
+ */
+export function alignLnTailsToHarmonicDecay(
+  map: Beatmap,
+  profile: AudioProfile,
+  opts: { range?: { lo: number; hi: number }; minBeats?: number } = {},
+): number {
+  const bins = profile.bins;
+  const dur = profile.durationMs;
+  const harm = profile.tracks.harmonic;
+  const energy = profile.tracks.energy;
+  if (!bins || dur <= 0 || !harm.length || !energy.length) return 0;
+
+  const binAt = (ms: number) => Math.max(0, Math.min(bins - 1, Math.floor((ms / dur) * bins)));
+  const minBeats = opts.minBeats ?? 0.75;
+  let adjusted = 0;
+
+  for (const n of map.notes) {
+    if (!isLN(n) || n.endTime === undefined) continue;
+    if (opts.range && (n.time < opts.range.lo || n.time >= opts.range.hi)) continue;
+    const red = redLineAt(map, n.time);
+    const beat = red && red.beatLength > 0 ? red.beatLength : 500;
+    const durMs = n.endTime - n.time;
+    if (durMs < beat * minBeats) continue;
+
+    const b0 = binAt(n.time);
+    const b1 = binAt(n.endTime);
+    if (b1 - b0 < 2) continue;
+
+    // Measure initial harmonic body near the head (first 1–2 bins)
+    const headHarm = Math.max(harm[b0] ?? 0, harm[Math.min(bins - 1, b0 + 1)] ?? 0);
+    if (headHarm < 0.25) continue;
+
+    // Scan forward for a sustained drop into low harmonic + low total energy
+    let decayBin = -1;
+    const threshH = Math.min(0.14, headHarm * 0.24);
+    for (let b = b0 + 1; b < b1; b++) {
+      const h = harm[b] ?? 0;
+      const e = energy[b] ?? 0;
+      const hNext = harm[Math.min(bins - 1, b + 1)] ?? 0;
+      const eNext = energy[Math.min(bins - 1, b + 1)] ?? 0;
+      if (h <= threshH && hNext <= threshH && e <= 0.18 && eNext <= 0.18) {
+        decayBin = b;
+        break;
+      }
+    }
+    if (decayBin < 0) continue;
+
+    const decayMs = ((decayBin + 0.5) / bins) * dur;
+    // Only trim if the tail stretches at least half a beat beyond the decay point
+    if (n.endTime - decayMs < beat * 0.5) continue;
+
+    const snapped = Math.round(snapTime(map, decayMs, 4));
+    const minEnd = Math.round(n.time + beat * 0.5);
+    const candidate = Math.max(minEnd, Math.min(n.endTime - Math.round(beat * 0.25), snapped));
+    if (candidate > n.time + 60 && candidate < n.endTime - 35) {
+      n.endTime = candidate;
+      adjusted++;
+    }
+  }
+  return adjusted;
+}
