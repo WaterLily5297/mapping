@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Editor zoom you can set.** A Zoom control in the editor's toolbar: a logarithmic slider, − / +, "fit 2 / 4 / 8 / 16 beats" and reset, with a readout (percent of the default, the 1/4 spacing in pixels at the cursor's BPM, seconds on screen). Ctrl+wheel and + / − move the same slider, and the zoom is remembered in the browser. The default spacing is wider: 0.6 px/ms instead of 0.45 (1/4 notes at 180 BPM 50 px apart instead of 37). `src/ui/zoom.ts`.
+- **Analysis tab (Compose).** The whole song analysis in one place, as numbers and tables (`src/ui/songanalysis.ts`): overview (length, every tempo, meter, genre, closest Ranked type, natural difficulty range, AI tags), every Audio Intelligence summary value as bars (bands, percussive/harmonic, brightness, stereo width, pan bias, dynamics, 1/2 · 1/4 · 1/3 · bursts, syncopation), each section with its mood, energy, percussion, ceiling (★, MSD, NPS, chord size, density), transition, onsets, cues per group, drum breaks, parts playing and the chart's NPS against the ceiling (over-stuffed sections highlighted), the song structure, cues per group, drum breaks, onsets and the busiest second, instruments (playing and leading time) and annotated parts. "Analyse everything" runs the structure, cues (in the Compose worker), onsets and instruments in turn; times are buttons that seek. The Audio intelligence dashboard moved here from Sources (same ids). Read-only.
+- **Parameters and result (Workbench).** After a preview: target vs result (★ against the target ±0.10, and the ranked playability limits for that ★ and key count: shortest lane repeat, shortest row gap, largest chord), what the preview has (notes/s, busiest second, holds, mean chord, lane balance, direction kept, notes moved off their lane, sounds left out), notes per lane, and every setting used with its default, whether it was changed and what it acts on (Strict modes list their own settings and mark ★ as a readout). `src/ui/genparams.ts`.
+- New browser check `scripts/e2e/editor-display.mjs` (1K, 4K, 18K), run in CI.
+
 ## 1.12.0 — 2026-12-03
 
 - **SVG icons and charts across the UI.**

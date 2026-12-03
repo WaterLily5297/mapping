@@ -967,7 +967,7 @@ The result screen ("Shapes & movement") and `maniamap info` show both. `scripts/
 | Key | Action |
 |---|---|
 | Space | play / pause |
-| Wheel, ↑ ↓ | move one snap (Shift ×4); Ctrl+wheel or + / − zoom |
+| Wheel, ↑ ↓ | move one snap (Shift ×4); Ctrl+wheel or + / − zoom (also the Zoom slider in the toolbar, remembered per browser) |
 | `[` `]` | snap divisor |
 | 1 / 2 / 3 | select / note / hold mode |
 | Left click / drag | place note; in hold mode, drag to set the LN length; drag a note to move the selection |

@@ -35,6 +35,8 @@ import { estimateSongCeiling, auditSectionContrast, enforceSectionCeilings, type
 import { bindAudioDashboardSeek, drawAudioDashboard, renderAudioChips, renderAudioSections } from './audiopanel';
 import { setPlayState, setButtonIcon, icon, setStarText } from './icons';
 import { barsSvg, radarSvg } from './svgviz';
+import { buildSongAnalysis, songAnalysisHtml } from './songanalysis';
+import { loadZoom, saveZoom, sliderToZoom, zoomToSlider, zoomLabel, zoomForBeats, ZOOM_DEFAULT } from './zoom';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const $$ = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)];
@@ -215,6 +217,36 @@ $('redo').addEventListener('click', () => editor.redo());
 $<HTMLInputElement>('snapcolor').addEventListener('change', (e) => { editor.colorBySnap = (e.target as HTMLInputElement).checked; });
 $<HTMLInputElement>('wave').addEventListener('change', (e) => { editor.showWaveform = (e.target as HTMLInputElement).checked; });
 $<HTMLInputElement>('ticks').addEventListener('change', (e) => { editor.hitTicks = (e.target as HTMLInputElement).checked; });
+// vertical zoom: slider (logarithmic), − / +, fit N beats, reset; remembered in this browser
+const zoomSlider = $<HTMLInputElement>('zoom');
+const zoomStore = (() => { try { return window.localStorage; } catch { return null; } })();
+const renderZoom = () => {
+  const red = redLineAt(editor.map, audio.now());
+  zoomSlider.value = String(zoomToSlider(editor.pxPerMs));
+  $('zoom-v').textContent = zoomLabel(editor.pxPerMs, { beatLength: red?.beatLength, divisor: editor.divisor, visiblePx: editor.judgeY });
+};
+let zoomSaveTimer = 0;
+editor.onZoom = (px) => {
+  renderZoom();
+  clearTimeout(zoomSaveTimer);
+  zoomSaveTimer = window.setTimeout(() => saveZoom(zoomStore, px), 250);
+};
+editor.setZoom(loadZoom(zoomStore));
+renderZoom();
+zoomSlider.addEventListener('input', () => editor.setZoom(sliderToZoom(Number(zoomSlider.value))));
+$('zoom-in').addEventListener('click', () => editor.zoom(1.15));
+$('zoom-out').addEventListener('click', () => editor.zoom(1 / 1.15));
+$('zoom-reset').addEventListener('click', () => editor.setZoom(ZOOM_DEFAULT));
+$<HTMLSelectElement>('zoom-fit').addEventListener('change', (e) => {
+  const sel = e.target as HTMLSelectElement;
+  const beats = Number(sel.value);
+  sel.value = '';
+  if (!beats) return;
+  const red = redLineAt(editor.map, audio.now());
+  if (!red) { status('Add a timing point first: fitting beats needs the BPM.'); return; }
+  editor.setZoom(zoomForBeats(editor.judgeY, red.beatLength, beats));
+});
+window.addEventListener('resize', renderZoom);
 audio.el.addEventListener('play', () => setPlayState($('play'), true));
 audio.el.addEventListener('pause', () => setPlayState($('play'), false));
 setPlayState($('play'), false);
@@ -1349,6 +1381,60 @@ const compose = initCompose({
   sources: sourcesPanel,
   showTab,
 });
+// ------------------------------------------------------------------ Analysis tab: the whole song analysis (read-only)
+const analysisPanel = document.querySelector<HTMLElement>('section[data-panel="analysis"]')!;
+const renderSongAnalysis = () => {
+  if (analysisPanel.hidden || !editor.active) return;
+  refreshEditorAudioIntel();
+  const snap = compose.analysis.snapshot();
+  const model = buildSongAnalysis({
+    durationMs: audio.durationMs || edAudioProfile?.profile.durationMs || editor.lastNoteTime(),
+    keys: getKeys(editor.map),
+    timing: redLines(editor.map).map((r) => ({ time: r.time, beatLength: r.beatLength, meter: r.meter })),
+    profile: edAudioProfile?.profile ?? null,
+    ceiling: edAudioProfile?.ceiling ?? null,
+    structure: snap.sections,
+    cues: snap.cues,
+    onsets: snap.onsets,
+    music: snap.music,
+    annotations: sourcesPanel.parts(),
+    notes: editor.map.notes,
+  });
+  $('an-body').innerHTML = songAnalysisHtml(model);
+};
+let analysisTimer = 0;
+const scheduleSongAnalysis = () => { clearTimeout(analysisTimer); analysisTimer = window.setTimeout(renderSongAnalysis, 400); };
+$('an-body').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-seek]');
+  if (b) editor.seek(Number(b.dataset.seek));
+});
+$('an-run').addEventListener('click', async () => {
+  if (!audio.samples) { $('an-status').textContent = 'Open the song\'s audio first.'; return; }
+  const btn = $<HTMLButtonElement>('an-run');
+  btn.disabled = true;
+  const step = (t: string) => { $('an-status').textContent = t; };
+  try {
+    step('Song structure…');
+    compose.analysis.findSections();
+    renderSongAnalysis();
+    step('Cues and drum breaks…');
+    await compose.analysis.findCues();
+    renderSongAnalysis();
+    step('Onsets…');
+    await compose.analysis.findSounds();
+    renderSongAnalysis();
+    step('Instruments…');
+    await compose.analysis.findMusic();
+    renderSongAnalysis();
+    step('Done.');
+  } catch (err) {
+    step(`Stopped: ${(err as Error).message}`);
+  } finally { btn.disabled = false; }
+});
+$$('#tabs button').forEach((b) => b.addEventListener('click', () => { if (b.dataset.tab === 'analysis') renderSongAnalysis(); }));
+const prevOnChange = editor.onChange;
+editor.onChange = () => { prevOnChange(); scheduleSongAnalysis(); };
+
 const timingDesign = initTimingDesign({
   editor, audio, status, fmtTime,
   putFile: (name, bytes) => { oszFiles[name] = bytes; },
@@ -1358,6 +1444,7 @@ function refreshUI() {
   $$('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === editor.mode));
   $('live').classList.toggle('on', editor.live);
   $<HTMLSelectElement>('divisor').value = String(editor.divisor);
+  renderZoom();
   $<HTMLInputElement>('layout').value = editor.layout;
   const k = getKeys(editor.map);
   $<HTMLInputElement>('am-keys').placeholder = String(k);
