@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.13.0 — 2026-12-03
 
 - **A new industrial look.** The whole app (Generate, Editor, Compose Workbench) now reads like a field terminal: light ceramic panels in light mode and graphite in dark mode, ink text, 1px hairline frames with corner ticks and brackets, square controls with cut corners on the main actions, and one signal yellow for the main action and the current tab, with teal for selection. Section labels have an index bar and an uppercase condensed title; panel headers are yellow plates with a hazard-stripe tail; numbers and data labels are monospace. The playfield, song bar, audio dashboards and Workbench canvases use the same yellow and teal accents (`src/ui/palette.ts`) and stay dark. An original theme: no game logos, art or fonts are used. Fonts: Barlow Condensed and JetBrains Mono replace M PLUS Rounded 1c (all bundled, nothing is loaded from the internet). Every id, class used by scripts and keyboard shortcut is unchanged.
 - **Editor zoom you can set.** A Zoom control in the editor's toolbar: a logarithmic slider, − / +, "fit 2 / 4 / 8 / 16 beats" and reset, with a readout (percent of the default, the 1/4 spacing in pixels at the cursor's BPM, seconds on screen). Ctrl+wheel and + / − move the same slider, and the zoom is remembered in the browser. The default spacing is wider: 0.6 px/ms instead of 0.45 (1/4 notes at 180 BPM 50 px apart instead of 37). `src/ui/zoom.ts`.
