@@ -36,9 +36,13 @@ import { advancedSession, type AdvancedAudio, type AdvancedReport } from './ai/a
 import { extractCues } from './ai/cues';
 import {
   analyzeReferenceChart, settingsFromReference, planSections, parseSectionsArg,
-  enforceSectionConstraints, stitchSections, getSectionPattern, fmtSectionTime,
-  type SectionSpec, type SectionConstraints, type SeamFixReport,
+  enforceSectionConstraints, stitchSections, getSectionPattern, fmtSectionTime, measureSection,
+  type SectionSpec, type SectionConstraints, type SeamFixReport, type SectionActuals,
 } from './ai/sections';
+import { resolveGenerationParams, resolveCfgScale, sectionInferenceWindow, keepRange, formatIssue, type ParamIssue } from './ai/resolve';
+import { accentFromCues, accentFromProfile, combineAccents } from './ai/accent';
+import { guardedFitDifficulty } from './ai/calibrate';
+import { normalizeAdvanced } from './ai/advanced';
 import { detectTiming, toTimingPoints } from './automap/tempomap';
 import { cloneBeatmap, createBeatmap } from './core/beatmap';
 import { findAiInstall, runMapperatorinator, listLoras, resolveLora, loraStoreDir, scriptsDir, type AiOptions, type AiJob } from './ai/mapperatorinator';
@@ -151,7 +155,10 @@ AI mapper (Mapperatorinator; set it up with: maniamap setup ai, or in the app):
            --stars: target in maniamap stars (Rebirth), converted to the model's osu! scale
            (or --model-stars X to give the osu! value directly); --fit adjusts the result
            to the target afterwards
-           [--tags style/jumpstream,skillset/speedjack] [--avoid tags] [--cfg 1.5]
+           [--tags style/jumpstream,skillset/speedjack] [--avoid tags] [--cfg X]
+                                    cfg is adaptive when omitted: 1 without tags, 1.5 with asked-for
+                                    tags, a gentle 1.1 (max 1.2) with avoided tags only; settings that
+                                    contradict each other are resolved and printed as notes/warnings
            [--year 2023] [--seed S] [--start ms --end ms] [--device cpu|cuda|auto]
            [--candidates N]  run the model N times, keep the chart with the best quality score
                              (pattern mix closer to ranked maps, fewer fast jacks; N times slower)
@@ -430,7 +437,11 @@ interface ServerJob {
   /** Section-by-section stitch & seam hygiene report */
   seamFixes?: SeamFixReport;
   /** Per-section generated stats */
-  sectionSummary?: { id: string; name: string; t0: number; t1: number; notes: number; stars: number }[];
+  sectionSummary?: ({ id: string; name: string; t0: number; t1: number; notes: number; stars: number; target?: number; requested?: number } & Partial<SectionActuals>)[];
+  /** settings that contradicted each other and how they were resolved (resolve.ts) */
+  issues?: ParamIssue[];
+  /** the star fit was limited to keep most of the model's chart */
+  fitPartial?: boolean;
   error?: string;
 }
 let currentJob: ServerJob | null = null;
@@ -676,11 +687,21 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
           ? (() => { const d = defaultLora(keys, listLoras().map((l) => l.name)); return d ? resolveLora(d) : undefined; })()
           : typeof body.lora === 'string' && body.lora ? resolveLora(body.lora) : undefined;
 
+        const advNorm = normalizeAdvanced(body.advanced);
+        const resolved = resolveGenerationParams({
+          engine: 'ai', keys, stars: Number(body.stars) || 3.5, tolerance: Number(body.tolerance) || 0.15, respectCeiling,
+          ceiling: bodyProfile ? estimateSongCeiling(bodyProfile, bodyBpm ?? 140, keys) : null,
+          advanced: advNorm, forcePatterns: advNorm.patterns.force, sections: toRun,
+        });
+        sj.issues = [...resolved.issues];
+        for (const iss of resolved.issues) pushLog(formatIssue(iss));
+        const sectionAccent = accentFromProfile(bodyProfile);
         const isCancelled = () => sj.state === 'cancelled';
         (async () => {
           for (let i = 0; i < toRun.length; i++) {
             if (isCancelled()) return;
             const sec = toRun[i];
+            const rs = resolved.sections[i];
             pushLog(`Section ${i + 1}/${toRun.length}: ${sec.name} (${fmtSectionTime(sec.t0)}–${fmtSectionTime(sec.t1)}, ${sec.pattern})`);
             if (sec.isBreak || sec.pattern === 'break') {
               const empty = cloneBeatmap(baseMap);
@@ -689,11 +710,11 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
               sectionSummary.push({ id: sec.id, name: sec.name, t0: sec.t0, t1: sec.t1, notes: 0, stars: 0 });
               continue;
             }
-            const preset = getSectionPattern(sec.pattern);
-            const secTags = [...new Set([...preset.aiTags, ...(sec.tags ?? []), ...(sec.reference?.detectedTags ?? [])])].filter(Boolean);
-            const secAvoid = [...new Set([...preset.avoidTags, ...(sec.avoid ?? [])])].filter((t) => !secTags.includes(t));
-            const secLn = sec.constraints?.lnRatio ?? preset.defaultLnRatio;
-            const secStars = Math.max(0.5, Math.min(12.5, Number(sec.stars) || Number(body.stars) || 3.5));
+            const secTags = rs.tags;
+            const secAvoid = rs.avoid;
+            const secLn = rs.lnRatio;
+            const secStars = rs.stars;
+            const win = sectionInferenceWindow(sec.t0, sec.t1, bodyProfile?.durationMs);
             const useMapper = sec.reference?.matchedMapperId
               ?? (secTags.length === 0 && Number.isFinite(Number(body.mapperId)) && Number(body.mapperId) > 0 ? Number(body.mapperId) : undefined);
             const secOpts: AiOptions = {
@@ -704,11 +725,12 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
               descriptors: secTags.length ? secTags : undefined,
               negativeDescriptors: secAvoid.length ? secAvoid : undefined,
               year: Number(body.year ?? 2023),
-              cfgScale: secTags.length ? 1.5 : 1,
+              cfgScale: 1,
               seed: sec.seed ?? (body.seed !== undefined ? Number(body.seed) + i * 97 : undefined),
               timingOsuText: typeof body.timingOsu === 'string' ? body.timingOsu : writeOsu(baseMap),
-              startTime: Math.max(0, Math.round(sec.t0)),
-              endTime: Math.round(sec.t1),
+              // pre-roll: V32 re-reads ~3.3 s of earlier notes; start earlier and keep only [t0, t1)
+              startTime: win.start,
+              endTime: win.end,
               device: typeof body.device === 'string' ? body.device : 'auto',
               title: typeof body.title === 'string' ? body.title : undefined,
               artist: typeof body.artist === 'string' ? body.artist : undefined,
@@ -725,14 +747,23 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
               range: { lo: sec.t0, hi: sec.t1 },
             });
             adv.patch(secOpts);
+            // cfg_scale from the tags actually sent (after the Advanced patch): never negative-only at full strength
+            const cfgR = resolveCfgScale({ positive: secOpts.descriptors, negative: secOpts.negativeDescriptors, requested: adv.settings.model.cfgScale });
+            secOpts.cfgScale = cfgR.cfg;
+            for (const iss of cfgR.issues) { sj.issues!.push({ ...iss, sectionId: sec.id, sectionName: sec.name }); pushLog(formatIssue(iss)); }
+            if (win.preroll) pushLog(`  context: model starts ${(win.preroll / 1000).toFixed(1)} s early, keeps ${fmtSectionTime(sec.t0)}–${fmtSectionTime(sec.t1)}`);
             const { best: post, all } = await aiBestOf(candidates, secOpts, secStars, {
               start: (o) => { const j = runMapperatorinator(o, pushLog, inst); sj.job = j; return j; },
-              post: (text) => postprocessAiMap(text, {
-                keys, stars: +secStars.toFixed(1), audioFilename: body.audioName, title: secOpts.title, artist: secOpts.artist,
-                requestedTags: secOpts.descriptors, audioProfile: bodyProfile, bpm: bodyBpm,
-                respectCeiling: respectCeiling && sec.pattern !== 'chordjack',
-                range: { lo: sec.t0, hi: sec.t1 },
-              }),
+              post: (text) => {
+                const p = postprocessAiMap(text, {
+                  keys, stars: +secStars.toFixed(1), audioFilename: body.audioName, title: secOpts.title, artist: secOpts.artist,
+                  requestedTags: secOpts.descriptors, audioProfile: bodyProfile, bpm: bodyBpm,
+                  respectCeiling: respectCeiling && rs.pattern !== 'chordjack',
+                  range: { lo: sec.t0, hi: sec.t1 },
+                });
+                p.map = keepRange(p.map, sec.t0, sec.t1);
+                return p;
+              },
               log: pushLog, cancelled: () => sj.state === 'cancelled', analyze: () => audioAnalysis(audioPath),
               extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
             });
@@ -740,12 +771,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
             let secMap = adv.shape(post.map, all.map((p) => p.map));
             const fin = adv.refine(secMap);
             if (fin) secMap = fin.map;
-            const constrained = enforceSectionConstraints(secMap, sec, sec.constraints);
+            const constrained = enforceSectionConstraints(secMap, { ...sec, pattern: rs.pattern, stars: secStars }, rs.constraints, { accent: sectionAccent });
             secMap = constrained.map;
             slices.set(sec.id, secMap);
-            const inSlice = secMap.notes.filter((n) => n.time >= sec.t0 - 2 && n.time < sec.t1 - 2);
-            const sliceSr = inSlice.length >= 4 ? starRating({ ...cloneBeatmap(secMap), notes: inSlice }).stars : 0;
-            sectionSummary.push({ id: sec.id, name: sec.name, t0: sec.t0, t1: sec.t1, notes: inSlice.length, stars: +sliceSr.toFixed(2) });
+            sectionSummary.push({ id: sec.id, name: sec.name, t0: sec.t0, t1: sec.t1, target: rs.stars, requested: rs.requestedStars, ...measureSection(secMap, sec.t0, sec.t1) });
           }
           if (isCancelled()) return;
           const stitched = stitchSections(baseMap, slices, sections, { keepBaseOutsideSections: !!onlyId });
@@ -765,15 +794,18 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         return sendJson(res, 200, { id: sj.id });
       }
 
-      let target = Number(body.stars ?? 3.5);
-      if (bodyProfile && respectCeiling) {
-        const sc = estimateSongCeiling(bodyProfile, bodyBpm ?? 140, keys);
-        if (target > sc.recommendedMaxSr) target = sc.recommendedMaxSr;
-      }
+      const advWhole = normalizeAdvanced(body.advanced);
+      const resolvedWhole = resolveGenerationParams({
+        engine: 'ai', keys, stars: Number(body.stars ?? 3.5), tolerance: Number(body.tolerance) || 0.1, respectCeiling,
+        ceiling: bodyProfile ? estimateSongCeiling(bodyProfile, bodyBpm ?? 140, keys) : null,
+        tags: Array.isArray(body.tags) ? body.tags : [], avoid: Array.isArray(body.avoid) ? body.avoid : [],
+        advanced: advWhole, forcePatterns: advWhole.patterns.force,
+      });
+      const target = resolvedWhole.stars;
       const opts: AiOptions = {
         audioPath, keys, stars: rebirthToOfficial(target, Number(body.ln ?? 0.1)), holdNoteRatio: Number(body.ln ?? 0.1), scrollSpeedRatio: Number(body.sv ?? 0),
-        descriptors: Array.isArray(body.tags) ? body.tags : undefined, negativeDescriptors: Array.isArray(body.avoid) && body.avoid.length ? body.avoid : undefined,
-        year: Number(body.year ?? 2023), cfgScale: Number(body.cfg ?? 1), seed: body.seed !== undefined ? Number(body.seed) : undefined,
+        descriptors: resolvedWhole.tags.length ? resolvedWhole.tags : undefined, negativeDescriptors: resolvedWhole.avoid.length ? resolvedWhole.avoid : undefined,
+        year: Number(body.year ?? 2023), cfgScale: resolvedWhole.cfgScale, seed: body.seed !== undefined ? Number(body.seed) : undefined,
         timingOsuText: typeof body.timingOsu === 'string' ? body.timingOsu : undefined,
         startTime: body.start !== undefined && body.start !== null ? Number(body.start) : undefined,
         endTime: body.end !== undefined && body.end !== null ? Number(body.end) : undefined,
@@ -789,20 +821,25 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         timeshiftBias: body.timeshiftBias !== undefined ? Number(body.timeshiftBias) : undefined,
       };
       opts.stars = modelStars(keys, opts.stars!, !!opts.mapperId);
-      // style/dump (notes on nearly every sound) only when overmapping is allowed
-      if (respectCeiling && opts.descriptors?.includes('style/dump')) {
-        opts.descriptors = opts.descriptors.filter((t) => t !== 'style/dump');
-        opts.negativeDescriptors = [...new Set([...(opts.negativeDescriptors ?? []), 'style/dump'])];
-      }
+      // style/dump (notes on nearly every sound) only when overmapping is allowed: resolveGenerationParams moved it to avoid
       const sj: ServerJob = { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now() };
       currentJob = sj;
       const pushLog = (line: string) => { sj.log.push(line); if (sj.log.length > 200) sj.log.shift(); };
+      sj.issues = [...resolvedWhole.issues];
+      for (const iss of resolvedWhole.issues) pushLog(formatIssue(iss));
       const candidates = Math.max(1, Math.min(6, Math.round(Number(body.candidates) || 1)));
       const range = opts.startTime !== undefined || opts.endTime !== undefined ? { lo: opts.startTime ?? 0, hi: opts.endTime ?? Infinity } : undefined;
       const adv = advancedSession(body.advanced, {
         audio: () => advancedAudio(audioPath), sections: bodyProfile?.sections, stars: target, log: pushLog, range,
       });
       adv.patch(opts);
+      {
+        // explicit cfg: Advanced Settings first, then the legacy editor panel's slider (body.cfg)
+        const requested = advWhole.model.cfgScale ?? (body.cfg !== undefined && body.cfg !== null && body.cfg !== '' ? Number(body.cfg) : undefined);
+        const cfgR = resolveCfgScale({ positive: opts.descriptors, negative: opts.negativeDescriptors, requested });
+        opts.cfgScale = cfgR.cfg;
+        for (const iss of cfgR.issues) { if (!sj.issues!.some((x) => x.code === iss.code)) sj.issues!.push(iss); pushLog(formatIssue(iss)); }
+      }
       aiBestOf(candidates, opts, target, {
         start: (o) => { const j = runMapperatorinator(o, pushLog, inst); sj.job = j; return j; },
         post: (text) => postprocessAiMap(text, {
@@ -817,10 +854,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         post.map = adv.shape(post.map, all.map((p) => p.map));
         sj.stars = starRating(post.map).stars;
         if (body.fit && !range && Math.abs(sj.stars - target) > fitTol) {
-          const f = fitDifficulty(post.map, target, { seed: opts.seed, loudness: loudnessFromAudio(audioPath, post.map) });
+          // aim at the near edge of the tolerance band and never rewrite most of the model's chart
+          const f = guardedFitDifficulty(post.map, target, { tolerance: fitTol, startStars: sj.stars, seed: opts.seed, loudness: loudnessFromAudio(audioPath, post.map) });
           sj.fitFrom = sj.stars;
+          sj.fitPartial = f.partial;
           post.map = f.map;
           sj.stars = f.stars;
+          pushLog(`star fit: ${f.startStars.toFixed(2)} -> ${f.stars.toFixed(2)} (aim ${f.aim.toFixed(2)}, +${f.added}/-${f.removed} notes${f.partial ? ', limited to keep the model\'s rhythm' : ''})`);
         }
         // Advanced Settings' edits have the last word (after the star fit, so it does not undo them)
         const fin = adv.refine(post.map);
@@ -828,7 +868,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         if (body.sectionConstraints) {
           const rLo = range?.lo ?? 0;
           const rHi = range?.hi ?? (bodyProfile?.durationMs ?? 1e9);
-          post.map = enforceSectionConstraints(post.map, { t0: rLo, t1: rHi, stars: target }, body.sectionConstraints as SectionConstraints).map;
+          post.map = enforceSectionConstraints(post.map, { t0: rLo, t1: rHi, stars: target }, body.sectionConstraints as SectionConstraints, { accent: accentFromProfile(bodyProfile) }).map;
           sj.stars = starRating(post.map).stars;
         }
         sj.osu = writeOsu(post.map);
@@ -853,7 +893,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       }
       return sendJson(res, 200, {
         state: sj.state, seconds: Math.round((Date.now() - sj.started) / 1000), log: sj.log.slice(-12),
-        osu: sj.osu, styleCheck: sj.styleCheck, removedOverlaps: sj.removedOverlaps, stars: sj.stars, fitFrom: sj.fitFrom, candidates: sj.candidates, advanced: sj.advanced, seamFixes: sj.seamFixes, sectionSummary: sj.sectionSummary, error: sj.error,
+        osu: sj.osu, styleCheck: sj.styleCheck, removedOverlaps: sj.removedOverlaps, stars: sj.stars, fitFrom: sj.fitFrom, fitPartial: sj.fitPartial, candidates: sj.candidates, advanced: sj.advanced, seamFixes: sj.seamFixes, sectionSummary: sj.sectionSummary, issues: sj.issues, error: sj.error,
       });
     }
     return sendJson(res, 404, { error: 'unknown endpoint' });
@@ -1148,7 +1188,8 @@ async function runAi(input: string, a: Args) {
     audioPath: input, keys,
     stars: num(a, 'model-stars') ?? rebirthToOfficial(reqRebirth, num(a, 'ln', 0.1)), holdNoteRatio: num(a, 'ln', 0.1), scrollSpeedRatio: num(a, 'sv', 0),
     descriptors: list('tags'), negativeDescriptors: list('avoid'), year: num(a, 'year', 2023),
-    cfgScale: num(a, 'cfg', list('tags')?.length ? 1.5 : 1), seed: num(a, 'seed'),
+    // cfg_scale is resolved from the tags actually sent, right before the model runs (resolveCfgScale)
+    cfgScale: 1, seed: num(a, 'seed'),
     startTime: num(a, 'start'), endTime: num(a, 'end'), device: (a.device as string) ?? 'auto',
     loraPath: a.lora === 'none' ? undefined : typeof a.lora === 'string' ? resolveLora(a.lora)
       : (() => { const d = defaultLora(keys, listLoras().map((l) => l.name)); return d ? resolveLora(d) : undefined; })(),
@@ -1221,7 +1262,6 @@ async function runAi(input: string, a: Args) {
     }
     if (!opts.descriptors?.length && derived.tags.length) {
       opts.descriptors = derived.tags;
-      if (!a.cfg) opts.cfgScale = 1.5;
     }
     if (a.ln === undefined && derived.constraints.lnRatio !== undefined) opts.holdNoteRatio = derived.constraints.lnRatio;
     if (!opts.mapperId && derived.mapperId) opts.mapperId = derived.mapperId;
@@ -1252,9 +1292,17 @@ async function runAi(input: string, a: Args) {
     const baseMap = typeof a.base === 'string' && existsSync(a.base)
       ? loadMap(a.base)
       : opts.timingOsuText ? parseOsu(opts.timingOsuText) : createBeatmap({ keys, bpm: aiBpm, offset: 0, title: opts.title, artist: opts.artist, audioFilename: basename(input) });
-    const toRun = regenIdx !== undefined ? [plan[regenIdx - 1]].filter(Boolean) : plan.filter((s) => s.enabled !== false);
+    const toRun = (regenIdx !== undefined ? [plan[regenIdx - 1]].filter(Boolean) : plan.filter((s) => s.enabled !== false))
+      .map((s) => ({ ...s, constraints: Object.keys(cliConstraints).length || s.constraints ? { ...cliConstraints, ...(s.constraints ?? {}) } : undefined }));
     if (!toRun.length) die('no sections selected to generate');
     console.log(`part-by-part AI generation: ${toRun.length} of ${plan.length} section(s)`);
+    const resolved = resolveGenerationParams({
+      engine: 'ai', keys, stars: target, tolerance: num(a, 'tol') ?? num(a, 'tolerance') ?? 0.15, respectCeiling: !a['allow-overmap'],
+      ceiling: aiAudioProfile ? estimateSongCeiling(aiAudioProfile, aiBpm, keys) : null,
+      tags: opts.descriptors ?? [], avoid: opts.negativeDescriptors ?? [], sections: toRun, sectionsInheritTags: true,
+    });
+    for (const iss of resolved.issues) console.log(`  ${formatIssue(iss)}`);
+    const accent = combineAccents(accentFromCues(cues?.cues), accentFromProfile(aiAudioProfile));
     const slices = new Map<string, Beatmap>();
     let job: AiJob | undefined;
     process.on('SIGINT', () => { job?.cancel(); process.exit(130); });
@@ -1266,32 +1314,37 @@ async function runAi(input: string, a: Args) {
         slices.set(sec.id, empty);
         continue;
       }
-      const preset = getSectionPattern(sec.pattern);
-      const secTags = [...new Set([...preset.aiTags, ...(sec.tags ?? []), ...(opts.descriptors ?? [])])];
-      const secAvoid = [...new Set([...preset.avoidTags, ...(sec.avoid ?? []), ...(opts.negativeDescriptors ?? [])])].filter((t) => !secTags.includes(t));
-      const secLn = sec.constraints?.lnRatio ?? preset.defaultLnRatio;
+      const rs = resolved.sections[i];
+      const win = sectionInferenceWindow(sec.t0, sec.t1, durMs);
       const secOpts: AiOptions = {
         ...opts,
-        stars: modelStars(keys, rebirthToOfficial(sec.stars || target, secLn), !!opts.mapperId),
-        holdNoteRatio: secLn,
-        descriptors: secTags.length ? secTags : undefined,
-        negativeDescriptors: secAvoid.length ? secAvoid : undefined,
-        cfgScale: secTags.length ? Math.max(1.5, opts.cfgScale ?? 1.5) : 1,
-        startTime: sec.t0,
-        endTime: sec.t1,
+        stars: modelStars(keys, rebirthToOfficial(rs.stars, rs.lnRatio), !!opts.mapperId),
+        holdNoteRatio: rs.lnRatio,
+        descriptors: rs.tags.length ? rs.tags : undefined,
+        negativeDescriptors: rs.avoid.length ? rs.avoid : undefined,
+        startTime: win.start,
+        endTime: win.end,
       };
-      const { best: post } = await aiBestOf(1, secOpts, sec.stars || target, {
+      const cfgR = resolveCfgScale({ positive: secOpts.descriptors, negative: secOpts.negativeDescriptors, requested: num(a, 'cfg') });
+      secOpts.cfgScale = cfgR.cfg;
+      for (const iss of cfgR.issues) console.log(`    ${formatIssue(iss)}`);
+      const { best: post } = await aiBestOf(1, secOpts, rs.stars, {
         start: (o) => { job = runMapperatorinator(o, () => {}, install); return job; },
-        post: (text) => postprocessAiMap(text, {
-          keys, stars: +(sec.stars || target).toFixed(1), audioFilename: basename(input), title: opts.title, artist: opts.artist,
-          requestedTags: secOpts.descriptors, audioProfile: aiAudioProfile, bpm: aiBpm,
-          respectCeiling: !a['allow-overmap'], range: { lo: sec.t0, hi: sec.t1 },
-        }),
+        post: (text) => {
+          const p = postprocessAiMap(text, {
+            keys, stars: +rs.stars.toFixed(1), audioFilename: basename(input), title: opts.title, artist: opts.artist,
+            requestedTags: secOpts.descriptors, audioProfile: aiAudioProfile, bpm: aiBpm,
+            respectCeiling: !a['allow-overmap'], range: { lo: sec.t0, hi: sec.t1 },
+          });
+          p.map = keepRange(p.map, sec.t0, sec.t1);
+          return p;
+        },
         log: () => {}, analyze: () => audioAnalysis(input),
       }).catch((e: Error) => die(e.message));
-      const mergedConstraints: SectionConstraints = { ...cliConstraints, ...(sec.constraints ?? {}) };
-      const enforced = enforceSectionConstraints(post.map, sec, Object.keys(mergedConstraints).length ? mergedConstraints : undefined);
+      const enforced = enforceSectionConstraints(post.map, { ...sec, pattern: rs.pattern, stars: rs.stars }, rs.constraints, { accent });
       slices.set(sec.id, enforced.map);
+      const got = measureSection(enforced.map, sec.t0, sec.t1);
+      console.log(`      target ★${rs.stars.toFixed(2)} -> ★${got.stars.toFixed(2)} · ${got.nps} NPS · LN ${Math.round(got.lnShare * 100)}% · chords ≤${got.maxChord}`);
     }
     const stitched = stitchSections(baseMap, slices, plan, { keepBaseOutsideSections: regenIdx !== undefined });
     console.log(`stitched ${plan.length} sections: ${stitched.map.notes.length} notes, ${starRating(stitched.map).stars.toFixed(2)}★ (seam trims: ${stitched.seamFixes.lnsTrimmed} LNs, ${stitched.seamFixes.overlapsRemoved} overlaps, ${stitched.seamFixes.seamJacksMoved} seam jacks)`);
@@ -1322,7 +1375,23 @@ async function runAi(input: string, a: Args) {
     audio: () => advancedAudio(input), sections: aiAudioProfile?.sections, stars: target, log: (l) => console.log(l),
     range: opts.startTime !== undefined || opts.endTime !== undefined ? { lo: opts.startTime ?? 0, hi: opts.endTime ?? Infinity } : undefined,
   });
+  {
+    const resolvedCli = resolveGenerationParams({
+      engine: 'ai', keys, stars: target, tolerance: num(a, 'tol') ?? num(a, 'tolerance') ?? 0.25,
+      respectCeiling: !a['allow-overmap'], ceiling: a['fit-ceiling'] && aiAudioProfile ? estimateSongCeiling(aiAudioProfile, aiBpm, keys) : null,
+      tags: opts.descriptors ?? [], avoid: opts.negativeDescriptors ?? [], advanced: normalizeAdvanced(advRaw),
+    });
+    opts.descriptors = resolvedCli.tags.length ? resolvedCli.tags : undefined;
+    opts.negativeDescriptors = resolvedCli.avoid.length ? resolvedCli.avoid : undefined;
+    for (const iss of resolvedCli.issues) console.log(formatIssue(iss));
+  }
   adv.patch(opts);
+  {
+    const cfgR = resolveCfgScale({ positive: opts.descriptors, negative: opts.negativeDescriptors, requested: adv.settings.model.cfgScale ?? num(a, 'cfg') });
+    opts.cfgScale = cfgR.cfg;
+    for (const iss of cfgR.issues) console.log(formatIssue(iss));
+    console.log(`cfg_scale ${opts.cfgScale} (${opts.descriptors?.length ?? 0} asked-for, ${opts.negativeDescriptors?.length ?? 0} avoided tags)`);
+  }
   const { best: post, scores, picked, all } = await aiBestOf(candidates, opts, target, {
     start: (o) => { job = runMapperatorinator(o, onLine, install); return job; },
     post: (text) => postprocessAiMap(text, {
@@ -1352,8 +1421,8 @@ async function runAi(input: string, a: Args) {
   const cliFitTol = Math.max(0.20, num(a, 'tol') ?? num(a, 'tolerance') ?? 0.25);
   const hasRange = opts.startTime !== undefined || opts.endTime !== undefined;
   if (a.fit && !hasRange && Math.abs(got - target) > cliFitTol) {
-    const f = fitDifficulty(post.map, target, { seed: num(a, 'seed'), loudness: loudnessFromAudio(input, post.map) });
-    console.log(`  --fit: ${f.stars.toFixed(2)} stars${f.removed ? ` (removed ${f.removed} notes)` : ''}${f.added ? ` (added ${f.added} notes)` : ''}${f.reached ? '' : ' — closest clean result'}`);
+    const f = guardedFitDifficulty(post.map, target, { tolerance: cliFitTol, startStars: got, seed: num(a, 'seed'), loudness: loudnessFromAudio(input, post.map) });
+    console.log(`  --fit: ${f.stars.toFixed(2)} stars (aimed at ${f.aim.toFixed(2)}, the near edge of ±${cliFitTol})${f.removed ? ` (removed ${f.removed} notes)` : ''}${f.added ? ` (added ${f.added} notes)` : ''}${f.partial ? ' — limited so most of the model\'s rhythm stays' : f.reached ? '' : ' — closest clean result'}`);
     post.map = f.map;
   }
   // Advanced Settings' edits have the last word (after the star fit, so it does not undo them)
@@ -1370,7 +1439,7 @@ async function runAi(input: string, a: Args) {
   if (Object.keys(cliConstraints).length > 0) {
     const rLo = opts.startTime ?? 0;
     const rHi = opts.endTime ?? (aiAudioProfile?.durationMs ?? 1e9);
-    const enforced = enforceSectionConstraints(post.map, { t0: rLo, t1: rHi, stars: target }, cliConstraints);
+    const enforced = enforceSectionConstraints(post.map, { t0: rLo, t1: rHi, stars: target }, cliConstraints, { accent: accentFromProfile(aiAudioProfile) });
     post.map = enforced.map;
     const er = enforced.report;
     console.log(`strict constraints: +${er.notesAddedForMinNps} min-NPS, -${er.notesTrimmedForMaxNps} max-NPS, -${er.chordNotesTrimmed}/+${er.chordNotesAdded} chords, ${er.jacksMoved} jacks moved`);

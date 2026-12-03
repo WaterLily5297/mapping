@@ -58,7 +58,7 @@ const download = async (selector: string) => {
   return Buffer.concat(chunks).toString();
 };
 const playing = async () => {
-  await page.waitForFunction(() => document.querySelector('#play')!.textContent === '❚❚');
+  await page.waitForFunction(() => (document.querySelector('#play') as HTMLElement).dataset.state === 'playing');
   await page.click('#play');
 };
 try {

@@ -191,7 +191,7 @@ for (const keys of KEYS) {
   const stemGroup = (await page.$$eval('#src-events > *', (els) => els.map((e) => (e.classList.contains('src-group') ? e.textContent : '')))).findIndex((t) => /^vocals.*stem/.test(t));
   const stemRow = (k) => `#src-events > * >> nth=${stemGroup + 1 + k}`;
   await page.click(`${stemRow(0)} >> button:text-is("Accept")`);
-  check((await page.$$('#src-notes .src-an')).length === 1 && /✓ accepted/.test(await page.textContent(`${stemRow(0)} >> .grow`)), 'Accept makes an annotation; the finding shows as accepted');
+  check((await page.$$('#src-notes .src-an')).length === 1 && /\baccepted\b/.test(await page.textContent(`${stemRow(0)} >> .grow`)) && (await page.$$(`${stemRow(0)} >> .grow .accepted svg`)).length === 1, 'Accept makes an annotation; the finding shows as accepted');
   await page.click(`${stemRow(1)} >> .grow`); // seeks to the second line's start
   await page.click('#src-notes .src-an >> nth=0 >> button:text-is("End = now")');
   const corrected = await page.textContent('#src-notes .src-an >> nth=0 >> .grow');

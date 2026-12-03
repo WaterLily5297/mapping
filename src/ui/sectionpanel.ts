@@ -9,10 +9,13 @@
 import { unzipSync, strFromU8 } from 'fflate';
 import {
   SECTION_PATTERNS, getSectionPattern, buildPatternExample, analyzeReferenceChart, settingsFromReference,
-  planSections, splitSection, mergeWithNext, updateSectionRange, addManualSection,
+  planSections, splitSection, mergeWithNext, updateSectionRange, addManualSection, moveBoundary,
   fmtSectionTime, parseSectionTime,
-  type SectionSpec, type SectionPatternId, type ReferenceChartProfile,
+  type SectionSpec, type SectionPatternId, type ReferenceChartProfile, type SectionActuals,
 } from '../ai/sections';
+import { resolveSection, STAGE_LABEL, type ParamIssue, type ResolvedSection } from '../ai/resolve';
+import { patternPreviewSvg, handSplitSvg, sectionTimelineSvg, targetVsActualSvg, timeAtX, isCoop, type TargetRow } from './svgviz';
+import { icon, setButtonIcon } from './icons';
 import { rebirthToMsd } from '../analysis/msd';
 import type { AudioProfile } from '../automap/audiofeatures';
 import type { SongCeilingProfile } from '../automap/songceiling';
@@ -28,6 +31,8 @@ export interface SectionPanelDeps {
   getBreaks: () => readonly { t0: number; t1: number }[];
   getSongCeiling: () => SongCeilingProfile | null;
   isRespectCeiling: () => boolean;
+  /** ± tolerance of the star target */
+  getTolerance?: () => number;
   seek: (ms: number) => void;
   hasGeneratedChart: () => boolean;
   onRegenerateOne: (sectionId: string) => void;
@@ -40,8 +45,14 @@ export interface SectionPanelApi {
   getSections: () => SectionSpec[];
   rebuildFromAudio: () => void;
   refreshPreview: () => void;
-  updateGeneratedStats: (stats?: { id: string; notes: number; stars: number }[]) => void;
+  updateGeneratedStats: (stats?: GeneratedSectionStat[]) => void;
+  /** every section's resolved settings (what will actually be generated) and the issues found */
+  resolved: () => ResolvedSection[];
+  /** move the timeline's playhead (cheap; call every frame) */
+  tick: (ms: number) => void;
 }
+
+export type GeneratedSectionStat = { id: string; notes: number; stars: number; target?: number; requested?: number } & Partial<SectionActuals>;
 
 const MOOD_DOT: Record<SectionSpec['mood'], string> = {
   Calm: '#38bdf8',
@@ -53,81 +64,10 @@ const MOOD_DOT: Record<SectionSpec['mood'], string> = {
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
-/** Draw a crisp miniature 1K–18K playfield example of a pattern onto a HiDPI canvas. */
-function drawPatternPreview(canvas: HTMLCanvasElement, pattern: SectionPatternId, keys: number) {
-  const dpr = window.devicePixelRatio || 1;
-  const W = canvas.clientWidth || 152;
-  const H = canvas.clientHeight || 110;
-  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
-    canvas.width = Math.round(W * dpr);
-    canvas.height = Math.round(H * dpr);
-  }
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = '#0e1118';
-  ctx.fillRect(0, 0, W, H);
-
-  const K = Math.max(1, Math.min(18, Math.round(keys)));
-  const padX = 6;
-  const playW = W - padX * 2;
-  const colW = playW / K;
-  const notes = buildPatternExample(pattern, K);
-
-  // Lane dividers & subtle 4-hand coop center divider for 11K..18K
-  for (let c = 0; c <= K; c++) {
-    const x = padX + c * colW;
-    ctx.strokeStyle = K > 10 && c === Math.floor(K / 2) ? 'rgba(255, 95, 168, 0.55)' : 'rgba(255,255,255,0.08)';
-    ctx.lineWidth = K > 10 && c === Math.floor(K / 2) ? 1.5 : 1;
-    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
-  }
-  // Beat grid lines
-  ctx.strokeStyle = 'rgba(255,255,255,0.07)';
-  ctx.lineWidth = 1;
-  for (let b = 1; b <= 4; b++) {
-    const y = H - (b / 4.5) * (H - 14) - 8;
-    ctx.beginPath(); ctx.moveTo(padX, y); ctx.lineTo(W - padX, y); ctx.stroke();
-  }
-
-  if (!notes.length) {
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
-    ctx.font = '600 10px Inter, system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('BREAK / REST (0 notes)', W / 2, H / 2 + 3);
-    return;
-  }
-
-  const tMin = 200;
-  const tSpan = 3200; // 8 beats at 150 BPM
-  const yOf = (t: number) => H - 10 - ((t - tMin) / tSpan) * (H - 18);
-  const noteColor = (col: number) => {
-    if (K % 2 === 1 && col === Math.floor(K / 2)) return '#fbbf24';
-    const local = K > 10 ? col % Math.floor(K / 2) : col;
-    return local % 2 === 0 ? '#60a5fa' : '#f472b6';
-  };
-
-  // Draw LN bodies first
-  for (const n of notes) {
-    if (n.endTime === undefined) continue;
-    const x = padX + n.column * colW + Math.max(1, colW * 0.14);
-    const w = Math.max(2, colW - Math.max(2, colW * 0.28));
-    const y0 = yOf(n.time);
-    const y1 = yOf(n.endTime);
-    ctx.fillStyle = 'rgba(203, 213, 225, 0.35)';
-    ctx.fillRect(x, Math.min(y0, y1), w, Math.max(2, Math.abs(y0 - y1)));
-  }
-  // Draw note heads
-  const headH = Math.max(3, Math.min(5.5, colW * 0.32));
-  for (const n of notes) {
-    const x = padX + n.column * colW + Math.max(1, colW * 0.08);
-    const w = Math.max(2.5, colW - Math.max(2, colW * 0.16));
-    const y = yOf(n.time);
-    ctx.fillStyle = noteColor(n.column);
-    ctx.fillRect(x, y - headH / 2, w, headH);
-  }
-  // Judgement line
-  ctx.fillStyle = 'rgba(255, 95, 168, 0.7)';
-  ctx.fillRect(padX, H - 7, playW, 2);
+/** issues as a compact list: icon, message, what was done, where in the pipeline */
+export function issuesHtml(issues: readonly ParamIssue[]): string {
+  const esc = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  return issues.map((i) => `<div class="issue issue-${i.severity}">${icon(i.severity === 'warn' ? 'alert' : 'info')}<div><b>${esc(i.message)}</b> <span>${esc(i.resolution)}</span> <em class="stage stage-${i.stage}">${esc(STAGE_LABEL[i.stage])}</em></div></div>`).join('');
 }
 
 export function initSectionPanel(deps: SectionPanelDeps): SectionPanelApi {
@@ -135,14 +75,28 @@ export function initSectionPanel(deps: SectionPanelDeps): SectionPanelApi {
   let sections: SectionSpec[] = [];
   let selectedId: string | null = null;
   let loadedRef: ReferenceChartProfile | null = null;
-  const generatedStats = new Map<string, { notes: number; stars: number }>();
+  const generatedStats = new Map<string, GeneratedSectionStat>();
+  let resolvedCache: { key: string; list: ResolvedSection[] } | null = null;
+  const resolveAll = (): ResolvedSection[] => {
+    const ceiling = deps.getSongCeiling();
+    const key = JSON.stringify([sections, deps.getKeys(), deps.getStars(), deps.isRespectCeiling(), deps.getTolerance?.() ?? 0.1, ceiling?.recommendedMaxSr ?? null]);
+    if (resolvedCache?.key === key) return resolvedCache.list;
+    const list = sections.map((s) => resolveSection(s, {
+      keys: deps.getKeys(), defaultStars: deps.getStars(), tolerance: deps.getTolerance?.() ?? 0.1,
+      respectCeiling: deps.isRespectCeiling(), ceiling,
+    }));
+    resolvedCache = { key, list };
+    return list;
+  };
+  const resolvedOf = (id: string) => resolveAll().find((r) => r.id === id);
 
   const panel = $('st-sections-panel');
   const modeWrap = $('st-gen-mode');
   const listEl = $('st-sec-list');
   const edEl = $('st-sec-editor');
   const patSel = $<HTMLSelectElement>('st-sec-pattern');
-  const previewCanvas = $<HTMLCanvasElement>('st-sec-preview');
+  const previewBox = $('st-sec-preview');
+  const timelineEl = $('st-sec-timeline');
 
   // Populate pattern select once
   patSel.replaceChildren(...SECTION_PATTERNS.map((p) => {
@@ -175,7 +129,30 @@ export function initSectionPanel(deps: SectionPanelDeps): SectionPanelApi {
     if (!sec) return;
     const preset = getSectionPattern(sec.pattern);
     $('st-sec-pat-desc').textContent = preset.summary;
-    drawPatternPreview(previewCanvas, sec.pattern, deps.getKeys());
+    const K = deps.getKeys();
+    previewBox.innerHTML = patternPreviewSvg(buildPatternExample(sec.pattern, K), K, { tMin: 200, tSpan: 3200, beatMs: 400, title: `${preset.label} in ${K}K` });
+    $('st-sec-hands').innerHTML = `${handSplitSvg(K)}<span class="hint">${K}K · ${isCoop(K) ? '4-hand co-op (2 players)' : K === 1 ? 'one hand' : 'two hands'}</span>`;
+  };
+
+  const renderIssuesAndResult = (sec: SectionSpec) => {
+    const rs = resolvedOf(sec.id);
+    const box = $('st-sec-issues');
+    const issues = rs?.issues ?? [];
+    box.hidden = !issues.length;
+    box.innerHTML = issues.length ? issuesHtml(issues) : '';
+    const tva = $('st-sec-tva');
+    const st = generatedStats.get(sec.id);
+    if (!st || sec.isBreak || !rs) { tva.hidden = true; tva.innerHTML = ''; return; }
+    const tol = deps.getTolerance?.() ?? 0.1;
+    const c = rs.constraints ?? {};
+    const rows: TargetRow[] = [
+      { label: 'Stars', actual: st.stars, target: rs.stars, lo: rs.stars - Math.max(tol, 0.15), hi: rs.stars + Math.max(tol, 0.15), min: 0, max: Math.max(rs.stars, st.stars) * 1.3 + 0.5, unit: '★' },
+    ];
+    if (st.nps !== undefined) rows.push({ label: 'NPS', actual: st.nps, lo: c.minNps, hi: c.maxNps, min: 0, max: Math.max(st.nps, c.maxNps ?? 0, c.minNps ?? 0, 4) * 1.25, digits: 1 });
+    if (st.lnShare !== undefined) rows.push({ label: 'LN %', actual: st.lnShare * 100, target: rs.lnRatio * 100, lo: Math.max(0, rs.lnRatio * 100 - 15), hi: Math.min(100, rs.lnRatio * 100 + 15), min: 0, max: 100, digits: 0, unit: '%' });
+    if (st.maxChord !== undefined) rows.push({ label: 'Max chord', actual: st.maxChord, lo: c.minChord, hi: c.maxChord, min: 0, max: deps.getKeys(), digits: 0 });
+    tva.hidden = false;
+    tva.innerHTML = `<div class="tva-head">${icon('target')}Target vs result <span class="hint">${st.notes} notes</span></div>${targetVsActualSvg(rows, { width: 320 })}`;
   };
 
   const renderEditor = () => {
@@ -206,7 +183,66 @@ export function initSectionPanel(deps: SectionPanelDeps): SectionPanelApi {
     const regenBtn = $<HTMLButtonElement>('st-sec-regen-one');
     regenBtn.disabled = !deps.hasGeneratedChart();
     renderPreview();
+    renderIssuesAndResult(sec);
   };
+
+  // ------------------------------------------------------------ timeline (SVG)
+  let playheadMs = 0;
+  const renderTimeline = () => {
+    const dur = deps.getDurationMs();
+    if (!sections.length || !(dur > 0)) { timelineEl.innerHTML = ''; return; }
+    const res = resolveAll();
+    timelineEl.innerHTML = sectionTimelineSvg(sections.map((s, i) => ({
+      id: s.id, t0: s.t0, t1: s.t1, mood: s.mood, isBreak: s.isBreak, label: s.name, stars: s.stars,
+      issue: res[i]?.issues.some((x) => x.severity === 'warn') ? 'warn' : res[i]?.issues.length ? 'info' : undefined,
+    })), dur, { width: Math.max(240, Math.round(timelineEl.clientWidth || 600)), height: 40, selectedId, playheadMs });
+  };
+  let drag: { index: number; svg: SVGSVGElement } | null = null;
+  const svgX = (svg: SVGSVGElement, clientX: number) => {
+    const r = svg.getBoundingClientRect();
+    return ((clientX - r.left) / Math.max(1, r.width)) * svg.viewBox.baseVal.width;
+  };
+  timelineEl.addEventListener('pointerdown', (e) => {
+    const h = (e.target as Element).closest('[data-boundary]');
+    const svg = timelineEl.querySelector('svg');
+    if (!h || !svg) return;
+    drag = { index: Number(h.getAttribute('data-boundary')), svg };
+    timelineEl.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  timelineEl.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const t = timeAtX(svgX(drag.svg, e.clientX), drag.svg.viewBox.baseVal.width, deps.getDurationMs());
+    sections = moveBoundary(sections, drag.index, t);
+    renderTimeline();
+    drag.svg = timelineEl.querySelector('svg')!;
+  });
+  const endDrag = () => { if (drag) { drag = null; renderAll(); deps.onChanged(); } };
+  timelineEl.addEventListener('pointerup', endDrag);
+  timelineEl.addEventListener('pointercancel', endDrag);
+  timelineEl.addEventListener('click', (e) => {
+    const g = (e.target as Element).closest('[data-sec]');
+    if (g) { selectedId = g.getAttribute('data-sec'); renderAll(); }
+  });
+  timelineEl.addEventListener('dblclick', (e) => {
+    const svg = timelineEl.querySelector('svg');
+    if (svg) deps.seek(timeAtX(svgX(svg, e.clientX), svg.viewBox.baseVal.width, deps.getDurationMs()));
+  });
+  timelineEl.addEventListener('keydown', (e) => {
+    const h = (e.target as Element).closest('[data-boundary]');
+    if (h && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      const i = Number(h.getAttribute('data-boundary'));
+      const beat = 60000 / Math.max(30, deps.getBpm() || 140);
+      sections = moveBoundary(sections, i, sections[i].t1 + (e.key === 'ArrowLeft' ? -beat : beat));
+      renderAll(); deps.onChanged();
+      (timelineEl.querySelector(`[data-boundary="${i}"]`) as HTMLElement | null)?.focus();
+      e.preventDefault();
+      return;
+    }
+    const g = (e.target as Element).closest('[data-sec]');
+    if (g && (e.key === 'Enter' || e.key === ' ')) { selectedId = g.getAttribute('data-sec'); renderAll(); e.preventDefault(); }
+  });
+  window.addEventListener('resize', () => { if (partMode) renderTimeline(); });
 
   const renderList = () => {
     listEl.replaceChildren();
@@ -237,23 +273,34 @@ export function initSectionPanel(deps: SectionPanelDeps): SectionPanelApi {
       const pat = getSectionPattern(sec.pattern);
       const c = sec.constraints ?? {};
       const stat = generatedStats.get(sec.id);
+      const rs = resolvedOf(sec.id);
+      const esc = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+      const star = icon('star', { cls: 'star-ic' });
       const bits = [
-        sec.isBreak ? 'Break (0 notes)' : `★${sec.stars.toFixed(1)} · ${pat.shortLabel}`,
+        sec.isBreak ? 'Break (0 notes)' : `${star}${sec.stars.toFixed(1)}${rs && Math.abs(rs.stars - sec.stars) >= 0.05 ? ` ${icon('arrow-right', { cls: 'ic-inline' })}${rs.stars.toFixed(1)}` : ''} · ${esc(pat.shortLabel)}`,
         c.minNps !== undefined || c.maxNps !== undefined ? `NPS ${c.minNps ?? '–'}..${c.maxNps ?? '–'}` : '',
         c.maxChord !== undefined ? `C≤${c.maxChord}` : '',
-        stat ? `→ ${stat.notes}n (${stat.stars.toFixed(1)}★)` : '',
+        stat ? `<span class="sec-got">${icon('check', { cls: 'ic-inline' })}${stat.notes}n ${star}${stat.stars.toFixed(1)}</span>` : '',
       ].filter(Boolean);
-      meta.textContent = bits.join(' · ');
+      meta.innerHTML = bits.join(' · ');
       info.append(top, meta);
+      if (rs?.issues.length) {
+        const warn = rs.issues.some((x) => x.severity === 'warn');
+        const badge = document.createElement('span');
+        badge.className = `sec-issue-badge ${warn ? 'warn' : 'info'}`;
+        badge.innerHTML = `${icon(warn ? 'alert' : 'info')}${rs.issues.length}`;
+        badge.title = rs.issues.map((x) => `${x.message} ${x.resolution}`).join('\n');
+        top.append(badge);
+      }
 
       const actions = document.createElement('div');
       actions.className = 'sec-acts';
       const playBtn = document.createElement('button');
-      playBtn.type = 'button'; playBtn.className = 'ghost tiny'; playBtn.textContent = '▶'; playBtn.title = 'Seek to section start';
+      playBtn.type = 'button'; playBtn.className = 'ghost tiny icon-btn'; playBtn.title = 'Seek to section start'; setButtonIcon(playBtn, 'seek');
       playBtn.addEventListener('click', (e) => { e.stopPropagation(); deps.seek(sec.t0); });
 
       const splitBtn = document.createElement('button');
-      splitBtn.type = 'button'; splitBtn.className = 'ghost tiny'; splitBtn.textContent = 'Split'; splitBtn.title = 'Split this section in half';
+      splitBtn.type = 'button'; splitBtn.className = 'ghost tiny'; splitBtn.title = 'Split this section in half'; setButtonIcon(splitBtn, 'split', { label: 'Split' });
       splitBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         sections = splitSection(sections, sec.id, Math.round((sec.t0 + sec.t1) / 2));
@@ -263,7 +310,7 @@ export function initSectionPanel(deps: SectionPanelDeps): SectionPanelApi {
 
       if (idx < sections.length - 1) {
         const mergeBtn = document.createElement('button');
-        mergeBtn.type = 'button'; mergeBtn.className = 'ghost tiny'; mergeBtn.textContent = 'Merge↓'; mergeBtn.title = 'Merge with next section';
+        mergeBtn.type = 'button'; mergeBtn.className = 'ghost tiny'; mergeBtn.title = 'Merge with next section'; setButtonIcon(mergeBtn, 'merge', { label: 'Merge' });
         mergeBtn.addEventListener('click', (e) => {
           e.stopPropagation();
           sections = mergeWithNext(sections, sec.id);
@@ -275,7 +322,7 @@ export function initSectionPanel(deps: SectionPanelDeps): SectionPanelApi {
 
       if (deps.hasGeneratedChart()) {
         const regBtn = document.createElement('button');
-        regBtn.type = 'button'; regBtn.className = 'ghost tiny'; regBtn.textContent = '↻'; regBtn.title = 'Regenerate ONLY this section and stitch into the current chart';
+        regBtn.type = 'button'; regBtn.className = 'ghost tiny icon-btn'; regBtn.title = 'Regenerate ONLY this section and stitch into the current chart'; setButtonIcon(regBtn, 'refresh');
         regBtn.addEventListener('click', (e) => {
           e.stopPropagation();
           selectedId = sec.id;
@@ -298,6 +345,7 @@ export function initSectionPanel(deps: SectionPanelDeps): SectionPanelApi {
     if (!sections.some((s) => s.id === selectedId)) selectedId = sections[0]?.id ?? null;
     renderList();
     renderEditor();
+    renderTimeline();
   };
 
   const rebuildFromAudio = () => {
@@ -460,8 +508,20 @@ export function initSectionPanel(deps: SectionPanelDeps): SectionPanelApi {
     rebuildFromAudio,
     refreshPreview: () => { renderAll(); },
     updateGeneratedStats: (stats) => {
-      if (stats) for (const st of stats) generatedStats.set(st.id, { notes: st.notes, stars: st.stars });
+      if (stats) for (const st of stats) generatedStats.set(st.id, { ...st });
       renderAll();
+    },
+    resolved: () => resolveAll(),
+    tick: (ms) => {
+      if (!partMode || Math.abs(ms - playheadMs) < 30) return;
+      playheadMs = ms;
+      const line = timelineEl.querySelector('.tl-playhead');
+      const svg = timelineEl.querySelector('svg');
+      const dur = deps.getDurationMs();
+      if (line && svg && dur > 0) {
+        const x = ((Math.max(0, Math.min(dur, ms)) / dur) * svg.viewBox.baseVal.width).toFixed(1);
+        line.setAttribute('x1', x); line.setAttribute('x2', x);
+      } else if (svg) renderTimeline();
     },
   };
 }

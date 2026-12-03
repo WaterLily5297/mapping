@@ -33,6 +33,8 @@ import { auditChartMod, applySurgicalModFix, applySafeModFixes, type ModAuditRep
 import { analyzeAudioProfile, type AudioProfile } from '../automap/audiofeatures';
 import { estimateSongCeiling, auditSectionContrast, enforceSectionCeilings, type SongCeilingProfile } from '../automap/songceiling';
 import { bindAudioDashboardSeek, drawAudioDashboard, renderAudioChips, renderAudioSections } from './audiopanel';
+import { setPlayState, setButtonIcon, icon, setStarText } from './icons';
+import { barsSvg, radarSvg } from './svgviz';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const $$ = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)];
@@ -47,7 +49,7 @@ let oszFiles: Record<string, Uint8Array> = {};
 let currentOsuName = '';
 let analysisCache: { key: string; a: Analysis } | null = null;
 
-function status(msg: string) { $('status').textContent = msg; }
+function status(msg: string) { setStarText($('status'), msg); }
 
 function restoreAutosave(): Beatmap | null {
   try {
@@ -206,13 +208,16 @@ $<HTMLInputElement>('volume').addEventListener('input', (e) => audio.setVolume(N
 $<HTMLSelectElement>('divisor').addEventListener('change', (e) => { editor.divisor = Number((e.target as HTMLSelectElement).value); refreshUI(); });
 $$('#modes button').forEach((b) => b.addEventListener('click', () => { editor.mode = b.dataset.mode as typeof editor.mode; refreshUI(); }));
 $('live').addEventListener('click', () => { editor.live = !editor.live; refreshUI(); status(editor.live ? `Live mapping ON. Keys: ${editor.layout}` : 'Live mapping off'); });
+setButtonIcon($('undo'), 'undo', { aria: 'Undo (Ctrl+Z)' });
+setButtonIcon($('redo'), 'redo', { aria: 'Redo (Ctrl+Y)' });
 $('undo').addEventListener('click', () => editor.undo());
 $('redo').addEventListener('click', () => editor.redo());
 $<HTMLInputElement>('snapcolor').addEventListener('change', (e) => { editor.colorBySnap = (e.target as HTMLInputElement).checked; });
 $<HTMLInputElement>('wave').addEventListener('change', (e) => { editor.showWaveform = (e.target as HTMLInputElement).checked; });
 $<HTMLInputElement>('ticks').addEventListener('change', (e) => { editor.hitTicks = (e.target as HTMLInputElement).checked; });
-audio.el.addEventListener('play', () => { $('play').textContent = '❚❚'; });
-audio.el.addEventListener('pause', () => { $('play').textContent = '▶'; });
+audio.el.addEventListener('play', () => setPlayState($('play'), true));
+audio.el.addEventListener('pause', () => setPlayState($('play'), false));
+setPlayState($('play'), false);
 
 // ------------------------------------------------------------------ tabs
 
@@ -306,16 +311,17 @@ function renderTiming() {
       next.timingPoints[idx].time += ms;
       editor.commit(next, `timing point moved ${ms > 0 ? '+' : ''}${ms}ms`);
     };
-    for (const [txt, ms] of [['−1', -1], ['+1', 1]] as const) {
+    for (const [txt, ms] of [['1', -1], ['1', 1]] as const) {
       const b = document.createElement('button');
-      b.textContent = txt;
+      b.className = 'nudge';
+      b.innerHTML = `${icon(ms < 0 ? 'minus' : 'plus', { cls: 'ic-inline' })}${txt}`;
       b.title = `move ${ms}ms`;
       b.addEventListener('click', (e) => { e.stopPropagation(); nudge(ms); });
       d.append(b);
     }
     const del = document.createElement('button');
-    del.textContent = '✕';
     del.title = 'delete';
+    setButtonIcon(del, 'x', { aria: 'Delete this timing point' });
     del.addEventListener('click', (e) => {
       e.stopPropagation();
       const next = cloneBeatmap(editor.map);
@@ -665,7 +671,7 @@ function renderStarsNow() {
   if (!editor.map.notes.length) { el.textContent = 'no notes yet'; return; }
   const st = starRating(editor.map).stars;
   const ln = editor.map.notes.filter((n) => n.endTime !== undefined).length / editor.map.notes.length;
-  el.textContent = `now ${st.toFixed(2)}★ (Rebirth) ~ ${rebirthToOfficial(st, ln).toFixed(2)}★ osu!`;
+  setStarText(el, `now ${st.toFixed(2)}★ (Rebirth) ~ ${rebirthToOfficial(st, ln).toFixed(2)}★ osu!`);
 }
 $('sr-adjust').addEventListener('click', () => {
   const target = Number($<HTMLInputElement>('sr-target').value);
@@ -964,7 +970,7 @@ function renderCheck() {
   for (const i of issues.slice(0, 500)) {
     const d = document.createElement('div');
     d.className = `item ${i.severity}`;
-    d.innerHTML = `<span>${fmtTime(i.time)}</span><span class="muted">${i.column !== undefined ? `col ${i.column + 1}` : ''}</span><span class="grow">${i.message}</span>`;
+    d.innerHTML = `${icon(i.severity === 'error' ? 'alert' : 'info', { cls: 'ic-inline sev' })}<span>${fmtTime(i.time)}</span><span class="muted">${i.column !== undefined ? `col ${i.column + 1}` : ''}</span><span class="grow">${i.message}</span>`;
     d.addEventListener('click', () => {
       editor.seek(i.time);
       editor.selected = new Set(editor.map.notes.filter((n) => n.time === i.time && (i.column === undefined || n.column === i.column)));
@@ -1003,7 +1009,8 @@ function runModCheck() {
     row.className = `item mod-item ${it.severity}`;
     const t = document.createElement('span'); t.textContent = fmtTime(it.timeMs);
     const msg = document.createElement('span'); msg.className = 'grow'; msg.textContent = it.message;
-    row.append(t, msg);
+    const sev = document.createElement('span'); sev.className = 'sev'; sev.innerHTML = icon(it.severity === 'suggestion' ? 'info' : 'alert', { cls: 'ic-inline' });
+    row.append(sev, t, msg);
     row.addEventListener('click', (e) => {
       if ((e.target as HTMLElement).closest('button')) return;
       editor.seek(it.timeMs);
@@ -1178,19 +1185,11 @@ function runPatterns() {
   }
 
   const bars = $('pat-bars');
-  bars.innerHTML = '';
-  for (const t of r.dominant) {
+  bars.innerHTML = r.dominant.length ? barsSvg(r.dominant.map((t) => {
     const info = PATTERN_INFO[t];
     const pct = (r.byTime[t] ?? 0) * 100;
-    const d = document.createElement('div');
-    d.className = 'bar';
-    d.title = `${info.description} — ${((r.byNotes[t] ?? 0) * 100).toFixed(1)}% of notes`;
-    d.innerHTML = `<span><span class="swatch" style="background:${info.color}"></span>${info.name}</span>`
-      + `<span class="track"><span class="fill" style="display:block;width:${pct}%;background:${info.color}"></span></span>`
-      + `<span class="pct">${pct.toFixed(1)}%</span>`;
-    bars.append(d);
-  }
-
+    return { label: info.name, value: pct, max: 100, color: info.color, display: `${pct.toFixed(1)}%`, title: `${info.description} — ${((r.byNotes[t] ?? 0) * 100).toFixed(1)}% of notes` };
+  }), { width: 300, labelW: 104, valueW: 44, label: 'Pattern share of the chart' }) : '';
   $('pat-groups').innerHTML = Object.entries(r.byGroup)
     .sort((a, b) => b[1]! - a[1]!)
     .map(([g, v]) => `<span class="chip">${g} ${Math.round(v! * 100)}%</span>`).join('');
@@ -1227,8 +1226,10 @@ function renderEditorFeel() {
     return s;
   }));
   const ss = f.subScores;
-  $('feel-ed-subs').innerHTML = ([['flow', ss.flow], ['jack comfort', ss.jackComfort], ['hand balance', ss.handBalance], ['LN independence', ss.lnIndependence], ['rhythm fit', ss.rhythmicCoherence], ['peak comfort', ss.peakComfort]] as const)
-    .map(([k, v]) => `<span class="chip">${k} ${v.toFixed(0)}</span>`).join('');
+  const subs = [['flow', ss.flow], ['jack comfort', ss.jackComfort], ['hand balance', ss.handBalance], ['LN independence', ss.lnIndependence], ['rhythm fit', ss.rhythmicCoherence], ['peak comfort', ss.peakComfort]] as const;
+  $('feel-ed-subs').innerHTML = subs.map(([k, v]) => `<span class="chip ${v >= 55 ? 'ok' : 'warn'}">${icon(v >= 55 ? 'check' : 'alert', { cls: 'ic-inline' })}${k} ${v.toFixed(0)}</span>`).join('');
+  const radar = document.getElementById('feel-ed-radar');
+  if (radar) radar.innerHTML = radarSvg(subs.map(([k, v]) => ({ label: k.split(' ')[0].replace(/^./, (c) => c.toUpperCase()), value: v, title: `${k} ${v.toFixed(0)}` })), { max: 100, size: 190, label: 'Feel sub-scores (0–100)' });
   $('feel-ed-spots').replaceChildren(...f.hotspots.map((h) => {
     const b = document.createElement('button');
     const dot = document.createElement('i'); dot.style.background = feelColor(100 * (1 - Math.min(1, h.severity)));

@@ -33,7 +33,11 @@ import { rebirthToMsd, msdToRebirth, type DifficultyScale } from '../analysis/ms
 import type { AudioProfile } from '../automap/audiofeatures';
 import { estimateSongCeiling, type SongCeilingProfile } from '../automap/songceiling';
 import { bindAudioDashboardSeek, drawAudioDashboard, renderAudioChips, renderAudioSections } from './audiopanel';
-import { initSectionPanel, type SectionPanelApi } from './sectionpanel';
+import { initSectionPanel, issuesHtml, type SectionPanelApi } from './sectionpanel';
+import { resolveGenerationParams, type ParamIssue } from '../ai/resolve';
+import { difficultyCurveSvg, radarSvg, barsSvg, targetVsActualSvg, handSplitSvg, emptyStateSvg, type TargetRow } from './svgviz';
+import { setPlayState, starBadgeHtml, icon, setStarText } from './icons';
+import { decorateStageChips } from './paramui';
 import type { SectionSpec, SeamFixReport } from '../ai/sections';
 
 export interface StudioDeps {
@@ -53,7 +57,13 @@ const SKILL_COLORS: Record<string, string> = {
 /** every key count the generator supports, 1K to 18K */
 const KEY_CHIPS = Array.from({ length: 18 }, (_, i) => i + 1);
 
-interface Result { report: Report; req: GenRequest; reached: boolean; notes: Note[]; engine: string; ai: boolean; /** asked-for style tags and whether the chart shows them */ tagCheck?: { tag: string; matched: boolean }[]; /** AI Advanced Settings: what they did */ advanced?: AdvancedReport }
+interface Result {
+  report: Report; req: GenRequest; reached: boolean; notes: Note[]; engine: string; ai: boolean;
+  /** asked-for style tags and whether the chart shows them */ tagCheck?: { tag: string; matched: boolean }[];
+  /** AI Advanced Settings: what they did */ advanced?: AdvancedReport;
+  /** settings that contradicted each other and how they were resolved */ issues?: ParamIssue[];
+  /** the star fit was limited to keep most of the model's chart */ fitPartial?: boolean;
+}
 
 type Engine = 'builtin' | 'ai' | 'mug' | 'sound';
 
@@ -95,7 +105,7 @@ export function initStudio(deps: StudioDeps) {
   let toastTimer = 0;
   const toast = (msg: string, kind: 'info' | 'warn' = 'info') => {
     const t = $('st-toast');
-    t.textContent = msg;
+    setStarText(t, msg);
     t.className = `toast ${kind}`;
     t.hidden = false;
     clearTimeout(toastTimer);
@@ -108,7 +118,7 @@ export function initStudio(deps: StudioDeps) {
     cta.querySelector('span')!.textContent = on ? text : 'Generate';
     if (on) cta.disabled = true; else cta.disabled = !state.analysed;
     $('st-busy-text').textContent = text;
-    $('st-busy-sub').textContent = sub;
+    setStarText($('st-busy-sub'), sub);
   };
 
   // ------------------------------------------------------------ keys
@@ -140,7 +150,7 @@ export function initStudio(deps: StudioDeps) {
     tiers.append(b);
   }
   const badge = (el: HTMLElement, s: number) => {
-    el.textContent = `★ ${s.toFixed(2)}`;
+    el.innerHTML = starBadgeHtml(s);
     el.style.background = starColor(s);
     el.style.color = starTextColor(s);
   };
@@ -163,14 +173,14 @@ export function initStudio(deps: StudioDeps) {
     const over = state.stars - songCeiling.recommendedMaxSr;
     const isOver = over > 0.25 && !allowOver;
     bar.classList.toggle('warn', isOver);
-    $('st-ceiling-text').textContent = allowOver
+    setStarText($('st-ceiling-text'), allowOver
       ? `Overmapping ON — ignoring ${songCeiling.genre} ceiling (≤ ${songCeiling.recommendedMaxSr.toFixed(2)}★)`
       : isOver
         ? `Above ${songCeiling.genre} ceiling (+${over.toFixed(2)}★) — ≤ ${songCeiling.recommendedMaxSr.toFixed(2)}★ (${songCeiling.recommendedMaxMsd.toFixed(1)} MSD)`
-        : `${songCeiling.genre} · Natural ceiling ≤ ${songCeiling.recommendedMaxSr.toFixed(2)}★ (${songCeiling.recommendedMaxMsd.toFixed(1)} MSD)`;
-    $('st-ceiling-sub').textContent = allowOver
+        : `${songCeiling.genre} · Natural ceiling ≤ ${songCeiling.recommendedMaxSr.toFixed(2)}★ (${songCeiling.recommendedMaxMsd.toFixed(1)} MSD)`);
+    setStarText($('st-ceiling-sub'), allowOver
       ? `Unrestricted density & chords enabled to push toward ★ ${state.stars.toFixed(2)}.`
-      : `${songCeiling.recommendedStyle} · ${songCeiling.arcSummary}`;
+      : `${songCeiling.recommendedStyle} · ${songCeiling.arcSummary}`);
   };
   allowOvermapEl?.addEventListener('change', renderCeilingBar);
   const refreshSongCeiling = () => {
@@ -191,7 +201,7 @@ export function initStudio(deps: StudioDeps) {
     }
     const tolSr = Number(diffTolSel.value) || 0.1;
     const tolLabel = diffScale === 'msd' ? `±${(tolSr * 4.6).toFixed(1)} MSD` : `±${tolSr.toFixed(2)}★`;
-    $('st-stars-hint').textContent = `${tierName(state.stars)} · XXY SR ${state.stars.toFixed(2)} (${tolLabel}) · ≈ ${rebirthToOfficial(state.stars).toFixed(1)}★ osu! · ≈ ${msdVal.toFixed(1)} MSD`;
+    setStarText($('st-stars-hint'), `${tierName(state.stars)} · XXY SR ${state.stars.toFixed(2)} (${tolLabel}) · ≈ ${rebirthToOfficial(state.stars).toFixed(1)}★ osu! · ≈ ${msdVal.toFixed(1)} MSD`);
     tiers.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.textContent === tierName(state.stars)));
     renderCeilingBar();
   };
@@ -762,11 +772,44 @@ export function initStudio(deps: StudioDeps) {
   $('st-bpm-x2').addEventListener('click', () => scaleBpm(2));
   $('st-bpm-half').addEventListener('click', () => scaleBpm(0.5));
 
+  /** the settings as the resolver sees them: what will actually be generated, and what contradicts */
+  const currentIssues = (): ParamIssue[] => {
+    const adv = readAdvanced();
+    const isAi = state.engine === 'ai' || state.engine === 'mug';
+    const parts = sectionPanel?.isPartMode() ? sectionPanel.getSections() : [];
+    const music = !!SHAPE_MODEL && mixState.on && $<HTMLInputElement>('st-mix-music').checked;
+    return resolveGenerationParams({
+      engine: state.engine === 'mug' ? 'mug' : isAi ? 'ai' : state.engine === 'sound' ? 'sound' : 'builtin',
+      keys: state.keys, stars: state.stars, tolerance: Number(diffTolSel.value) || 0.1, respectCeiling: isRespectCeiling(), ceiling: songCeiling,
+      style: state.style, lnRatio: Number($<HTMLInputElement>('st-ln').value),
+      tags: isAi ? tagsOf('want') : [], avoid: isAi ? tagsOf('avoid') : [],
+      shapeMix: mixState.on && !(music && mixState.pristine) ? (mixForRequest() as Record<string, number> | undefined) : undefined,
+      forcePatterns: isAi && adv.patterns.force, advanced: isAi ? adv : null, sections: parts,
+    }).issues;
+  };
+  const renderParamIssues = () => {
+    const box = $('st-param-issues');
+    if (!box) return;
+    const issues = currentIssues();
+    box.hidden = !issues.length;
+    box.innerHTML = issues.length ? `<div class="issues-head">${icon(issues.some((i) => i.severity === 'warn') ? 'alert' : 'info')}${issues.length} setting${issues.length === 1 ? '' : 's'} adjusted before generating</div>${issuesHtml(issues)}` : '';
+  };
   const updateCta = () => {
     const ok = state.analysed;
     $<HTMLButtonElement>('st-generate').disabled = !ok;
-    $('st-cta-hint').textContent = !state.songName ? 'Drop a song to start' : !ok ? 'Analysing the song…' : `${state.keys}K · ★ ${state.stars.toFixed(2)} · ${styleLabel(state.style)}`;
+    setStarText($('st-cta-hint'), !state.songName ? 'Drop a song to start' : !ok ? 'Analysing the song…' : `${state.keys}K · ★ ${state.stars.toFixed(2)} · ${styleLabel(state.style)}`);
+    $('st-keys-hands').innerHTML = handSplitSvg(state.keys, { width: 150, height: 20 });
+    try { renderParamIssues(); } catch { /* the panel is informative only */ }
   };
+  decorateStageChips($('view-studio'));
+  {
+    const empty = $('art-empty');
+    const deco = empty?.querySelector('svg.sp');
+    if (deco) { const wrap = document.createElement('div'); wrap.className = 'empty-illus'; wrap.innerHTML = emptyStateSvg(); deco.replaceWith(wrap); }
+  }
+  for (const id of ['st-diff-tol', 'st-allow-overmap', 'st-ln', 'st-mix-on', 'st-adv-force', 'st-adv-cfg', 'st-adv-temp', 'st-adv-tsb', 'st-adv-jack']) $(id)?.addEventListener('change', updateCta);
+  $('st-tags')?.addEventListener('click', () => setTimeout(updateCta, 0));
+  $('st-engine')?.addEventListener('click', () => setTimeout(updateCta, 0));
   for (const id of ['st-stars']) $(id).addEventListener('input', updateCta);
   keyBox.addEventListener('click', updateCta);
   styleBox.addEventListener('click', updateCta);
@@ -780,12 +823,23 @@ export function initStudio(deps: StudioDeps) {
     const tag = (e.target as HTMLElement).tagName;
     if (e.code === 'Space' && tag !== 'INPUT' && tag !== 'TEXTAREA') { e.preventDefault(); togglePlay(); }
   });
-  const seekFromCanvas = (c: HTMLCanvasElement, e: MouseEvent, startMs = 0, endMs = audio.durationMs) => {
+  const seekFromCanvas = (c: Element, e: MouseEvent, startMs = 0, endMs = audio.durationMs) => {
     const r = c.getBoundingClientRect();
     audio.seek(startMs + ((e.clientX - r.left) / r.width) * (endMs - startMs));
   };
   $<HTMLCanvasElement>('st-wave').addEventListener('click', (e) => seekFromCanvas($<HTMLCanvasElement>('st-wave'), e));
-  $<HTMLCanvasElement>('r-graph').addEventListener('click', (e) => seekFromCanvas($<HTMLCanvasElement>('r-graph'), e));
+  $('r-graph').addEventListener('click', (e) => seekFromCanvas($('r-graph'), e));
+  $('r-graph').addEventListener('pointermove', (e) => {
+    const rep = state.result?.report;
+    if (!rep?.curve.length) return;
+    const r = $('r-graph').getBoundingClientRect();
+    const f = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+    const i = Math.min(rep.curve.length - 1, Math.round(f * (rep.curve.length - 1)));
+    const max = Math.max(...rep.curve, 1e-6);
+    $('r-graph-readout').textContent = `${fmt(f * audio.durationMs)} · local ${((rep.curve[i] / max) * rep.stars).toFixed(2)} (relative to ★${rep.stars.toFixed(2)})`;
+    moveCurveCursor(f * audio.durationMs);
+  });
+  $('r-graph').addEventListener('pointerleave', () => { $('r-graph-readout').textContent = ''; });
 
   // read-only Feel-Scoring of the finished chart (the report computes it after generation; nothing here edits notes)
   const renderFeelCard = (rep: Report) => {
@@ -804,7 +858,12 @@ export function initStudio(deps: StudioDeps) {
       return s;
     }));
     const ss = f.subScores;
-    const cell = (label: string, v: number) => `<div class="check ${v >= 55 ? 'ok' : 'warn'}"><svg><use href="#i-${v >= 55 ? 'check' : 'alert'}"/></svg><span>${label}</span><b>${v.toFixed(0)}</b></div>`;
+    $('r-feel-radar').innerHTML = radarSvg([
+      { label: 'Flow', value: ss.flow }, { label: 'Jacks', value: ss.jackComfort, title: `Jack comfort ${ss.jackComfort.toFixed(0)}` },
+      { label: 'Hands', value: ss.handBalance, title: `Hand balance ${ss.handBalance.toFixed(0)}` }, { label: 'LN', value: ss.lnIndependence, title: `LN independence ${ss.lnIndependence.toFixed(0)}` },
+      { label: 'Rhythm', value: ss.rhythmicCoherence, title: `Rhythm fit ${ss.rhythmicCoherence.toFixed(0)}` }, { label: 'Peak', value: ss.peakComfort, title: `Peak comfort ${ss.peakComfort.toFixed(0)}` },
+    ], { max: 100, size: 200, label: 'Feel sub-scores (0–100)' });
+    const cell = (label: string, v: number) => `<div class="check ${v >= 55 ? 'ok' : 'warn'}">${icon(v >= 55 ? 'check' : 'alert')}<span>${label}</span><b>${v.toFixed(0)}</b></div>`;
     $('r-feel').innerHTML = [
       cell('Flow', ss.flow), cell('Jack comfort', ss.jackComfort), cell('Hand balance', ss.handBalance),
       cell('LN independence', ss.lnIndependence), cell('Rhythm fit', ss.rhythmicCoherence), cell('Peak comfort', ss.peakComfort),
@@ -879,13 +938,14 @@ export function initStudio(deps: StudioDeps) {
     if (partOpts) {
       if (state.engine === 'ai') return generateAi(req, partOpts);
       const eng: 'builtin' | 'sound' = state.engine === 'sound' ? 'sound' : 'builtin';
-      const r = await call<{ report: Report; reached: boolean; seamFixes?: SeamFixReport; sectionSummary?: { id: string; notes: number; stars: number }[] }>({
+      const r = await call<{ report: Report; reached: boolean; seamFixes?: SeamFixReport; issues?: ParamIssue[]; sectionSummary?: { id: string; notes: number; stars: number }[] }>({
         type: 'generate-sections', engine: eng, req, sections: partOpts.sections, onlySectionId: partOpts.onlySectionId, baseOsu: partOpts.baseOsu,
       });
       sectionPanel.updateGeneratedStats(r.sectionSummary);
       const sf = r.seamFixes;
-      const seamNote = sf && (sf.lnsTrimmed || sf.seamJacksMoved) ? ` · seams cleaned (${sf.lnsTrimmed} LNs, ${sf.seamJacksMoved} jacks)` : '';
+      const seamNote = sf && (sf.lnsTrimmed || sf.seamJacksMoved || sf.notesSnapped) ? ` · seams cleaned (${sf.lnsTrimmed} LNs, ${sf.seamJacksMoved} jacks${sf.notesSnapped ? `, ${sf.notesSnapped} snapped` : ''})` : '';
       return {
+        issues: r.issues,
         report: r.report, req, reached: r.reached, notes: parseOsu(r.report.osu).notes,
         engine: `${eng === 'sound' ? 'Sound-driven' : 'Quick rules'} · ${partOpts.onlySectionId ? '1 section regenerated' : `${partOpts.sections.length} sections stitched`}${seamNote}`,
         ai: false,
@@ -937,7 +997,7 @@ export function initStudio(deps: StudioDeps) {
       body: JSON.stringify({
         audioBase64: toBase64(audio.bytes!), audioName: state.songName, keys: req.keys, stars: req.stars, tolerance: req.tolerance, fit: true,
         // hold-note ratio the model is asked for: rice maps are mostly 0-10% LN
-        ln: req.style === 'ln' || tags.some((t) => /LN|hybrid/.test(t)) ? 0.5 : 0.05, sv: tags.some((t) => t.startsWith('sliders/')) ? 0.5 : 0, tags, avoid, cfg: tags.length || avoid.length ? 1.5 : 1, seed: req.seed, mapperId,
+        ln: req.style === 'ln' || tags.some((t) => /LN|hybrid/.test(t)) ? 0.5 : 0.05, sv: tags.some((t) => t.startsWith('sliders/')) ? 0.5 : 0, tags, avoid, seed: req.seed, mapperId,
         model: $<HTMLSelectElement>('st-model').value,
         // best of N: the model runs N times and the server keeps the chart with the best quality score
         candidates: mug ? 1 : Number($<HTMLSelectElement>('st-candidates').value) || 1,
@@ -971,7 +1031,7 @@ export function initStudio(deps: StudioDeps) {
       const tagCheck = Array.isArray(s.styleCheck) ? (s.styleCheck as { tag: string; matched: boolean }[]).map((c) => ({ tag: c.tag.trim(), matched: !!c.matched })) : undefined;
       if (dumpDropped) toast('style/dump was not sent: it asks for notes on nearly every sound. Turn on "Allow overmapping" to use it.', 'warn');
       if (autoMapperSkipped) toast('No reference mapper this time: you asked for a style, and Auto picks a mapper by keys and stars only (their style would override yours). Pick one by hand to use it.', 'info');
-      return { report: rep.report, req, reached: Math.abs(rep.report.stars - req.stars) <= 0.15, notes: m.notes, engine, ai: true, tagCheck, advanced: s.advanced };
+      return { report: rep.report, req, reached: Math.abs(rep.report.stars - req.stars) <= 0.15, notes: m.notes, engine, ai: true, tagCheck, advanced: s.advanced, issues: Array.isArray(s.issues) ? s.issues as ParamIssue[] : undefined, fitPartial: !!s.fitPartial };
     }
   };
 
@@ -1043,6 +1103,7 @@ export function initStudio(deps: StudioDeps) {
     hasGeneratedChart: () => !!state.result?.report.osu,
     onRegenerateOne: (secId) => { void run(Math.floor(Math.random() * 1e6), secId); },
     onChanged: () => updateCta(),
+    getTolerance: () => Number(diffTolSel.value) || 0.1,
     toast,
   });
   $('st-generate').addEventListener('click', () => void run());
@@ -1061,9 +1122,9 @@ export function initStudio(deps: StudioDeps) {
     eng.className = `r-engine ${res.ai ? 'ai' : 'rules'}`;
     renderAdvanced(res.advanced);
     const msdInfo = rep.msd ? ` · ${rep.msd.overall.toFixed(1)} MSD (${rep.msd.dominant} ${rep.msd.skillsets[rep.msd.dominant].toFixed(1)})` : '';
-    $('r-sub').textContent = `${res.req.metadata.artist} — ${res.req.metadata.title} · XXY ${rep.stars.toFixed(2)}★ (≈ ${rep.osuStars.toFixed(2)}★ osu!${msdInfo})`
+    setStarText($('r-sub'), `${res.req.metadata.artist} — ${res.req.metadata.title} · XXY ${rep.stars.toFixed(2)}★ (≈ ${rep.osuStars.toFixed(2)}★ osu!${msdInfo})`
       + (rep.stages ? ` · co-op: player 1 ${rep.stages[0].stars.toFixed(2)}★, player 2 ${rep.stages[1].stars.toFixed(2)}★ (${rep.stages[0].keys}K each; the rating above is both together)` : '')
-      + (rep.layout === 'scratch' ? ' · N+1 (scratch lane in column 1)' : '');
+      + (rep.layout === 'scratch' ? ' · N+1 (scratch lane in column 1)' : ''));
     const stat = (v: string, l: string) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
     $('r-stats').innerHTML = [
       stat(String(rep.notes), 'notes'), stat(rep.nps.toFixed(1), 'avg NPS'), stat(String(rep.peakNps), 'peak NPS'),
@@ -1161,7 +1222,7 @@ export function initStudio(deps: StudioDeps) {
       pats.append(box);
     }
     const d = rep.dirt;
-    const check = (ok: boolean, label: string, value: string) => `<div class="check ${ok ? 'ok' : 'warn'}"><svg><use href="#i-${ok ? 'check' : 'alert'}"/></svg><span>${label}</span><b>${value}</b></div>`;
+    const check = (ok: boolean, label: string, value: string) => `<div class="check ${ok ? 'ok' : 'warn'}">${icon(ok ? 'check' : 'alert')}<span>${label}</span><b>${value}</b></div>`;
     $('r-clean').innerHTML = [
       check(d.fastJacks < 1 || res.req.style === 'chordjack' || res.req.style === 'auto', 'Fast jacks',
         d.fastJacks < 1 ? 'none' : res.req.style === 'chordjack' || res.req.style === 'auto' ? 'chordjack (intended)' : `${d.fastJacks.toFixed(0)}/1k`),
@@ -1170,6 +1231,7 @@ export function initStudio(deps: StudioDeps) {
       check(Math.abs(rep.stars - res.req.stars) <= 0.15, 'Star target', `${rep.stars.toFixed(2)} / ${res.req.stars.toFixed(2)}`),
     ].join('');
     renderFeelCard(rep);
+    renderTargets(res);
     drawGraph();
     // pattern timeline under the graph (same time axis as the curve)
     const tl = $('r-timeline');
@@ -1187,39 +1249,60 @@ export function initStudio(deps: StudioDeps) {
   };
 
   const drawGraph = () => {
-    const c = $<HTMLCanvasElement>('r-graph');
-    const rep = state.result?.report;
-    if (!rep) return;
-    const dpr = window.devicePixelRatio || 1;
-    const W = c.clientWidth, H = c.clientHeight;
-    c.width = W * dpr; c.height = H * dpr;
-    const ctx = c.getContext('2d')!;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, W, H);
-    const v = rep.curve;
-    if (!v.length) return;
-    const max = Math.max(...v, 1e-6);
-    const path = new Path2D();
-    path.moveTo(0, H);
-    v.forEach((x, i) => path.lineTo((i / Math.max(1, v.length - 1)) * W, H - 4 - (x / max) * (H - 10)));
-    path.lineTo(W, H);
-    path.closePath();
-    const g = ctx.createLinearGradient(0, 0, W, 0);
-    for (let i = 0; i <= 10; i++) {
-      const idx = Math.min(v.length - 1, Math.floor((i / 10) * v.length));
-      g.addColorStop(i / 10, starColor((v[idx] / max) * rep.stars * 1.05));
-    }
-    ctx.globalAlpha = 0.35;
-    ctx.fillStyle = g;
-    ctx.fill(path);
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = g;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    v.forEach((x, i) => { const px = (i / Math.max(1, v.length - 1)) * W, py = H - 4 - (x / max) * (H - 10); if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py); });
-    ctx.stroke();
+    const box = $('r-graph');
+    const res = state.result;
+    if (!res) return;
+    const rep = res.report;
+    const secs = sectionPanel?.isPartMode() ? sectionPanel.getSections() : [];
+    box.innerHTML = difficultyCurveSvg(rep.curve, {
+      width: Math.max(240, Math.round(box.clientWidth || 640)), height: 130, durationMs: Math.max(rep.lengthMs, audio.durationMs || 0), stars: rep.stars,
+      target: { stars: res.req.stars, tolerance: res.req.tolerance ?? 0.1 },
+      sections: secs.map((x) => ({ t0: x.t0, t1: x.t1, isBreak: x.isBreak, label: x.name })),
+    });
+  };
+  const moveCurveCursor = (ms: number) => {
+    const svg = $('r-graph').querySelector('svg');
+    const g = svg?.querySelector('.cv-hover');
+    if (!svg || !g) return;
+    const dur = Math.max(1, state.result?.report.lengthMs ?? 1, audio.durationMs || 0);
+    const x = ((Math.max(0, Math.min(dur, ms)) / dur) * svg.viewBox.baseVal.width).toFixed(1);
+    const ln = g.querySelector('line')!;
+    ln.setAttribute('x1', x); ln.setAttribute('x2', x);
+    g.setAttribute('visibility', 'visible');
   };
   window.addEventListener('resize', drawGraph);
+
+  /** what was asked for against what came out, plus the resolver's notes; and the MSD skillsets */
+  const renderTargets = (res: Result) => {
+    const rep = res.report;
+    const tol = res.req.tolerance ?? 0.1;
+    const msdTarget = rebirthToMsd(res.req.stars);
+    const lnShare = rep.notes ? rep.lns / rep.notes : 0;
+    const rows: TargetRow[] = [
+      { label: 'Stars', actual: rep.stars, target: res.req.stars, lo: res.req.stars - tol, hi: res.req.stars + tol, min: 0, max: Math.max(rep.stars, res.req.stars) * 1.3 + 0.5, unit: '★' },
+    ];
+    if (rep.msd) rows.push({ label: 'MSD', actual: rep.msd.overall, target: msdTarget, lo: msdTarget - tol * 4.6, hi: msdTarget + tol * 4.6, min: 0, max: Math.max(rep.msd.overall, msdTarget) * 1.3 + 2, digits: 1 });
+    if (res.req.lnRatio !== undefined && !res.ai) rows.push({ label: 'LN %', actual: lnShare * 100, target: res.req.lnRatio * 100, min: 0, max: 100, digits: 0, unit: '%' });
+    else rows.push({ label: 'LN %', actual: lnShare * 100, min: 0, max: 100, digits: 0, unit: '%' });
+    rows.push({ label: 'Peak NPS', actual: rep.peakNps, min: 0, max: Math.max(8, rep.peakNps * 1.3), digits: 0 });
+    $('r-targets').innerHTML = targetVsActualSvg(rows, { width: 340 });
+    $('r-targets-sub').textContent = Math.abs(rep.stars - res.req.stars) <= tol ? `within ±${tol}` : `${rep.stars > res.req.stars ? '+' : ''}${(rep.stars - res.req.stars).toFixed(2)}★ from the target${res.fitPartial ? ' (star fit limited to keep the AI\'s rhythm)' : ''}`;
+    const issues = res.issues ?? [];
+    const ib = $('r-issues');
+    ib.hidden = !issues.length;
+    ib.innerHTML = issues.length ? `<div class="issues-head">${icon('alert')}Resolved ${issues.length} setting conflict${issues.length === 1 ? '' : 's'}</div>${issuesHtml(issues)}` : '';
+    const card = $('r-msd-card');
+    card.hidden = !rep.msd;
+    if (rep.msd) {
+      const sk = rep.msd.skillsets as unknown as Record<string, number>;
+      const names: [string, string][] = [['stream', 'Stream'], ['jumpstream', 'JS'], ['handstream', 'HS'], ['stamina', 'Stamina'], ['jackspeed', 'Jack'], ['chordjack', 'CJ'], ['technical', 'Tech']];
+      const axes = names.filter(([k]) => sk[k] !== undefined).map(([k, l]) => ({ label: l, value: sk[k], target: msdTarget, title: `${l} ${sk[k].toFixed(1)} MSD (target overall ${msdTarget.toFixed(1)})` }));
+      const max = Math.max(msdTarget, ...axes.map((a) => a.value)) * 1.15 + 1;
+      $('r-msd-radar').innerHTML = radarSvg(axes, { max, size: 210, label: 'MSD skillsets against the target' });
+      $('r-msd-bars').innerHTML = barsSvg(axes.map((a) => ({ label: a.label, value: a.value, max, target: msdTarget, display: a.value.toFixed(1), tone: a.label === names.find(([k]) => k === rep.msd!.dominant)?.[1] ? 'ok' : undefined })), { width: 200, labelW: 58, valueW: 34, label: 'MSD per skillset' });
+      $('r-msd-sub').textContent = `${rep.msd.overall.toFixed(1)} overall · ${rep.msd.dominant} leads · ring = target ${msdTarget.toFixed(1)}`;
+    }
+  };
 
   // ------------------------------------------------------------ export + editor
   const oszName = () => `${$<HTMLInputElement>('st-artist').value || 'Unknown'} - ${$<HTMLInputElement>('st-title').value || 'Untitled'}`.replace(/[\\/:*?"<>|]/g, '');
@@ -1318,6 +1401,8 @@ export function initStudio(deps: StudioDeps) {
   // decorative previews at 20 fps, the waveform and result preview only while playing or after a change
   let lastPlaying: boolean | null = null, lastDeco = 0, lastIdle = 0;
   let lastPreview = { result: null as Result | null, now: -1, speed: '' };
+  let lastSectionTick = 0;
+  const idleSection = (t: number) => { if (t - lastSectionTick < 250) return false; lastSectionTick = t; return true; };
   const frame = () => {
     requestAnimationFrame(frame);
     if (!deps.isVisible() || !$('st-busy').hidden) return;
@@ -1325,9 +1410,11 @@ export function initStudio(deps: StudioDeps) {
     const playing = audio.playing;
     if (playing !== lastPlaying) {
       lastPlaying = playing;
-      $('st-play').innerHTML = `<svg><use href="#i-${playing ? 'pause' : 'play'}"/></svg>`;
-      $('r-play').innerHTML = `<svg><use href="#i-${playing ? 'pause' : 'play'}"/></svg>`;
+      setPlayState($('st-play'), playing);
+      setPlayState($('r-play'), playing);
     }
+    if (playing || idleSection(tNow)) sectionPanel.tick(audio.now());
+    if (playing && state.result && !$('st-result').hidden) moveCurveCursor(audio.now());
     if (tNow - lastDeco >= 50) {
       lastDeco = tNow;
       for (const [, v] of styleCanvases) {

@@ -143,7 +143,7 @@ for (const keys of KEYS) {
   check(Math.abs(lo - 36000) < 600 && Math.abs(hi - lo - 2000) < 50 && /\d+ notes/.test(note), 'the preview covers the bar at the cursor');
   if (keys === 4) {
     await page.getByRole('button', { name: /Listen to dense section/ }).first().click();
-    await page.waitForFunction(() => document.querySelector('#play').textContent === '❚❚');
+    await page.waitForFunction(() => document.querySelector('#play').dataset.state === 'playing');
     await page.click('#play');
     check(await page.isVisible('#gen-timeline'), 'the preview timeline plays from a dense section');
   }

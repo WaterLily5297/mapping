@@ -6,9 +6,12 @@
 import { analyze, analyzeStereo, estimateTempo, stereoWidth, type Analysis } from '../automap/analysis';
 import { analyzeAudioProfile, type AudioProfile } from '../automap/audiofeatures';
 import { extractCues } from '../ai/cues';
+import { resolveGenerationParams, type ParamIssue } from '../ai/resolve';
+import { accentFromProfile } from '../ai/accent';
+import { estimateSongCeiling } from '../automap/songceiling';
 import {
-  enforceSectionConstraints, stitchSections, getSectionPattern,
-  type SectionSpec, type SeamFixReport,
+  enforceSectionConstraints, stitchSections, getSectionPattern, measureSection,
+  type SectionSpec, type SeamFixReport, type SectionActuals,
 } from '../ai/sections';
 import { starRating } from '../analysis/difficulty';
 import type { ShapeMix } from '../analysis/shapes';
@@ -129,18 +132,26 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
       if (r.timing?.length && !m.baseOsu?.trim()) baseMap.timingPoints = r.timing.map((p) => ({ ...p }));
       const toRun = m.sections.filter((s) => s.enabled !== false && (!m.onlySectionId || s.id === m.onlySectionId));
       const slices = new Map<string, Beatmap>();
-      const sectionSummary: { id: string; name: string; t0: number; t1: number; notes: number; stars: number }[] = [];
+      const sectionSummary: ({ id: string; name: string; t0: number; t1: number; notes: number; stars: number; target?: number; requested?: number } & Partial<SectionActuals>)[] = [];
+      const resolved = resolveGenerationParams({
+        engine: m.engine === 'sound' ? 'sound' : 'builtin', keys: r.keys, stars: r.stars, tolerance: r.tolerance, respectCeiling: r.respectCeiling,
+        ceiling: lastAudioProfile ? estimateSongCeiling(lastAudioProfile, r.bpm, r.keys) : null, style: r.style, lnRatio: r.lnRatio,
+        shapeMix: r.shapeMix as Record<string, number> | undefined, sections: toRun,
+      });
+      const issues: ParamIssue[] = resolved.issues;
+      const accent = accentFromProfile(lastAudioProfile);
       for (let i = 0; i < toRun.length; i++) {
         const sec = toRun[i];
+        const rs = resolved.sections[i];
         if (sec.isBreak || sec.pattern === 'break') {
           const empty = cloneBeatmap(baseMap); empty.notes = [];
           slices.set(sec.id, empty);
           sectionSummary.push({ id: sec.id, name: sec.name, t0: sec.t0, t1: sec.t1, notes: 0, stars: 0 });
           continue;
         }
-        const preset = getSectionPattern(sec.pattern);
-        const secStars = Math.max(0.5, Math.min(12.5, sec.stars || r.stars));
-        const secLn = sec.constraints?.lnRatio ?? preset.defaultLnRatio;
+        const preset = getSectionPattern(rs.pattern);
+        const secStars = rs.stars;
+        const secLn = rs.lnRatio;
         let secMap: Beatmap;
         if (m.engine === 'sound' && song) {
           const sens = 0.5;
@@ -165,16 +176,14 @@ self.onmessage = (e: MessageEvent<WorkerIn>) => {
           }, 1);
           secMap = res.map;
         }
-        const constrained = enforceSectionConstraints(secMap, sec, sec.constraints);
+        const constrained = enforceSectionConstraints(secMap, { ...sec, pattern: rs.pattern, stars: secStars }, rs.constraints, { accent });
         secMap = constrained.map;
         slices.set(sec.id, secMap);
-        const inSlice = secMap.notes.filter((n) => n.time >= sec.t0 - 2 && n.time < sec.t1 - 2);
-        const sliceSr = inSlice.length >= 4 ? starRating({ ...cloneBeatmap(secMap), notes: inSlice }).stars : 0;
-        sectionSummary.push({ id: sec.id, name: sec.name, t0: sec.t0, t1: sec.t1, notes: inSlice.length, stars: +sliceSr.toFixed(2) });
+        sectionSummary.push({ id: sec.id, name: sec.name, t0: sec.t0, t1: sec.t1, target: rs.stars, requested: rs.requestedStars, ...measureSection(secMap, sec.t0, sec.t1) });
       }
       const stitched = stitchSections(baseMap, slices, m.sections, { keepBaseOutsideSections: !!m.onlySectionId });
       if (r.metadata.version) stitched.map.metadata.set('Version', r.metadata.version);
-      post({ id: m.id, ok: true, reached: true, seamFixes: stitched.seamFixes as SeamFixReport, sectionSummary, report: report(stitched.map, { layout: r.layout }) });
+      post({ id: m.id, ok: true, reached: true, seamFixes: stitched.seamFixes as SeamFixReport, sectionSummary, issues, report: report(stitched.map, { layout: r.layout }) });
     } else if (m.type === 'report') {
       post({ id: m.id, ok: true, report: report(parseOsu(m.osu)) });
     } else if (m.type === 'fit') {

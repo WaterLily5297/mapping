@@ -80,14 +80,14 @@ try {
     const jump = page.getByRole('button', { name: /Listen to suspected pitch jump/ }).first();
     await jump.waitFor({ state: 'visible', timeout: 60000 });
     await jump.press('Enter');
-    await page.waitForFunction(() => document.querySelector('#play')!.textContent === '❚❚');
+    await page.waitForFunction(() => (document.querySelector('#play') as HTMLElement).dataset.state === 'playing');
     await page.click('#play');
     console.log('Suspected pitch jump plays from the preview timeline');
   }
   const timbre = page.getByRole('button', { name: /Listen to timbre shift.*brightness.*attack/ }).first();
   if (await timbre.count()) {
     await timbre.press('Enter');
-    await page.waitForFunction(() => document.querySelector('#play')!.textContent === '❚❚');
+    await page.waitForFunction(() => (document.querySelector('#play') as HTMLElement).dataset.state === 'playing');
     await page.click('#play');
     console.log('Timbre shifts show brightness and attack and play from the preview timeline');
   } else {

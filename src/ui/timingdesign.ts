@@ -18,6 +18,7 @@ import { svAt } from '../core/timing';
 import { judge, errorGrid, type KeyEvent, type JudgeSummary } from '../tools/judge';
 import { parseOsr } from '../tools/osr';
 import { getKeys } from '../core/beatmap';
+import { setButtonIcon } from './icons';
 
 export interface TimingDesignDeps {
   editor: Editor;
@@ -45,7 +46,7 @@ export function initTimingDesign(d: TimingDesignDeps) {
       const row = document.createElement('div');
       row.className = 'item';
       const t = document.createElement('span'); t.className = 'grow'; t.textContent = `${d.fmtTime(p.time)}  ×${(-100 / p.beatLength).toFixed(2)}`;
-      const del = document.createElement('button'); del.textContent = '×'; del.title = 'remove this SV point';
+      const del = document.createElement('button'); del.title = 'remove this SV point'; setButtonIcon(del, 'x', { aria: 'Remove this SV point' });
       del.addEventListener('click', (e) => { e.stopPropagation(); ed.commit(removeSvIn(ed.map, p.time, p.time), `Removed the SV point at ${d.fmtTime(p.time)}.`); });
       row.append(t, del);
       row.addEventListener('click', () => ed.seek(p.time));
