@@ -441,7 +441,7 @@ def main() -> None:
                            for n in ("dev", "final") if not counts[n]],
         "notes": [
             "token estimates count MAP groups only; timing, special and prompt tokens also use the 2560 budget,"
-            " and upstream ends a truncated window with an EOS label (ors_dataset._pad_and_split_token_sequence)",
+            " and upstream ends a truncated window with an EOS label (data_utils.SequenceDatasetMixin._pad_and_split_token_sequence)",
             "same_normalised_song joins different recordings of one song on purpose (conservative leakage control)",
             "absence from this corpus does not mean absence from V32 pretraining",
         ],

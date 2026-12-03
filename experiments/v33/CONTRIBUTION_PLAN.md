@@ -1,9 +1,11 @@
 # V32-based logic improvement and contribution plan
 
-**Status: proposal only.** V32 remains the working baseline. The V33 template
-contains a tested loss primitive and configuration contracts, but no trained
-adapter, fixed-skeleton task, new decoder state, or phrase-memory mechanism.
-This document changes neither the current runtime nor the training recipe.
+**Status: sections 3 and 4 are implemented as experiment code; nothing is measured.**
+V32 remains the working baseline. The fixed-skeleton arrangement (section 3) and the
+active-hold state (section 4) now run inside upstream's inference loop, and a training
+runner connects the loss to upstream training. There is no trained adapter and no
+phrase-memory mechanism (section 5). See [REPORT.md](REPORT.md) for the status and
+[RUNBOOK.md](RUNBOOK.md) for the runs. maniamap's runtime is unchanged.
 
 The research question is whether a dedicated arrangement task, aware of the
 actual layout and active holds, can preserve musical structure and tournament
@@ -170,9 +172,10 @@ or chart. Record actual data provenance separately.
 
 Use wording that matches the stage of work:
 
-- **Now:** "An experimental template based on Mapperatorinator V32, with a
-  tested column-focused loss primitive and a proposal for skeleton-conditioned,
-  layout-aware arrangement generation. No candidate model has been trained."
+- **Now:** "Experiment code based on Mapperatorinator V32: skeleton-constrained
+  column arrangement with LN state in the real decoder, a supervised LoRA runner
+  and an evaluation set-up. Tested on synthetic data only; no candidate model has
+  been trained and no improvement has been measured."
 - **After implementation and evaluation:** identify the exact task/decoder
   changes, inherited base revision, human supervision, comparison methods and
   measured outcomes. Report negative results and regressions as well.
