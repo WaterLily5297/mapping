@@ -59,6 +59,13 @@ export function checkStyle(map: Beatmap, requested: readonly string[] = []): Sty
   });
 }
 
+export interface PostprocessStepTrace {
+  step: string;
+  status: 'applied' | 'reverted' | 'skipped';
+  changed: number;
+  detail: string;
+}
+
 export interface AiPostResult {
   map: Beatmap;
   removedOverlaps: number;
@@ -74,6 +81,8 @@ export interface AiPostResult {
   trimmedOvermapNotes?: number;
   /** bars that only looped a pattern again, given other lanes (same rhythm, chords and holds) */
   loopBarsVaried?: number;
+  /** step-by-step audit of every post-process stage (applied / reverted / skipped) */
+  trace?: PostprocessStepTrace[];
 }
 
 const JACK_STYLE_TAGS = new Set(['style/chordjack', 'style/longjack', 'skillset/speedjack', 'skillset/wristjack']);
@@ -82,9 +91,17 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
   let map = parseOsu(osuText);
   if (getKeys(map) !== o.keys) setKeys(map, o.keys);
   const before = map.notes.length;
+  const trace: PostprocessStepTrace[] = [];
   // a long note snapped to zero (or negative) length is a plain note
   for (const n of map.notes) if (n.endTime !== undefined && n.endTime <= n.time) delete n.endTime;
   map = fixOverlaps(map);
+  const overlapDelta = before - map.notes.length;
+  trace.push({
+    step: 'fixOverlaps',
+    status: overlapDelta > 0 ? 'applied' : 'skipped',
+    changed: overlapDelta,
+    detail: overlapDelta > 0 ? `removed ${overlapDelta} overlapping note(s)` : 'no overlaps',
+  });
   // 7K..18K: fast jacks inside streams (rows of 1-2 notes) move to a free column; jacked chords stay.
   // Skipped when the user explicitly asked for a jack skillset tag, and never run on 4K/6K where V32
   // already has fewer fast jacks than ranked maps.
@@ -94,6 +111,19 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
     const bf = breakFastJacks(map, { maxRowSize: 2 });
     map = bf.map;
     fastJacksMoved = bf.moved;
+    trace.push({
+      step: 'breakFastJacks',
+      status: fastJacksMoved > 0 ? 'applied' : 'skipped',
+      changed: fastJacksMoved,
+      detail: fastJacksMoved > 0 ? `re-homed ${fastJacksMoved} stream fast jack(s)` : 'no stray stream fast jacks',
+    });
+  } else {
+    trace.push({
+      step: 'breakFastJacks',
+      status: 'skipped',
+      changed: 0,
+      detail: wantsJacks ? 'skipped (jack tag requested)' : 'skipped (<7K or MuG)',
+    });
   }
   // Section-aware anti-overstuffing ("anti-Tera"): when audio intelligence is available and overmapping
   // is not explicitly allowed (`respectCeiling !== false`), trim only genuinely over-stuffed Calm/quiet
@@ -117,11 +147,39 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
       if (dirtAfter.fastJacks <= dirtBefore.fastJacks + 2 && kinAfter >= kinBefore - 3.0) {
         map = enforced.map;
         trimmedOvermapNotes = enforced.trimmedNotes;
+        trace.push({
+          step: 'calmCeilingTrim',
+          status: 'applied',
+          changed: trimmedOvermapNotes,
+          detail: `trimmed ${trimmedOvermapNotes} over-stuffed Calm note(s) (kin ${kinBefore.toFixed(1)}→${kinAfter.toFixed(1)})`,
+        });
+      } else {
+        trace.push({
+          step: 'calmCeilingTrim',
+          status: 'reverted',
+          changed: 0,
+          detail: `reverted (${enforced.trimmedNotes} candidate trims regressed kinematics/jacks)`,
+        });
       }
+    } else {
+      trace.push({ step: 'calmCeilingTrim', status: 'skipped', changed: 0, detail: 'within Calm section ceilings' });
     }
+  } else {
+    trace.push({
+      step: 'calmCeilingTrim',
+      status: 'skipped',
+      changed: 0,
+      detail: o.respectCeiling === false ? 'disabled (allow overmapping)' : 'no audio profile',
+    });
   }
   // Non-destructive LN release alignment (cleans 12..45 ms same-hand tail staggers without moving any onset)
   const lnReleasesAligned = o.engine !== 'mug' ? alignLnReleases(map.notes, o.keys) : 0;
+  trace.push({
+    step: 'alignLnReleases',
+    status: lnReleasesAligned > 0 ? 'applied' : 'skipped',
+    changed: lnReleasesAligned,
+    detail: lnReleasesAligned > 0 ? `aligned ${lnReleasesAligned} staggered LN tail(s)` : 'no staggered LN tails',
+  });
 
   // Objective kinematics- & cleanliness-guarded long-range phrase motif unification: compensates for V32's
   // short 3.3s lookback window on 4..8 bar phrase repeats without changing onset timestamps, LN durations,
@@ -151,9 +209,26 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
         ) {
           map = cand;
           motifBarsReused = res.barsReused;
+          trace.push({
+            step: 'motifSymmetry',
+            status: 'applied',
+            changed: motifBarsReused,
+            detail: `unified ${motifBarsReused} repeating phrase bar(s) (kin ${kinBefore.toFixed(1)}→${kinAfter.toFixed(1)})`,
+          });
+        } else {
+          trace.push({
+            step: 'motifSymmetry',
+            status: 'reverted',
+            changed: 0,
+            detail: `reverted (${res.barsReused} candidate bars regressed jacks/balance/kinematics)`,
+          });
         }
+      } else {
+        trace.push({ step: 'motifSymmetry', status: 'skipped', changed: 0, detail: 'no repeating bars matched' });
       }
     }
+  } else {
+    trace.push({ step: 'motifSymmetry', status: 'skipped', changed: 0, detail: o.alignMotifs === false ? 'disabled' : 'skipped (<4K or short chart)' });
   }
   // Loop control: the model falls into cycles on steady rhythms (and motif reuse used to copy one bar
   // over a whole passage). A pattern may play twice; later repeats get other lanes, bar by bar, with
@@ -174,7 +249,15 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
         range: o.range,
       }).barsVaried;
       if (loopBarsVaried) map.notes = sortNotes(map.notes);
+      trace.push({
+        step: 'varyRepetition',
+        status: loopBarsVaried > 0 ? 'applied' : 'skipped',
+        changed: loopBarsVaried,
+        detail: loopBarsVaried > 0 ? `varied ${loopBarsVaried} looped bar(s)` : 'no excessive pattern loops',
+      });
     }
+  } else {
+    trace.push({ step: 'varyRepetition', status: 'skipped', changed: 0, detail: o.varyLoops === false ? 'disabled (--keep-loops)' : 'skipped' });
   }
   const md = map.metadata;
   if (o.title) { md.set('Title', o.title); md.set('TitleUnicode', o.title); }
@@ -199,5 +282,6 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
     motifBarsReused,
     trimmedOvermapNotes,
     loopBarsVaried,
+    trace,
   };
 }

@@ -50,7 +50,7 @@ import { buildDataset } from './lora/dataset';
 import { fetchManiaData, SHARDS, type Variant } from './data/fetch';
 import { zipDataset, makeNotebook, importLora } from './lora/notebook';
 import { cpus, totalmem } from 'node:os';
-import { checkStyle, postprocessAiMap } from './ai/postprocess';
+import { checkStyle, postprocessAiMap, type PostprocessStepTrace } from './ai/postprocess';
 import { MANIA_DESCRIPTORS } from './ai/descriptors';
 import { MAPPERS, referenceMappers, mapperName } from './ai/mappers';
 import { aiDefaultsFor, defaultLora, modelStars } from './ai/defaults';
@@ -440,6 +440,8 @@ interface ServerJob {
   seamFixes?: SeamFixReport;
   /** Per-section generated stats */
   sectionSummary?: ({ id: string; name: string; t0: number; t1: number; notes: number; stars: number; target?: number; requested?: number } & Partial<SectionActuals>)[];
+  /** Step-by-step post-process trace */
+  postTrace?: PostprocessStepTrace[];
   /** settings that contradicted each other and how they were resolved (resolve.ts) */
   issues?: ParamIssue[];
   /** the star fit was limited to keep most of the model's chart */
@@ -877,6 +879,11 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         // checked on the final chart: forced patterns, the star fit and the edits all change it
         sj.styleCheck = checkStyle(post.map, opts.descriptors);
         sj.removedOverlaps = post.removedOverlaps;
+        sj.postTrace = post.trace;
+        if (post.trace?.length) {
+          const active = post.trace.filter((t) => t.status !== 'skipped');
+          if (active.length) pushLog(`postprocess trace: ${active.map((t) => `${t.step}=${t.status}(${t.changed})`).join(', ')}`);
+        }
         sj.state = 'done';
       }).catch((e: Error) => {
         sj.state = sj.state === 'cancelled' ? 'cancelled' : 'error';
@@ -895,7 +902,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       }
       return sendJson(res, 200, {
         state: sj.state, seconds: Math.round((Date.now() - sj.started) / 1000), log: sj.log.slice(-12),
-        osu: sj.osu, styleCheck: sj.styleCheck, removedOverlaps: sj.removedOverlaps, stars: sj.stars, fitFrom: sj.fitFrom, fitPartial: sj.fitPartial, candidates: sj.candidates, advanced: sj.advanced, seamFixes: sj.seamFixes, sectionSummary: sj.sectionSummary, issues: sj.issues, error: sj.error,
+        osu: sj.osu, styleCheck: sj.styleCheck, removedOverlaps: sj.removedOverlaps, stars: sj.stars, fitFrom: sj.fitFrom, fitPartial: sj.fitPartial, candidates: sj.candidates, advanced: sj.advanced, seamFixes: sj.seamFixes, sectionSummary: sj.sectionSummary, issues: sj.issues, postTrace: sj.postTrace, error: sj.error,
       });
     }
     return sendJson(res, 404, { error: 'unknown endpoint' });

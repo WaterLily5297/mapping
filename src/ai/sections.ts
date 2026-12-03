@@ -14,6 +14,11 @@ import { starRating } from '../analysis/difficulty';
 import { computeMsd } from '../analysis/msd';
 import { classifyPatterns } from '../analysis/patterns';
 import { analyzeShapes, type ShapeMix } from '../analysis/shapes';
+import {
+  applyArrangementToSelection,
+  getReferenceById,
+  type PatternReference,
+} from '../analysis/patternlib';
 import { placeColumns, STYLES, type PlannedRow, type Style } from '../automap/patternize';
 import type { StyleChoice } from '../automap/generate';
 import type { AudioProfile } from '../automap/audiofeatures';
@@ -270,6 +275,10 @@ export interface SectionSpec {
   constraints?: SectionConstraints;
   /** Optional reference chart profile guiding this section. */
   reference?: ReferenceChartProfile;
+  /** Optional Pattern Reference Library entry ID pinned to guide this section's arrangement. */
+  referencePatternId?: string;
+  /** Human-readable name of the pinned Pattern Reference Library entry. */
+  referencePatternName?: string;
   /** Optional per-section AI Advanced Settings override. */
   advanced?: Partial<AiAdvancedSettings>;
   /** Optional deterministic seed for regenerating this section independently. */
@@ -1265,4 +1274,46 @@ export function measureSection(map: Beatmap, t0: number, t1: number): SectionAct
     lnShare: inSlice.length ? +(inSlice.filter((n) => isLN(n)).length / inSlice.length).toFixed(3) : 0,
     maxChord: Math.max(0, ...rows.values()),
   };
+}
+
+/**
+ * Configure a `SectionSpec` from a Pattern Reference Library entry: sets its pattern preset,
+ * validated V32 tags, and pins `referencePatternId` / `referencePatternName`.
+ */
+export function applyReferencePatternToSection(sec: SectionSpec, ref: PatternReference): SectionSpec {
+  const validPreset = SECTION_PATTERNS.some((p) => p.id === ref.sectionPreset)
+    ? (ref.sectionPreset as SectionPatternId)
+    : sec.pattern;
+  const validSet = new Set(MANIA_DESCRIPTORS.map((d) => d.tag.trim()));
+  const validTags = ref.v32Tags.filter((t) => validSet.has(t.trim()));
+  return {
+    ...sec,
+    isBreak: false,
+    pattern: validPreset,
+    tags: validTags.length ? [...new Set(validTags)] : sec.tags,
+    referencePatternId: ref.id,
+    referencePatternName: ref.name,
+  };
+}
+
+/**
+ * Optionally apply a pinned Pattern Reference Library entry's column arrangement flow to notes
+ * inside `[sec.t0, sec.t1)`, keeping exact timestamps and LN durations intact across 1K–18K.
+ */
+export function applySectionReferenceFlow(
+  map: Beatmap,
+  sec: SectionSpec,
+  customRef?: PatternReference,
+): Beatmap {
+  if (!sec.referencePatternId && !customRef) return map;
+  const ref = customRef ?? (sec.referencePatternId ? getReferenceById(sec.referencePatternId) : undefined);
+  if (!ref) return map;
+  const K = getKeys(map);
+  const inside = map.notes.filter((n) => n.time >= sec.t0 - 2 && n.time < sec.t1 - 2);
+  if (inside.length < 4) return map;
+  const outside = map.notes.filter((n) => n.time < sec.t0 - 2 || n.time >= sec.t1 - 2).map((n) => ({ ...n }));
+  const arranged = applyArrangementToSelection(inside, ref, K);
+  const next = cloneBeatmap(map);
+  next.notes = sortNotes([...outside, ...arranged]);
+  return fixOverlaps(next);
 }

@@ -46,6 +46,7 @@
     <symbol id="i-hands" viewBox="0 0 24 24"><rect x="3.5" y="6" width="7" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><rect x="13.5" y="6" width="7" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 19.5h16M5 15l4-5 3.5 3L19 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 9v4.5m0 3.3v.01M10.3 4.2 2.8 17.5A2 2 0 0 0 4.5 20.5h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 22V5.5zM20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 2V5.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   </svg>
 
   <header id="appbar">
@@ -53,6 +54,7 @@
     <nav class="viewtabs" role="tablist">
       <button data-view="studio" class="on" role="tab"><svg><use href="#i-spark"/></svg>Generate</button>
       <button data-view="editor" role="tab"><svg><use href="#i-edit"/></svg>Editor</button>
+      <button data-view="reference" role="tab"><svg><use href="#i-book"/></svg>Reference</button>
     </nav>
     <div class="grow"></div>
     <span class="appbar-note" id="app-version">osu!mania · 1K–18K · runs on your computer</span>
@@ -765,6 +767,15 @@
           <button id="sv-ramp">Ramp</button>
         </div>
         <div class="row wrap"><button id="sv-clear">Remove SV in the range</button><label class="chk"><input id="sv-show" type="checkbox" checked /> SV on the overview</label></div>
+        <h4>Section dynamics template (Audio Intelligence)</h4>
+        <div class="row wrap">
+          <select id="sv-sec-preset">
+            <option value="subtle-dynamics">Subtle dynamics (0.92x–1.08x)</option>
+            <option value="climax-lift">Climax lift (0.94x–1.12x)</option>
+            <option value="drop-breath">Drop breath + accent (0.88x–1.18x)</option>
+          </select>
+          <button id="sv-sec-apply" title="Apply restrained, Ranked-safe SV shifts matching detected song sections">Apply to song sections</button>
+        </div>
         <p class="muted small">Green lines only: red lines and notes stay. Each edit is one step you can undo. The overview shows the speed as a line (centre ×1, left slower, right faster).</p>
         <div id="sv-list" class="list"></div>
       </section>
@@ -834,6 +845,14 @@
           <select id="pat-filter"><option value="">all types</option></select>
         </div>
         <div id="pat-list" class="list"></div>
+        <h3>Reference arrangement library</h3>
+        <div class="row wrap">
+          <button id="ed-ref-find" title="Match the selected Editor notes against the Reference Library">Find similar references</button>
+          <button id="ed-ref-save" title="Save the selected 1–8 beat Editor snippet to your local Reference Library">Save selection</button>
+          <button id="ed-ref-open" title="Open the full Reference Library view">Open Reference</button>
+        </div>
+        <p class="muted small">Select 1–8 beats in the editor to match against canonical arrangements or save your own reference snippet locally.</p>
+        <div id="ed-ref-matches" class="ref-sim-list"></div>
       </section>
 
       <section data-panel="check" hidden>
@@ -1051,6 +1070,84 @@
     <canvas id="overview" title="Click to seek"></canvas>
   </main>
   <footer id="status">Ready. Open a .osz / .osu and an audio file, or create a new map.</footer>
+  </div>
+
+  <div id="view-reference" class="view" hidden>
+    <div class="ref-shell">
+      <div class="ref-head">
+        <div class="ref-head-title">
+          <span class="ja" lang="ja" aria-hidden="true">配置リファレンス</span>
+          <h2>Pattern Reference Library <span class="hint" id="ref-count"></span></h2>
+          <p class="muted small">Canonical osu!mania arrangement handbook &amp; personal local snippet library (1K–18K). Study flow, fingering, and Good-vs-Bad modding contrasts, audition with hitsounds, or apply directly in Editor &amp; Studio.</p>
+        </div>
+        <div class="ref-head-actions">
+          <button type="button" class="secondary small" id="ref-save-from-editor"><svg class="ic"><use href="#i-plus"/></svg>Save Editor selection</button>
+          <button type="button" class="secondary small" id="ref-import-chart"><svg class="ic"><use href="#i-upload"/></svg>Import .osu/.osz</button>
+          <input id="ref-import-chart-file" type="file" accept=".osu,.osz" hidden />
+          <button type="button" class="ghost small" id="ref-export-json"><svg class="ic"><use href="#i-download"/></svg>Export JSON</button>
+          <button type="button" class="ghost small" id="ref-import-json"><svg class="ic"><use href="#i-file"/></svg>Import JSON</button>
+          <input id="ref-import-json-file" type="file" accept=".json,application/json" hidden />
+        </div>
+      </div>
+
+      <div class="ref-toolbar">
+        <div class="ref-cats" id="ref-cats" role="group" aria-label="Pattern categories"></div>
+        <div class="ref-filters">
+          <label class="ref-fl"><span>Keys</span><select id="ref-keys"></select></label>
+          <label class="ref-fl"><span>Scene</span><select id="ref-use"></select></label>
+          <label class="ref-fl"><span>Source</span>
+            <select id="ref-source">
+              <option value="all">All</option>
+              <option value="builtin">Built-in handbook</option>
+              <option value="user">My saved</option>
+            </select>
+          </label>
+          <input id="ref-search" type="search" placeholder="Search pattern, alias, tag…" aria-label="Search reference patterns" />
+        </div>
+      </div>
+
+      <div class="ref-layout">
+        <div class="ref-grid" id="ref-grid" aria-label="Pattern cards"></div>
+
+        <aside class="ref-inspector" aria-label="Pattern inspector">
+          <div class="ref-detail-head">
+            <div>
+              <h3 id="ref-detail-title">Pattern</h3>
+              <div class="muted small mono" id="ref-detail-aliases"></div>
+            </div>
+            <div id="ref-detail-hands" class="ref-detail-hands"></div>
+          </div>
+
+          <div class="ref-stage-controls">
+            <button type="button" class="primary small" id="ref-play" title="Audition with Web Audio hitsounds"></button>
+            <label class="ref-bpm-wrap">
+              <span id="ref-bpm-v" class="mono">165 BPM</span>
+              <input id="ref-bpm" type="range" min="60" max="300" step="5" value="165" />
+            </label>
+            <label class="chk small"><input id="ref-metro" type="checkbox" checked /> click</label>
+            <span class="ref-sep"></span>
+            <button type="button" class="secondary small" id="ref-toggle-mirror" title="Mirror left-to-right">Mirror</button>
+            <button type="button" class="secondary small" id="ref-shift-left" title="Shift lanes left"><svg class="ic"><use href="#i-prev"/></svg></button>
+            <span class="mono small" id="ref-shift-v" title="Column shift">0</span>
+            <button type="button" class="secondary small" id="ref-shift-right" title="Shift lanes right"><svg class="ic"><use href="#i-next"/></svg></button>
+            <button type="button" class="secondary small on" id="ref-toggle-flow" title="Toggle kinematic lane-flow lines">Flow</button>
+            <button type="button" class="secondary small on" id="ref-toggle-anti" hidden title="Toggle Good vs Bad modding comparison">vs Bad</button>
+          </div>
+
+          <div class="ref-stage-svg" id="ref-stage-svg"></div>
+
+          <div class="ref-apply-bar">
+            <button type="button" class="primary small" id="ref-insert-editor" title="Insert this arrangement at the Editor cursor (snapped, undoable)"><svg class="ic"><use href="#i-plus"/></svg>Insert at Editor cursor</button>
+            <button type="button" class="secondary small" id="ref-apply-sel" disabled title="Keep selected Editor note timestamps, rearrange columns to follow this pattern"><svg class="ic"><use href="#i-refresh"/></svg>Rearrange Editor selection</button>
+            <button type="button" class="secondary small" id="ref-apply-studio" title="Pin this arrangement's style and tags to the active Studio Part-by-Part section"><svg class="ic"><use href="#i-spark"/></svg>Use in Studio section</button>
+            <button type="button" class="ghost small" id="ref-delete" hidden title="Delete this saved personal reference"><svg class="ic"><use href="#i-x"/></svg>Delete</button>
+          </div>
+
+          <div class="ref-metrics" id="ref-metrics"></div>
+          <div class="ref-guide" id="ref-guide"></div>
+        </aside>
+      </div>
+    </div>
   </div>
   <script type="module" src="/src/ui/boot.ts"></script>
 </body>

@@ -7,6 +7,7 @@
  * event handlers.
  */
 import type { Note } from '../core/beatmap';
+import type { RefNote } from '../analysis/patternlib';
 import { starColor } from './stars';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -370,5 +371,172 @@ export function emptyStateSvg(): string {
     parts.push(`<rect class="es-note es-n${c % 3}" x="${x0 + c * cw + 1}" y="${end ?? y}" width="${cw - 4}" height="5" rx="2.5"/>`);
   }
   parts.push(`<rect class="es-judge" x="${x0}" y="${H - 12}" width="${lanes * cw - 2}" height="2" rx="1"/></svg>`);
+  return parts.join('');
+}
+
+// ------------------------------------------------------------------ reference arrangement diagram
+
+export interface ReferencePatternSvgOpts {
+  width?: number;
+  height?: number;
+  beats?: number;
+  /** Draw kinematic flow arrows connecting consecutive rows. */
+  showFlow?: boolean;
+  /** Draw beat numbers along the left gutter. */
+  showBeatLabels?: boolean;
+  /** Optional active audition cursor in beats (0..beats). */
+  playheadBeat?: number | null;
+  /** Highlight this diagram as an anti-pattern ("bad") reference. */
+  badTone?: boolean;
+  title?: string;
+}
+
+/** Snap colour class matching osu! editor convention (1/1 white, 1/2 red, 1/4 blue/teal, 1/3 purple). */
+function beatSnapClass(beat: number): string {
+  const frac = Math.abs(beat - Math.round(beat));
+  if (frac < 0.04) return 'rv-s1';
+  if (Math.abs(frac - 0.5) < 0.04) return 'rv-s2';
+  if (Math.abs(frac - 0.25) < 0.04 || Math.abs(frac - 0.75) < 0.04) return 'rv-s4';
+  if (Math.abs(frac - 1 / 3) < 0.05 || Math.abs(frac - 2 / 3) < 0.05) return 'rv-s3';
+  return 'rv-s8';
+}
+
+/**
+ * Rich interactive SVG playfield for the Pattern Reference Library (1K–18K):
+ * snap-coloured beat grid lines, hand shading, 11K–18K co-op divider, optional kinematic flow
+ * polylines, modding flaw highlights, and a live audition playhead line.
+ */
+export function referencePatternSvg(
+  notes: readonly RefNote[],
+  keys: number,
+  o: ReferencePatternSvgOpts = {},
+): string {
+  const K = clamp(Math.round(keys), 1, 18);
+  const beats = Math.max(1, o.beats ?? 4);
+  const W = o.width ?? 260;
+  const H = o.height ?? 240;
+  const gutterL = o.showBeatLabels ? 24 : 8;
+  const padR = 8;
+  const laneTop = 10;
+  const numH = K > 12 ? 12 : 14;
+  const judgeY = H - numH - 8;
+  const playW = W - gutterL - padR;
+  const colW = playW / K;
+  const spanBeats = beats + 0.35;
+  const yOf = (b: number) => judgeY - ((b + 0.12) / spanBeats) * (judgeY - laneTop);
+
+  const parts: string[] = [];
+  parts.push(
+    `<svg class="viz viz-ref${o.badTone ? ' viz-ref-bad' : ''}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(o.title ?? `${K}K reference arrangement`)}">`,
+  );
+  parts.push(`<title>${esc(o.title ?? `${K}K reference arrangement`)}</title>`);
+  parts.push(`<rect class="pv-bg${o.badTone ? ' rv-bg-bad' : ''}" x="0" y="0" width="${W}" height="${H}" rx="4"/>`);
+
+  // Hand-shaded lanes
+  for (let c = 0; c < K; c++) {
+    const h = handOf(c, K);
+    parts.push(`<rect class="pv-lane pv-h${h < 0 ? 'm' : h}" x="${r1(gutterL + c * colW)}" y="${laneTop}" width="${r1(colW)}" height="${r1(judgeY - laneTop)}"/>`);
+  }
+
+  // Beat & subdivision grid lines (1/4 subtle, 1/2 medium, 1/1 strong)
+  for (let q = 0; q <= beats * 4; q++) {
+    const b = q / 4;
+    const y = yOf(b);
+    if (y < laneTop - 0.5 || y > judgeY + 0.5) continue;
+    const cls = q % 4 === 0 ? 'rv-grid-1' : q % 2 === 0 ? 'rv-grid-2' : 'rv-grid-4';
+    parts.push(`<line class="${cls}" x1="${gutterL}" x2="${W - padR}" y1="${r1(y)}" y2="${r1(y)}"/>`);
+    if (o.showBeatLabels && q % 4 === 0 && b < beats) {
+      parts.push(`<text class="rv-beat-lbl" x="${gutterL - 4}" y="${r1(y + 3)}">${Math.round(b) + 1}</text>`);
+    }
+  }
+
+  // Column & hand / co-op dividers
+  for (let c = 1; c < K; c++) {
+    const x = r1(gutterL + c * colW);
+    const coopMid = isCoop(K) && c === Math.floor(K / 2);
+    const handEdge = !coopMid && handOf(c, K) !== handOf(c - 1, K) && handOf(c, K) >= 0 && handOf(c - 1, K) >= 0;
+    parts.push(`<line class="${coopMid ? 'pv-coop' : handEdge ? 'pv-hand' : 'pv-div'}" x1="${x}" x2="${x}" y1="${laneTop}" y2="${judgeY}"/>`);
+  }
+  if (isCoop(K)) {
+    const half = Math.floor(K / 2);
+    parts.push(`<text class="pv-player" x="${r1(gutterL + (half * colW) / 2)}" y="${laneTop + 10}">P1</text>`);
+    parts.push(`<text class="pv-player" x="${r1(gutterL + half * colW + ((K - half) * colW) / 2)}" y="${laneTop + 10}">P2</text>`);
+  }
+
+  // Group into rows for chord bars and optional flow path
+  const rowMap = new Map<number, RefNote[]>();
+  for (const nt of notes) {
+    const q = Math.round(nt.beat * 48) / 48;
+    const list = rowMap.get(q) ?? [];
+    list.push(nt);
+    rowMap.set(q, list);
+  }
+  const sortedBeats = [...rowMap.keys()].sort((a, b) => a - b);
+
+  // Optional kinematic flow polyline linking consecutive row centroids
+  if (o.showFlow && sortedBeats.length >= 2) {
+    const pts: Array<{ x: number; y: number; cols: number[]; beat: number }> = sortedBeats.map((b) => {
+      const row = rowMap.get(b)!;
+      const avgCol = row.reduce((s, r) => s + r.col, 0) / row.length;
+      return { x: gutterL + (avgCol + 0.5) * colW, y: yOf(b), cols: row.map((r) => r.col), beat: b };
+    });
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      const sameLaneJack = b.beat - a.beat <= 0.3 && a.cols.some((c) => b.cols.includes(c));
+      parts.push(`<line class="${sameLaneJack ? 'rv-flow-jack' : 'rv-flow'}" x1="${r1(a.x)}" y1="${r1(a.y)}" x2="${r1(b.x)}" y2="${r1(b.y)}"/>`);
+    }
+  }
+
+  // Chord connectors
+  for (const b of sortedBeats) {
+    const row = rowMap.get(b)!;
+    if (row.length < 2) continue;
+    const y = r1(yOf(b));
+    const cols = row.map((r) => r.col);
+    const x0 = r1(gutterL + (Math.min(...cols) + 0.5) * colW);
+    const x1 = r1(gutterL + (Math.max(...cols) + 0.5) * colW);
+    parts.push(`<line class="pv-chord" x1="${x0}" x2="${x1}" y1="${y}" y2="${y}"/>`);
+  }
+
+  // LN bodies
+  const inset = Math.min(2.6, colW * 0.14);
+  for (const nt of notes) {
+    if (!nt.lnBeats || nt.lnBeats <= 0) continue;
+    const y0 = yOf(nt.beat);
+    const y1 = yOf(Math.min(beats + 0.15, nt.beat + nt.lnBeats));
+    parts.push(
+      `<rect class="pv-ln${nt.flaw ? ' rv-flaw-ln' : ''}" x="${r1(gutterL + nt.col * colW + inset * 1.7)}" y="${r1(Math.min(y0, y1))}" width="${r1(Math.max(2, colW - inset * 3.4))}" height="${r1(Math.max(3, Math.abs(y0 - y1)))}" rx="1.5"/>`,
+    );
+  }
+
+  // Note heads (snap-accented border / flaw highlight)
+  const headH = clamp(colW * 0.32, 3.4, 7.5);
+  for (const nt of notes) {
+    const h = handOf(nt.col, K);
+    const y = yOf(nt.beat);
+    const snapCls = beatSnapClass(nt.beat);
+    const cls = nt.flaw
+      ? 'pv-head rv-flaw'
+      : `pv-head pv-n${h < 0 ? 'm' : h} ${snapCls}${nt.accent ? ' rv-accent' : ''}`;
+    const tip = `beat ${(nt.beat + 1).toFixed(2)} · lane ${nt.col + 1}${nt.lnBeats ? ` · LN ${nt.lnBeats}b` : ''}${nt.flaw ? ' · modding issue' : ''}`;
+    parts.push(
+      `<rect class="${cls}" x="${r1(gutterL + nt.col * colW + inset)}" y="${r1(y - headH / 2)}" width="${r1(Math.max(2.4, colW - inset * 2))}" height="${r1(headH)}" rx="${r1(Math.min(2, headH / 2))}"><title>${esc(tip)}</title></rect>`,
+    );
+  }
+
+  // Audition playhead
+  if (o.playheadBeat != null && o.playheadBeat >= 0 && o.playheadBeat <= beats + 0.1) {
+    const py = r1(yOf(o.playheadBeat));
+    parts.push(`<line class="rv-playhead" x1="${gutterL}" x2="${W - padR}" y1="${py}" y2="${py}"/>`);
+  }
+
+  // Judgement bar & lane numbers
+  parts.push(`<rect class="pv-judge" x="${gutterL}" y="${r1(judgeY)}" width="${r1(playW)}" height="2" rx="1"/>`);
+  const every = K > 12 ? 2 : 1;
+  for (let c = 0; c < K; c++) {
+    if (c % every && c !== K - 1) continue;
+    parts.push(`<text class="pv-num" x="${r1(gutterL + (c + 0.5) * colW)}" y="${H - 4}">${c + 1}</text>`);
+  }
+  parts.push('</svg>');
   return parts.join('');
 }
