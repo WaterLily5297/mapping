@@ -171,6 +171,8 @@ AI mapper (Mapperatorinator; set it up with: maniamap setup ai, or in the app):
                                     0.5 / 0.4, leaves seconds without notes on dense charts)
            [--temp 0.78 --top-p 0.85 --timeshift-bias 0]  V32 decoding sampling controls
            [--no-align-motifs]      disable kinematics-guarded long-range phrase motif unification
+           [--keep-loops]           keep bars that only loop a pattern played twice already
+                                    (by default they get other lanes, same rhythm and chords)
            [--advanced settings.json | '{"breakFollow":1,...}']  Advanced Settings: instrument
                                     priority, onset precision, timbre sensitivity, melody following,
                                     sound direction, break following, keystroke feel, expressiveness,
@@ -1334,7 +1336,7 @@ async function runAi(input: string, a: Args) {
           const p = postprocessAiMap(text, {
             keys, stars: +rs.stars.toFixed(1), audioFilename: basename(input), title: opts.title, artist: opts.artist,
             requestedTags: secOpts.descriptors, audioProfile: aiAudioProfile, bpm: aiBpm,
-            respectCeiling: !a['allow-overmap'], range: { lo: sec.t0, hi: sec.t1 },
+            respectCeiling: !a['allow-overmap'], range: { lo: sec.t0, hi: sec.t1 }, varyLoops: !a['keep-loops'], seed: opts.seed,
           });
           p.map = keepRange(p.map, sec.t0, sec.t1);
           return p;
@@ -1396,7 +1398,7 @@ async function runAi(input: string, a: Args) {
     start: (o) => { job = runMapperatorinator(o, onLine, install); return job; },
     post: (text) => postprocessAiMap(text, {
       keys, stars: +target.toFixed(1), audioFilename: basename(input), title: opts.title, artist: opts.artist,
-      requestedTags: opts.descriptors, alignMotifs: !a['no-align-motifs'],
+      requestedTags: opts.descriptors, alignMotifs: !a['no-align-motifs'], varyLoops: !a['keep-loops'], seed: opts.seed,
       audioProfile: a['no-ceiling-trim'] || a['allow-overmap'] ? undefined : aiAudioProfile,
       bpm: aiBpm,
       respectCeiling: !a['allow-overmap'] && !!a['fit-ceiling'],
@@ -1414,6 +1416,7 @@ async function runAi(input: string, a: Args) {
     post.trimmedOvermapNotes ? `${post.trimmedOvermapNotes} quiet/bloat notes trimmed (anti-overmap)` : '',
     post.lnReleasesAligned ? `${post.lnReleasesAligned} LN tail staggers aligned` : '',
     post.motifBarsReused ? `${post.motifBarsReused} repeating bars motif-unified` : '',
+    post.loopBarsVaried ? `${post.loopBarsVaried} looping bars varied` : '',
   ].filter(Boolean);
   if (postNotes.length) console.log(`post-process: ${postNotes.join(' · ')}`);
   const got = starRating(post.map).stars;

@@ -18,7 +18,17 @@ export interface MotifSymmetryOptions {
   stereo?: boolean;
   /** Enable bar-window beam refinement on non-motif bars (default true for K >= 4). */
   beamRefine?: boolean;
+  /** most bars in a row that replay one motif (default MAX_CONSECUTIVE_REUSE) */
+  maxConsecutiveReuse?: number;
 }
+
+/**
+ * A motif is replayed in at most this many bars in a row (A A' A A' is one 4-bar phrase); the next
+ * bar with the same rhythm keeps its own columns and becomes a new motif. Without the cap one bar
+ * was copied onto every later bar with its rhythm, so steady passages became one bar looped for
+ * the whole song.
+ */
+export const MAX_CONSECUTIVE_REUSE = 3;
 
 export interface MotifSymmetryReport {
   barsTotal: number;
@@ -38,6 +48,9 @@ interface StoredMotif {
   contour: Int8Array;
   cols: number[][];
   lastMirrored: boolean;
+  /** bar this motif last played in, and how many bars in a row replayed it */
+  lastBar: number;
+  run: number;
 }
 
 function ergoHandOf(c: number, K: number): number {
@@ -540,6 +553,8 @@ export function applyMotifSymmetry(
   const barKeys = [...groups.keys()].sort((a, b) => a - b);
   const motifs: StoredMotif[] = [];
   const guard = new LoopGuard({ maxIterations: 25000, maxMs: 300 });
+  const maxRun = Math.max(0, opts.maxConsecutiveReuse ?? MAX_CONSECUTIVE_REUSE);
+  const played = (m: { lastBar: number; run: number }, b: number) => { m.run = m.lastBar === b - 1 ? m.run + 1 : 1; m.lastBar = b; };
 
   let barsReused = 0;
   let barsMirrored = 0;
@@ -605,6 +620,7 @@ export function applyMotifSymmetry(
     for (let m = motifs.length - 1; m >= Math.max(0, motifs.length - 64); m--) {
       if (!guard.step()) break;
       const cand = motifs[m];
+      if (cand.lastBar === b - 1 && cand.run >= maxRun) continue;
       const sim = cosineSim(rVec, cand.rhythmVec);
       if (sim < 0.84) continue;
       if (Math.abs(cand.relTimes.length - relTimes.length) > Math.max(2, Math.floor(relTimes.length * 0.25))) continue;
@@ -667,6 +683,7 @@ export function applyMotifSymmetry(
           if (checkBarEdgesSafe(idx, opt.base, rows, cols, opts.jackLimit)) {
             idx.forEach((i, k) => { cols[i] = [...opt.base[k]]; });
             motif.lastMirrored = opt.isMirror;
+            played(motif, b);
             barsReused++;
             if (opt.isMirror) barsMirrored++;
             applied = true;
@@ -677,6 +694,7 @@ export function applyMotifSymmetry(
           if (built && built.exactCount + built.layeredCount >= Math.max(3, Math.floor(idx.length * 0.6))) {
             idx.forEach((i, k) => { cols[i] = built.out[k]; });
             motif.lastMirrored = opt.isMirror;
+            played(motif, b);
             if (mode === 'layered' || built.layeredCount > 0) barsLayered++;
             else barsReused++;
             if (opt.isMirror) barsMirrored++;
@@ -711,6 +729,8 @@ export function applyMotifSymmetry(
         contour,
         cols: idx.map((i) => [...cols[i]]),
         lastMirrored: false,
+        lastBar: b,
+        run: 0,
       });
     }
 
@@ -815,6 +835,8 @@ export interface ChartMotifOptions {
   jackMs: number;
   /** When true, never flip the directional sign of consecutive row centroids (preserves Sound Direction). */
   preserveDirection?: boolean;
+  /** most bars in a row that replay one motif (default MAX_CONSECUTIVE_REUSE) */
+  maxConsecutiveReuse?: number;
 }
 
 /**
@@ -853,9 +875,12 @@ export function applyChartMotifSymmetry(
     rhythmVec: Float32Array;
     cols: number[][];
     lastMirrored: boolean;
+    lastBar: number;
+    run: number;
   }
   const motifs: NoteMotif[] = [];
   const guard = new LoopGuard({ maxIterations: 15000, maxMs: 200 });
+  const maxRun = Math.max(0, opts.maxConsecutiveReuse ?? MAX_CONSECUTIVE_REUSE);
   let barsReused = 0;
   let barsMirrored = 0;
 
@@ -1010,6 +1035,7 @@ export function applyChartMotifSymmetry(
     for (let m = motifs.length - 1; m >= Math.max(0, motifs.length - 48); m--) {
       if (!guard.step()) break;
       const cand = motifs[m];
+      if (cand.lastBar === b - 1 && cand.run >= maxRun) continue;
       if (Math.abs(cand.relTimes.length - relTimes.length) > Math.max(2, Math.floor(relTimes.length * 0.25))) continue;
       const sim = cosineSim(rVec, cand.rhythmVec);
       if (sim < 0.85) continue;
@@ -1052,6 +1078,8 @@ export function applyChartMotifSymmetry(
             rows[rowIdx].notes.forEach((n, j) => { n.column = candCols[k][j]; });
           });
           motif.lastMirrored = opt.mir;
+          motif.run = motif.lastBar === b - 1 ? motif.run + 1 : 1;
+          motif.lastBar = b;
           barsReused++;
           if (opt.mir) barsMirrored++;
           applied = true;
@@ -1067,6 +1095,8 @@ export function applyChartMotifSymmetry(
         rhythmVec: rVec,
         cols: idx.map((i) => rows[i].notes.map((n) => n.column)),
         lastMirrored: false,
+        lastBar: b,
+        run: 0,
       });
     }
   }
