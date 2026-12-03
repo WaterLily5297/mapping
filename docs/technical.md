@@ -1143,6 +1143,30 @@ Completely decoupled from strict Vibe Mapping and chart generation, `scoreFeel(m
 - **Direct Editor & Studio workflow:** `findSimilarReferences()` matches Editor selections by rhythm-grid cosine similarity, chord weight, and LN ratio; `insertReferenceAtCursor()` snaps and inserts cleanly with undo; `applyArrangementToSelection()` rearranges selected columns while keeping exact original timestamps and LN durations; and `applyReferencePatternToSection()` pins a reference's preset and validated V32 tags onto a Studio Part-by-Part section.
 - **Section SV templates, sustain-aware LN tails, recurring-section continuity & post-process trace:** `applySectionSvTemplate()` (`src/tools/sv.ts`) generates restrained Ranked-readable green-line curves (`subtle-dynamics`, `climax-lift`, `drop-breath`) from Audio Intelligence sections; `alignLnTailsToHarmonicDecay()` (`src/automap/longnotes.ts`) trims LN tails that stretch into harmonic silence onto the 1/4-beat grid; `harmonizeRecurringSections()` (`src/ai/sections.ts`) links recurring musical clusters (`clusterId`, e.g. Chorus B1 → B2) with kinematics-guarded mirrored continuity; and `postprocessAiMap()` returns `trace: PostprocessStepTrace[]` auditing every applied, reverted, or skipped post-process step (surfaced in Studio's result card).
 
+### Quality budgets and independent event evaluation
+
+`guardedFitDifficulty` now passes a hard note-edit budget into `fitDifficulty`. The budget is the
+floor of the original note count times `maxEditShare`; zero is valid. Addition and removal search
+candidates cannot exceed it. A bounded conservative retry may return a partial fit when the target
+cannot be met inside the budget. Strict Vibe remains separate and does not use this fitter.
+
+The lane trainer's inner validation includes a zero-share candidate that keeps the prior exactly.
+Other candidates are evaluated at the same four-decimal precision used in the output model. Ties
+prefer the smaller change. Outer held-out songs never select the share. The JSONL report preserves
+the old field names and adds `priorNll`, `fitNll` (unrounded full fit), `selectedNll`, `selectedShare`,
+inner validation details, per-song NLLs, and a paired selected-minus-prior summary. Its descriptive
+95% bootstrap interval resamples whole mapper groups rather than correlated transitions; with fewer
+than two held-out mappers the interval is null. Legacy `songs` and `mappers` count admitted charts;
+`scoredSongs` and `scoredMappers` count those contributing eligible transitions to the reported loss.
+These lane losses measure chord-column arrangement,
+not acoustic recognition or onset precision. No shipped model is changed by the validation fix alone.
+
+The real-audio benchmark uses explicit percentage populations and schema version 2; see
+[the sign-off and metric definitions](real-audio-signoff.md). Its checks still cover execution and
+export integrity, not acoustic ground truth. The separate [annotation evaluator](vibe-annotation-evaluation.md)
+scores Strict Vibe traces against independently reviewed audio events, with coverage and provenance
+reported explicitly. Neither evaluator modifies `src/vibe` or a generated chart.
+
 ## Related projects worth studying
 
 | Project | Why it's useful here |

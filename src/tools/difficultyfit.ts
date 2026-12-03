@@ -23,6 +23,9 @@ export interface FitOptions {
   tolerance?: number;
   /** bisection steps (default 12) */
   maxIter?: number;
+  /** Hard maximum note additions/removals. Rounded down; negative/non-finite values allow no edits.
+   * Omit for the usual unconstrained fit. */
+  maxEdits?: number;
   seed?: number;
   /** when adding notes is not enough, also allow 1/2-beat chord jacks (never faster than 1/4 beat
    *  or 100 ms). Off by default: the result stays as clean as the source. */
@@ -57,6 +60,8 @@ export interface FitResult {
   added: number;
   removed: number;
   reached: boolean;
+  /** The search hit maxEdits while its target was still outside tolerance. */
+  budgetLimited: boolean;
 }
 
 /** Official osu! SR (what Mapperatorinator's difficulty input means) estimated from the Rebirth rating.
@@ -243,53 +248,82 @@ function applyAdditions(map: Beatmap, cands: Candidate[], count: number, jackBea
 
 export function fitDifficulty(map: Beatmap, target: number, opts: FitOptions = {}): FitResult {
   const tol = opts.tolerance ?? 0.1;
-  const maxIter = Math.max(1, Math.min(32, opts.maxIter ?? 12));
+  const maxIter = Number.isFinite(opts.maxIter) ? Math.max(1, Math.min(32, Math.floor(opts.maxIter!))) : 12;
+  const maxEdits = opts.maxEdits === undefined ? Infinity
+    : Number.isFinite(opts.maxEdits) ? Math.max(0, Math.floor(opts.maxEdits)) : 0;
   const guard = new LoopGuard({ maxIterations: maxIter * 2, maxMs: 20_000, convergenceEps: 1e-4, stagnationLimit: 4 });
   const rand = rng(opts.seed ?? 1);
   const start = starRating(map).stars;
-  const base: FitResult = { map: cloneBeatmap(map), stars: start, startStars: start, added: 0, removed: 0, reached: Math.abs(start - target) <= tol };
+  const base: FitResult = { map: cloneBeatmap(map), stars: start, startStars: start, added: 0, removed: 0, reached: Math.abs(start - target) <= tol, budgetLimited: false };
   if (base.reached || !map.notes.length) return base;
+  if (maxEdits === 0) return { ...base, budgetLimited: true };
+
+  let budgetLimited = false;
+  const finish = (result: FitResult): FitResult => ({ ...result, budgetLimited: budgetLimited && !result.reached });
+  const improves = (candidate: FitResult, best: FitResult) => candidate.reached
+    ? !best.reached || candidate.added + candidate.removed < best.added + best.removed
+    : !best.reached && Math.abs(candidate.stars - target) < Math.abs(best.stars - target);
 
   if (start > target) {
     const loud = opts.loudness ? ((w) => (t: number) => w * opts.loudness!(t))(opts.loudnessWeight ?? LOUDNESS_WEIGHT) : undefined;
     const order = removalOrder(map, rand, loud, opts.peakWeight ?? 1, opts.audioResiduals?.ghosts);
     const drop = (k: number) => {
-      const gone = new Set(order.slice(0, k));
+      // Count occurrences as well: aliased Note objects must not turn one budgeted removal into two.
+      const gone = new Map<Note, number>();
+      for (const note of order.slice(0, k)) gone.set(note, (gone.get(note) ?? 0) + 1);
       const m = cloneBeatmap(map);
-      m.notes = sortNotes(map.notes.filter((n) => !gone.has(n)).map((n) => ({ ...n })));
+      m.notes = sortNotes(map.notes.filter((n) => {
+        const count = gone.get(n) ?? 0;
+        if (!count) return true;
+        gone.set(n, count - 1);
+        return false;
+      }).map((n) => ({ ...n })));
       return m;
     };
-    let lo = 0, hi = Math.floor(map.notes.length * 0.95), best = base;
+    const available = Math.min(order.length, Math.floor(map.notes.length * 0.95));
+    const limit = Math.min(available, maxEdits);
+    const constrained = limit < available;
+    let lo = 0, hi = limit, best = base;
     for (let i = 0; i < maxIter && lo <= hi && guard.step(); i++) {
-      const mid = (lo + hi) >> 1;
+      // Test the budget boundary first; an unreachable target should still use the best allowed fit.
+      const mid = constrained && i === 0 ? hi : Math.floor((lo + hi) / 2);
       const m = drop(mid);
       const s = starRating(m).stars;
-      const cand: FitResult = { map: m, stars: s, startStars: start, added: 0, removed: mid, reached: Math.abs(s - target) <= tol };
-      if (Math.abs(s - target) < Math.abs(best.stars - target)) best = cand;
-      if (cand.reached || guard.observe(best.stars)) return best;
+      const removed = map.notes.length - m.notes.length;
+      if (constrained && removed === limit && s > target + tol) budgetLimited = true;
+      const cand: FitResult = { map: m, stars: s, startStars: start, added: 0, removed, reached: Math.abs(s - target) <= tol, budgetLimited: false };
+      if (improves(cand, best)) best = cand;
+      // A successful boundary probe is a fallback, not a reason to consume the whole budget.
+      if (cand.reached && constrained && i === 0) { hi = mid - 1; continue; }
+      if (cand.reached || guard.observe(best.stars)) return finish(best);
       if (s > target) lo = mid + 1; else hi = mid - 1;
     }
-    return best;
+    return finish(best);
   }
 
   // clean additions first (no jack within 1/2 beat); if that cannot reach the target, allow
   // 1/2-beat chord jacks (never faster than 1/4 beat or 100 ms) as harder charts do
   const cands = additionCandidates(map, rand, opts.loudness ? ((w) => (t: number) => w * opts.loudness!(t))(opts.loudnessWeight ?? LOUDNESS_WEIGHT) : undefined, opts.audioResiduals?.missedAccents);
+  const available = Math.max(0, cands.length - (getKeys(map) - 1) * (opts.audioResiduals?.missedAccents.size ?? 0));
+  const limit = Math.min(available, maxEdits);
+  const constrained = limit < available;
   let best = base;
   for (const jackBeats of opts.allowJacks ? [0.5, 0.25] : [0.5]) {
-    let lo = 0, hi = cands.length - (getKeys(map) - 1) * (opts.audioResiduals?.missedAccents.size ?? 0);
+    let lo = 0, hi = limit;
     let top = -Infinity;
     for (let i = 0; i < maxIter && lo <= hi && guard.step(); i++) {
-      const mid = (lo + hi) >> 1;
+      const mid = constrained && i === 0 ? hi : Math.floor((lo + hi) / 2);
       const { map: m, added } = applyAdditions(map, cands, mid, jackBeats);
       const s = starRating(m).stars;
       top = Math.max(top, s);
-      const cand: FitResult = { map: m, stars: s, startStars: start, added, removed: 0, reached: Math.abs(s - target) <= tol };
-      if (Math.abs(s - target) < Math.abs(best.stars - target)) best = cand;
-      if (cand.reached || guard.observe(best.stars)) return best;
+      if (constrained && added === limit && s < target - tol) budgetLimited = true;
+      const cand: FitResult = { map: m, stars: s, startStars: start, added, removed: 0, reached: Math.abs(s - target) <= tol, budgetLimited: false };
+      if (improves(cand, best)) best = cand;
+      if (cand.reached && constrained && i === 0) { hi = mid - 1; continue; }
+      if (cand.reached || guard.observe(best.stars)) return finish(best);
       if (s < target) lo = mid + 1; else hi = mid - 1;
     }
     if (top >= target || guard.state().stoppedBy) break;
   }
-  return best;
+  return finish(best);
 }
