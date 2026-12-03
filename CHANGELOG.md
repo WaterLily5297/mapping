@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.14.0
 
 - **Pattern Reference Library & Arrangement Engine (`1K–18K`).**
   - Added a dedicated frontend **Reference** view (`#view-reference`, `src/analysis/patternlib.ts`, `src/ui/refpanel.ts`, `src/ui/refstore.ts`, `src/ui/refaudition.ts`) styled to match the industrial field-terminal UI and rendered in pure SVG (`referencePatternSvg` in `src/ui/svgviz.ts`).
@@ -9,6 +9,10 @@
 - **Dynamic section SV templates, sustain-aware LN tail trimming, recurring-section continuity, Editor tab grouping & AI post-process step trace.**
   - Added Ranked-readable section SV dynamics templates (`applySectionSvTemplate` in `src/tools/sv.ts`, Editor **SV** tab `#sv-sec-preset` / `#sv-sec-apply`) driven by Audio Intelligence sections (`subtle-dynamics`, `climax-lift`, `drop-breath`), touching green lines only in one undoable step.
   - Added sustain-aware harmonic LN tail alignment (`alignLnTailsToHarmonicDecay` in `src/automap/longnotes.ts`), recurring-cluster section continuity (`harmonizeRecurringSections` in `src/ai/sections.ts`), grouped Editor sidebar tabs (`Chart` / `Compose` / `Analyse & Test`, preserving every `#tabs button[data-tab]` selector), and structured per-step post-process tracing (`PostprocessStepTrace` in `src/ai/postprocess.ts`, exposed via `/api/ai/jobs/:id` `postTrace` and displayed in Studio's result card).
+- **Suggest from audio at cursor** in the Editor and Reference Library. Get four arrangement suggestions for the bar under the playhead, drawn from the built-in library and your saved local snippets.
+- **Apply reference flow** in Studio. Turn it on for a section with a pinned reference to borrow its lane order while keeping the generated rhythm.
+- **More musical difficulty adjustments.** Lowering the target removes unsupported notes in quiet passages first. Raising it fills prominent missed accents before adding weight to charted beats. Repeated bars with matching audio keep more consistent note counts while their lane arrangements can vary.
+- **Learned lane placement for 5K, 9K, and 10K.** Ranked lane placement uses weights fitted separately for these layouts.
 
 ## 1.13.0 — 2026-12-03
 
