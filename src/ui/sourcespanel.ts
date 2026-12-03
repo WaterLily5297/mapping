@@ -17,6 +17,7 @@ import type { Beatmap } from '../core/beatmap';
 import { instrumentName } from '../automap/instrumentparts';
 import type { PartInput } from '../automap/musicmap';
 import { separateSong, separationStatus, SEPARATION_HEADERS as API, type SeparationStatus } from './separationclient';
+import { iconEl } from './icons';
 
 export interface SourcesDeps {
   editor: { map: Beatmap; seek(t: number): void; sourceMarks: { t0: number; t1: number; color: string; dim?: boolean }[] };
@@ -132,7 +133,8 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
     const t = document.createElement('span');
     t.className = 'grow';
     const err = Math.max(e.t0Err, e.t1Err);
-    t.textContent = `${span(e.t0, e.t1)}${err ? `  ±${err} ms` : ''}  ${pct(e.confidence)} sure${st === 'accepted' ? '  ✓ accepted' : st === 'rejected' ? '  rejected' : ''}`;
+    t.textContent = `${span(e.t0, e.t1)}${err ? `  ±${err} ms` : ''}  ${pct(e.confidence)} sure${st === 'rejected' ? '  rejected' : ''}`;
+    if (st === 'accepted') { const ok = document.createElement('span'); ok.className = 'accepted'; ok.append(iconEl('check', 'ic-inline ok'), ' accepted'); t.append('  ', ok); }
     t.title = `start ±${e.t0Err} ms, end ±${e.t1Err} ms; ${originText(e.origin)}`;
     el.append(t);
     if (st === 'open') {

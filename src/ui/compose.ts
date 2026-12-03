@@ -35,6 +35,7 @@ import { forkPlayableDraft, playabilityIssues, type DraftResult } from '../analy
 import { buildPairwisePreference, evaluateTourneyAlignment, fitTourneyPreferenceWeights, type PairwisePreferenceItem } from '../analysis/tourneyalign';
 import type { VibeResult, VibeSound } from '../automap/vibemapping';
 import type { CentreRule, VibeInput, VibeTrace } from '../vibe';
+import { setButtonIcon } from './icons';
 
 export interface ComposeDeps {
   editor: Editor;
@@ -389,7 +390,7 @@ export function initCompose(d: ComposeDeps) {
       sel.value = m.focus ?? 'any';
       sel.addEventListener('change', () => { m.focus = sel.value as PriorityFocus; save(); marksChanged(); });
       sel.addEventListener('click', (e) => e.stopPropagation());
-      const del = document.createElement('button'); del.textContent = '×'; del.title = 'remove this mark';
+      const del = document.createElement('button'); del.title = 'remove this mark'; setButtonIcon(del, 'x', { aria: 'Remove this mark' });
       del.addEventListener('click', (e) => { e.stopPropagation(); state.marks.splice(i, 1); save(); marksChanged(); });
       row.append(sw, t, sel, del);
       row.addEventListener('click', () => ed.seek(m.t0));
@@ -423,7 +424,7 @@ export function initCompose(d: ComposeDeps) {
     const k = Math.floor((now - b.time) / b.beat);
     if (size === 'micro') return { lo: now - b.beat / 2, hi: now + b.beat / 2 };
     if (size === 'phrase') { const lo = b.time + k * b.beat; return { lo, hi: lo + 2 * b.beat }; }
-    if (size === 'section') { const s = sectionAt(now); if (s) return { lo: s.t0, hi: s.t1 }; d.status('No sections yet: using the bar. Find sections with ↻ on the song bar.'); }
+    if (size === 'section') { const s = sectionAt(now); if (s) return { lo: s.t0, hi: s.t1 }; d.status('No sections yet: using the bar. Find sections with the sections button on the song bar.'); }
     const barLen = b.beat * b.meter, j = Math.floor((now - b.time) / barLen), lo = b.time + j * barLen;
     return { lo, hi: lo + barLen };
   };

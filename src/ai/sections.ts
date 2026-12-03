@@ -280,6 +280,24 @@ export interface SeamFixReport {
   lnsTrimmed: number;
   overlapsRemoved: number;
   seamJacksMoved: number;
+  /** note heads / LN tails within one beat of a seam pulled back onto the beat grid (a few ms off) */
+  notesSnapped?: number;
+}
+
+const GRID_DIVISORS = [1, 2, 3, 4, 6, 8, 12, 16];
+
+/**
+ * The nearest beat-grid time (1/1 … 1/16, including triplets) when `t` is within `maxDevMs` of it;
+ * otherwise `t` unchanged (a deliberately unsnapped note stays where it is).
+ */
+export function snapNearGrid(map: Beatmap, t: number, maxDevMs = 6): number {
+  let best = t, bestD = Infinity;
+  for (const d of GRID_DIVISORS) {
+    const s = snapTime(map, t, d);
+    const dd = Math.abs(s - t);
+    if (dd < bestD) { bestD = dd; best = s; }
+  }
+  return bestD <= maxDevMs ? Math.round(best) : t;
 }
 
 export interface SectionConstraintReport {
@@ -682,6 +700,20 @@ export function updateSectionRange(
   return out.sort((a, b) => a.t0 - b.t0);
 }
 
+/**
+ * Move the boundary between section `leftIndex` and the next one to `t` (both sections follow, so
+ * no gap or overlap appears). Each keeps at least `minLenMs`. Returns a new array.
+ */
+export function moveBoundary(sections: readonly SectionSpec[], leftIndex: number, t: number, minLenMs = 500): SectionSpec[] {
+  const out = sections.map((s) => ({ ...s }));
+  const a = out[leftIndex], b = out[leftIndex + 1];
+  if (!a || !b) return out;
+  const x = Math.round(Math.max(a.t0 + minLenMs, Math.min(b.t1 - minLenMs, t)));
+  a.t1 = x;
+  b.t0 = x;
+  return out;
+}
+
 /** Add a custom manual section range `[t0, t1]` into the plan (clipping/splitting any overlapping sections). */
 export function addManualSection(
   sections: readonly SectionSpec[],
@@ -770,6 +802,14 @@ export function enforceSectionConstraints(
   source: Beatmap,
   section: { t0: number; t1: number; isBreak?: boolean; stars?: number; pattern?: SectionPatternId },
   constraints: SectionConstraints | undefined,
+  opts: {
+    /**
+     * Musical accent strength 0..1 over time (accent.ts: Audio Intelligence and/or extracted
+     * sounds). When given, thinning keeps the rows on the strongest sounds and filling puts new
+     * notes on them instead of on the first free grid ticks.
+     */
+    accent?: (t: number) => number;
+  } = {},
 ): { map: Beatmap; report: SectionConstraintReport } {
   const rep: SectionConstraintReport = {
     notesAddedForMinNps: 0,
@@ -792,6 +832,12 @@ export function enforceSectionConstraints(
     return { map: next, report: rep };
   }
   if (!constraints) return { map: next, report: rep };
+  // contradictory bounds: the Max side wins (resolve.ts reports this to the user)
+  constraints = { ...constraints };
+  if (constraints.minNps !== undefined && constraints.maxNps !== undefined && constraints.minNps > constraints.maxNps) constraints.minNps = constraints.maxNps;
+  if (constraints.minChord !== undefined && constraints.maxChord !== undefined && constraints.minChord > constraints.maxChord) constraints.minChord = constraints.maxChord;
+  const accent = opts.accent ?? (() => 0);
+  const hasAccent = !!opts.accent;
 
   const durSec = Math.max(0.5, (t1 - t0) / 1000);
   const red0 = redLineAt(next, t0) ?? next.timingPoints.find((tp) => tp.uninherited && tp.beatLength > 0);
@@ -898,12 +944,12 @@ export function enforceSectionConstraints(
     inside = sortNotes(inside);
   }
 
-  // 3. Hard Max NPS Cap
+  // 3. Hard Max NPS Cap: drop the weakest rows (off the beat, on no sound), never two neighbours
+  //    in a row while others remain, and thin chords to one note per hand before whole rows go
   if (constraints.maxNps !== undefined && constraints.maxNps > 0) {
     const maxNotes = Math.max(1, Math.round(constraints.maxNps * durSec));
     if (inside.length > maxNotes) {
       const rows = groupRows(inside);
-      // Score rows: keep downbeats, half-beats, LNs, and evenly spaced anchors
       const scored = rows.map((r, idx) => {
         const red = redLineAt(next, r.t) ?? red0;
         const bLen = red?.beatLength ?? beatMs;
@@ -911,30 +957,45 @@ export function enforceSectionConstraints(
         const onBeat = Math.min(ph, bLen - ph) <= 18;
         const onHalf = Math.abs(ph - bLen * 0.5) <= 18;
         const hasLn = r.notes.some((n) => isLN(n));
-        return { r, idx, score: (onBeat ? 3 : onHalf ? 1.8 : 0.4) + (hasLn ? 2.0 : 0) };
+        return { r, idx, score: (onBeat ? 3 : onHalf ? 1.8 : 0.4) + (hasLn ? 2.0 : 0) + (hasAccent ? 3.0 * accent(r.t) : 0) };
       });
       let curCount = inside.length;
       const dropRow = new Set<number>();
-      for (const item of [...scored].sort((a, b) => a.score - b.score)) {
+      const order = [...scored].sort((a, b) => a.score - b.score || a.idx - b.idx);
+      // first: thin chords on the weakest rows, keeping one note per hand (LNs first)
+      for (const item of order) {
         if (curCount <= maxNotes) break;
-        // First thin excess chord notes on weak rows before deleting the whole row
-        if (item.r.notes.length > 1) {
-          const canDrop = Math.min(item.r.notes.length - 1, curCount - maxNotes);
-          const keep = item.r.notes.slice(0, item.r.notes.length - canDrop);
-          item.r.notes = keep;
-          curCount -= canDrop;
-          rep.notesTrimmedForMaxNps += canDrop;
-          continue;
+        if (item.r.notes.length <= 1) continue;
+        const byHand = new Map<number, Note>();
+        for (const n of [...item.r.notes].sort((a, b) => Number(isLN(b)) - Number(isLN(a)))) {
+          const h = ergoHand(n.column, K);
+          if (!byHand.has(h)) byHand.set(h, n);
         }
-        dropRow.add(item.idx);
-        curCount -= item.r.notes.length;
-        rep.notesTrimmedForMaxNps += item.r.notes.length;
+        const keepN = Math.max(1, Math.min(byHand.size, item.r.notes.length - (curCount - maxNotes)));
+        const keep = [...byHand.values()].slice(0, keepN);
+        const canDrop = item.r.notes.length - keep.length;
+        if (canDrop <= 0) continue;
+        item.r.notes = keep;
+        curCount -= canDrop;
+        rep.notesTrimmedForMaxNps += canDrop;
+      }
+      // then whole rows, weakest first, skipping neighbours of dropped rows on the first pass
+      for (const pass of [0, 1]) {
+        for (const item of order) {
+          if (curCount <= maxNotes) break;
+          if (dropRow.has(item.idx)) continue;
+          if (pass === 0 && (dropRow.has(item.idx - 1) || dropRow.has(item.idx + 1))) continue;
+          dropRow.add(item.idx);
+          curCount -= item.r.notes.length;
+          rep.notesTrimmedForMaxNps += item.r.notes.length;
+        }
       }
       inside = sortNotes(rows.filter((_, i) => !dropRow.has(i)).flatMap((r) => r.notes));
     }
   }
 
-  // 4. Guaranteed Minimum NPS Floor (adds snapped, jack-safe, hand-balanced notes on empty grid ticks, then clean jumps)
+  // 4. Guaranteed Minimum NPS Floor: new snapped, jack-safe, hand-balanced notes on the empty grid
+  //    ticks with the strongest sounds (coarsest grid first), then clean jumps
   if (constraints.minNps !== undefined && constraints.minNps > 0) {
     const minNotes = Math.round(constraints.minNps * durSec);
     if (inside.length < minNotes) {
@@ -946,14 +1007,22 @@ export function enforceSectionConstraints(
         const step = beatMs / div;
         if (step < Math.max(55, gap * 0.55)) continue;
         const startGrid = red0 ? red0.time + Math.ceil((t0 - red0.time) / step) * step : t0;
-        for (let t = startGrid; t < t1 - 20 && inside.length < minNotes; t += step) {
+        const ticks: { t: number; w: number }[] = [];
+        for (let t = startGrid; t < t1 - 20; t += step) {
           const snapped = Math.round(red0 ? snapTime(next, t, div) : t);
           if (snapped < t0 || snapped >= t1) continue;
           if (existingTimes.has(Math.round(snapped / 8))) continue;
-          const col = pickBestCol(inside, snapped, new Set(), gap);
+          ticks.push({ t: snapped, w: hasAccent ? accent(snapped) : 0 });
+        }
+        // strongest sounds first; ties keep time order so the fill stays spread out
+        if (hasAccent) ticks.sort((a, b) => b.w - a.w || a.t - b.t);
+        for (const tk of ticks) {
+          if (inside.length >= minNotes) break;
+          if (existingTimes.has(Math.round(tk.t / 8))) continue;
+          const col = pickBestCol(inside, tk.t, new Set(), gap);
           if (col < 0) continue;
-          inside.push(makeNote(snapped, col));
-          existingTimes.add(Math.round(snapped / 8));
+          inside.push(makeNote(tk.t, col));
+          existingTimes.add(Math.round(tk.t / 8));
           handLoad[ergoHand(col, K)]++;
           rep.notesAddedForMinNps++;
         }
@@ -962,6 +1031,7 @@ export function enforceSectionConstraints(
       const maxC = cap(constraints.maxChord ?? Math.min(K, K <= 4 ? 2 : 3), 1, K);
       if (inside.length < minNotes && maxC >= 2) {
         const rows = groupRows(inside);
+        if (hasAccent) rows.sort((a, b) => accent(b.t) - accent(a.t) || a.t - b.t);
         for (const r of rows) {
           if (inside.length >= minNotes) break;
           if (r.notes.length >= maxC) continue;
@@ -1043,7 +1113,7 @@ export function stitchSections(
   const out = cloneBeatmap(baseMap);
   const K = getKeys(out);
   const ordered = [...sections].sort((a, b) => a.t0 - b.t0);
-  const seamFixes: SeamFixReport = { lnsTrimmed: 0, overlapsRemoved: 0, seamJacksMoved: 0 };
+  const seamFixes: SeamFixReport = { lnsTrimmed: 0, overlapsRemoved: 0, seamJacksMoved: 0, notesSnapped: 0 };
 
   const collected: { sec: SectionSpec; notes: Note[] }[] = [];
 
@@ -1080,6 +1150,23 @@ export function stitchSections(
       }
     }
     collected.push({ sec, notes: sortNotes(notes) });
+  }
+
+  // Seam grid: sections generated apart can land a few ms off the shared grid right at their edges
+  for (let i = 0; i < collected.length; i++) {
+    const { sec, notes } = collected[i];
+    if (!notes.length) continue;
+    const beat = (redLineAt(out, sec.t0) ?? out.timingPoints.find((tp) => tp.uninherited && tp.beatLength > 0))?.beatLength ?? 500;
+    for (const n of notes) {
+      const nearSeam = n.time - sec.t0 <= beat || sec.t1 - n.time <= beat;
+      if (!nearSeam) continue;
+      const st = snapNearGrid(out, n.time);
+      if (st !== n.time && st >= sec.t0 && st < sec.t1) { n.time = st; seamFixes.notesSnapped!++; }
+      if (n.endTime !== undefined) {
+        const se = snapNearGrid(out, n.endTime);
+        if (se !== n.endTime && se - n.time >= 60) { n.endTime = se; seamFixes.notesSnapped!++; }
+      }
+    }
   }
 
   // Seam hygiene: resolve cross-seam fast jacks on entering section without shifting any note timestamp
@@ -1153,4 +1240,29 @@ export function stitchSections(
   if (K >= 2) alignLnReleases(fixed.notes, K);
   fixed.notes = sortNotes(fixed.notes);
   return { map: fixed, seamFixes };
+}
+
+// ------------------------------------------------------------------ 6. Measured result per section (target vs actual)
+
+export interface SectionActuals {
+  notes: number;
+  stars: number;
+  nps: number;
+  lnShare: number;
+  maxChord: number;
+}
+
+/** what a generated section actually contains in [t0, t1): for "target vs actual" read-outs */
+export function measureSection(map: Beatmap, t0: number, t1: number): SectionActuals {
+  const inSlice = map.notes.filter((n) => n.time >= t0 - 2 && n.time < t1 - 2);
+  const stars = inSlice.length >= 4 ? starRating({ ...cloneBeatmap(map), notes: inSlice }).stars : 0;
+  const rows = new Map<number, number>();
+  for (const n of inSlice) { const k = Math.round(n.time / 4); rows.set(k, (rows.get(k) ?? 0) + 1); }
+  return {
+    notes: inSlice.length,
+    stars: +stars.toFixed(2),
+    nps: +(inSlice.length / Math.max(0.5, (t1 - t0) / 1000)).toFixed(2),
+    lnShare: inSlice.length ? +(inSlice.filter((n) => isLN(n)).length / inSlice.length).toFixed(3) : 0,
+    maxChord: Math.max(0, ...rows.values()),
+  };
 }

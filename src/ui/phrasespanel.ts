@@ -14,6 +14,7 @@ import { snapTime } from '../core/timing';
 import { chartRedLines } from '../tools/timingedit';
 import type { Analysis } from '../automap/analysis';
 import type { Beatmap } from '../core/beatmap';
+import { iconEl } from './icons';
 
 export interface PhrasesDeps {
   editor: { map: Beatmap; commit(next: Beatmap, label: string): void; seek(t: number): void; phraseMarks: { t0: number; t1: number; color: string; dim?: boolean }[] };
@@ -96,7 +97,8 @@ export function initPhrasesPanel(d: PhrasesDeps): { refresh(): void; exportCues(
     const changed = o.kind === 'changed' ? changedBars(o, result!.ph.threshold) : [];
     const when = document.createElement('span');
     when.className = 'grow';
-    when.textContent = `${name}  ${d.fmtTime(o.t0)}–${d.fmtTime(o.t1)}  ${kindText(o)}${changed.length ? ` (bar ${changed.join(', ')} differs)` : ''}${cue === 'approved' ? ' ✓' : ''}`;
+    when.textContent = `${name}  ${d.fmtTime(o.t0)}–${d.fmtTime(o.t1)}  ${kindText(o)}${changed.length ? ` (bar ${changed.join(', ')} differs)` : ''}`;
+    if (cue === 'approved') when.append(iconEl('check', 'ic-inline ok'));
     el.append(when);
     const btn = (label: string, title: string, fn: () => void) => {
       const b = document.createElement('button');
