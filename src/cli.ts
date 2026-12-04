@@ -32,6 +32,7 @@ import { analyze, analyzeStereo, estimateTempo, stereoWidth } from './automap/an
 import { analyzeAudioProfile, type AudioProfile } from './automap/audiofeatures';
 import { estimateSongCeiling } from './automap/songceiling';
 import { aiBestOf } from './ai/bestof';
+import { scoreV32Candidates } from './ai/v32critic';
 import { advancedSession, type AdvancedAudio, type AdvancedReport } from './ai/advancedrun';
 import { extractCues } from './ai/cues';
 import {
@@ -163,6 +164,7 @@ AI mapper (Mapperatorinator; set it up with: maniamap setup ai, or in the app):
            [--year 2023] [--seed S] [--start ms --end ms] [--device cpu|cuda|auto]
            [--candidates N]  run the model N times, keep the chart with the best quality score
            [--select]        score rule penalties and keep the picked notes (default seed 1)
+           [--critic v32]    add teacher-forced V32 likelihood to --select scoring
                              (pattern mix closer to ranked maps, fewer fast jacks; N times slower)
            [--timing map.osu | --ai-timing]   (default: maniamap detects the BPM, much faster)
            [--lora NAME] [-o out.osz | out.osu] [--ai-dir DIR]
@@ -1273,6 +1275,10 @@ async function runAi(input: string, a: Args) {
   if (!keys) die('--keys N is required (1..18)');
   if (!input || !existsSync(input)) die('missing audio file');
   const mode = a.select === true ? 'select' : undefined;
+  if (a.critic !== undefined && (a.critic !== 'v32' || !mode)) die('--critic v32 requires --select');
+  const criticAbort = a.critic === 'v32' ? new AbortController() : undefined;
+  const criticScript = fileURLToPath(new URL('../scripts/rerank/v32_score.py', import.meta.url));
+  if (criticAbort && !existsSync(criticScript)) die('V32 critic script is missing from the maniamap installation.');
   const requestedCandidates = mode ? (a.candidates === true ? NaN : num(a, 'candidates', 1)!) : undefined;
   const selectFitTol = mode ? num(a, 'tol') ?? num(a, 'tolerance') ?? 0.25 : 0.25;
   let songAnalysis: ReturnType<typeof audioAnalysis> | null = null;
@@ -1280,6 +1286,18 @@ async function runAi(input: string, a: Args) {
   const log = (line: string) => console.log(line);
   const install = findAiInstall((a['ai-dir'] as string) || undefined);
   if (!install.available) die(install.problem!);
+  const criticFor = (opts: AiOptions, range?: { lo: number; hi: number }) => criticAbort
+    ? (texts: string[]) => scoreV32Candidates(texts, opts, install, { range, signal: criticAbort.signal, script: criticScript })
+    : undefined;
+  const stop = (job?: AiJob) => {
+    if (!criticAbort) { job?.cancel(); process.exit(130); }
+    criticAbort.abort();
+    if (job?.child.exitCode === null && job.child.signalCode === null) job.cancel();
+  };
+  const failGeneration = (error: Error): never => {
+    if (criticAbort?.signal.aborted) process.exit(130);
+    return die(error.message);
+  };
   const list = (k: string) => (typeof a[k] === 'string' ? (a[k] as string).split(',').map((x) => x.trim()).filter(Boolean) : undefined);
   const msdStar = num(a, 'msd') !== undefined ? msdToRebirth(num(a, 'msd')!) : undefined;
   const reqRebirth = msdStar ?? num(a, 'stars', 3.5)!;
@@ -1404,7 +1422,7 @@ async function runAi(input: string, a: Args) {
     const accent = combineAccents(accentFromCues(cues?.cues), accentFromProfile(aiAudioProfile));
     const slices = new Map<string, Beatmap>();
     let job: AiJob | undefined;
-    process.on('SIGINT', () => { job?.cancel(); process.exit(130); });
+    process.on('SIGINT', () => stop(job));
     for (let i = 0; i < toRun.length; i++) {
       const sec = toRun[i];
       console.log(`  [${i + 1}/${toRun.length}] ${sec.name} (${fmtSectionTime(sec.t0)}–${fmtSectionTime(sec.t1)}, ${sec.pattern}, ★${sec.stars.toFixed(2)})`);
@@ -1440,8 +1458,9 @@ async function runAi(input: string, a: Args) {
           return p;
         },
         mode, log: mode ? log : undefined, analyze: mode ? analyzeSong : () => audioAnalysis(input),
+        critic: criticFor(secOpts, range),
         audioProfile: mode ? aiAudioProfile : undefined, range: mode ? range : undefined,
-      }).catch((e: Error) => die(e.message));
+      }).catch(failGeneration);
       if (mode) logSelectedStars(post.map, rs.stars, log);
       let secMap = post.map;
       if (mode && a.fit === true) secMap = fitSelectedCandidate(secMap, rs.stars, {
@@ -1479,7 +1498,7 @@ async function runAi(input: string, a: Args) {
     if (/\d+%\|/.test(line)) { if (now - last > 1000) { last = now; process.stdout.write(`\r  ${line.slice(0, 110).padEnd(110)}`); } return; }
     if (/error|warn|saved|Using|seed|LoRA|Model loaded/i.test(line)) console.log(`\n  ${line.slice(0, 160)}`);
   };
-  process.on('SIGINT', () => { job?.cancel(); process.exit(130); });
+  process.on('SIGINT', () => stop(job));
   const candidates = requestedCandidates ?? Math.max(1, Math.round(num(a, 'candidates', 1)!));
   if (!mode && candidates > 1) console.log(`best of ${candidates}: the model runs ${candidates} times and the chart with the best quality score is kept`);
   let advRaw: unknown;
@@ -1520,10 +1539,11 @@ async function runAi(input: string, a: Args) {
       mode, range: mode ? range : undefined,
     }),
     mode,
+    critic: criticFor(opts, range),
     log: mode ? log : (l) => { if (/quality|score/.test(l)) console.log(`\n${l}`); }, analyze: mode ? analyzeSong : () => audioAnalysis(input),
     extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
     audioProfile: aiAudioProfile, range: mode ? range : undefined,
-  }).catch((e: Error) => die(e.message));
+  }).catch(failGeneration);
   console.log('');
   if (mode) logSelectedStars(post.map, target, log);
   // Advanced Settings: section-wise pick and forced patterns first, so the star fit sees them

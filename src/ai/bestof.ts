@@ -22,7 +22,8 @@ export const SELECT_PENALTY_WEIGHTS = {
   harmonicLnTails: 1,
   motifBars: 1,
   loopBars: 1,
-} as const satisfies Record<keyof SelectPenalties, number>;
+  w_lm: 1,
+} as const satisfies Record<keyof SelectPenalties | 'w_lm', number>;
 
 function scorePenalties(penalties: SelectPenalties, notes: number): number {
   const keys = Object.keys(penalties) as (keyof SelectPenalties)[];
@@ -43,6 +44,8 @@ export async function aiBestOf<P extends { map: Beatmap; penalties?: SelectPenal
   /** The song's analysis. Without it, rewrite mode makes one candidate. */
   analyze: () => Analysis | undefined;
   mode?: AiPostOptions['mode'];
+  /** In select mode, score all original candidate texts together by mean relative surprisal. */
+  critic?: (osuTexts: string[]) => Promise<number[]>;
   log?: (line: string) => void; cancelled?: () => boolean;
   maxIterations?: number; maxMs?: number;
   /** Advanced Settings: an extra score added to each candidate's (0 … 1, the user's criteria) */
@@ -66,6 +69,8 @@ export async function aiBestOf<P extends { map: Beatmap; penalties?: SelectPenal
   const base = opts.seed ?? (select ? 1 : Math.floor(Math.random() * 1e6));
   const onsets = an ? detectOnsets(an, 0.6) : undefined;
   const guard = new LoopGuard({ maxIterations: cap, maxMs: o.maxMs ?? 15 * 60_000 });
+  const critic = select ? o.critic : undefined;
+  const texts: string[] = [], breakdowns: string[] = [];
   let best: P | undefined, picked = 0;
   const scores: number[] = [], all: P[] = [];
   for (let k = 0; k < cap; k++) {
@@ -89,9 +94,32 @@ export async function aiBestOf<P extends { map: Beatmap; penalties?: SelectPenal
     const q = cq + 0.01 * kin.kinematicsScore + 0.004 * kin.flowScore + invBonus + extra - penalty;
     scores.push(q);
     all.push(p);
-    log(`candidate ${k + 1}/${cap}: score ${q.toFixed(2)} (${select ? 'chartQuality' : 'quality'} ${select ? cq.toFixed(3) : cq.toFixed(2)}${p.penalties ? `, penalty ${penalty.toFixed(3)}` : ''}, kin ${kin.kinematicsScore.toFixed(1)}, flow ${kin.flowScore.toFixed(1)}${o.extraScore ? `, advanced ${extra.toFixed(2)}` : ''})`);
+    const breakdown = `${select ? 'chartQuality' : 'quality'} ${cq.toFixed(select ? 3 : 2)}${p.penalties ? `, penalty ${penalty.toFixed(3)}` : ''}, kin ${kin.kinematicsScore.toFixed(1)}, flow ${kin.flowScore.toFixed(1)}${o.extraScore ? `, advanced ${extra.toFixed(2)}` : ''}`;
+    if (critic) {
+      texts.push(res.osuText);
+      breakdowns.push(breakdown);
+    } else {
+      log(`candidate ${k + 1}/${cap}: score ${q.toFixed(2)} (${breakdown})`);
+    }
     if (!best || q > scores[picked]) { best = p; picked = k; }
   }
   if (select && !best) throw new Error('No candidate generated before the selection limit was reached.');
+  if (critic) {
+    if (o.cancelled?.()) throw new Error('cancelled');
+    log(`V32 critic: scoring ${texts.length} candidate(s) in one batch`);
+    const surprisal = await critic(texts);
+    if (o.cancelled?.()) throw new Error('cancelled');
+    if (surprisal.length !== texts.length || surprisal.some((s) => !Number.isFinite(s) || s < 0)) {
+      throw new Error('V32 critic must return one finite, nonnegative score per candidate.');
+    }
+    picked = 0;
+    for (let k = 0; k < all.length; k++) {
+      const lmPenalty = SELECT_PENALTY_WEIGHTS.w_lm * surprisal[k];
+      scores[k] -= lmPenalty;
+      log(`candidate ${k + 1}/${cap}: score ${scores[k].toFixed(2)} (${breakdowns[k]}, V32 critic penalty ${lmPenalty.toFixed(3)})`);
+      if (scores[k] > scores[picked]) picked = k;
+    }
+    best = all[picked];
+  }
   return { best: best!, scores, picked, all };
 }

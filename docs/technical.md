@@ -879,6 +879,14 @@ The score finds most of what there is to gain in 4K, where seeds differ most, an
 
 The selected chart receives overlap and LN release fixes. Automatic lane changes, onset snapping at seams, and recurring-section rewrites are disabled. The star target contributes to candidate selection. An explicit `--fit` (API `"fit": true`) or an explicitly requested editing constraint can still change the picked chart and is logged. If audio analysis is unavailable, the requested candidates are ranked with the remaining score terms. Without `--select` or the API option, the existing rewrite pipeline runs.
 
+Add `--critic v32` to the CLI command to score all candidates for a song or section in one Mapperatorinator process. The critic reads the audio and original candidate charts, then scores taps, hold starts, releases, and columns. Section scores include only tokens in the retained interval. The mean relative surprisal is subtracted with an untuned weight of 1 alongside the existing audio, star, playability, and rule scores.
+
+For standalone JSON Lines output, use the Mapperatorinator Python environment and set `MAPPERATORINATOR_DIR` to the pinned checkout (`d31a634`). The example scores the half-open interval from 10 to 30 seconds.
+
+```bash
+python scripts/rerank/v32_score.py --audio song.mp3 --osu a.osu b.osu --keys 7 --difficulty 4 --start 10000 --end 30000
+```
+
 ### Development
 
 ```bash

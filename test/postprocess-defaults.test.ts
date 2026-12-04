@@ -135,4 +135,29 @@ describe('select mode', () => {
       post: (candidate) => postprocessAiMap(candidate, { keys: 7 }),
     });
   });
+
+  it('calls the optional critic once with the original candidates, and keeps the rule score', async () => {
+    const post = postprocessAiMap(text, { keys: 7, mode: 'select' });
+    const inputs = ['original a', 'original b'];
+    const batches: string[][] = [];
+    const logs: string[] = [];
+    const rank = async (mode: 'rewrite' | 'select', critic?: (osuTexts: string[]) => Promise<number[]>) => {
+      let i = 0;
+      return aiBestOf(2, { audioPath: 'unused', keys: 7, seed: 33 }, 4, {
+        mode, critic, analyze: () => undefined, log: (line) => logs.push(line),
+        start: () => ({ done: Promise.resolve({ osuText: inputs[i++], log: [] }) }),
+        post: (candidate) => ({ map: post.map, penalties: { ...post.penalties!, fastJacks: candidate === inputs[0] ? 1 : 0 } }),
+      });
+    };
+    const base = await rank('select');
+    const score = async (candidates: string[]) => { batches.push(candidates); return [0.1, 0.8]; };
+    const result = await rank('select', score);
+    await rank('rewrite', score);
+    expect(base.picked).toBe(1);
+    expect(result.picked).toBe(0);
+    expect(result.scores[0]).toBeCloseTo(base.scores[0] - 0.1);
+    expect(result.scores[1]).toBeCloseTo(base.scores[1] - 0.8);
+    expect(batches).toEqual([inputs]);
+    expect(logs.some((line) => /chartQuality .*penalty .*V32 critic penalty 0\.100/.test(line))).toBe(true);
+  });
 });
