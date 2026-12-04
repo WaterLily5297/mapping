@@ -28,6 +28,13 @@ candidate per seed):
   skel_raw_v32/<song>/s<seed>/arranged.osu            the V32 raw skeleton of the same seed, V32 columns
   skel_raw_v32_noholdstate/<song>/s<seed>/...         ablation: same skeleton, no active-hold state in decoding
   skel_raw_<adapter>/<song>/s<seed>/...               the same shared V32 skeleton, adapter columns
+  skel_human_<arranger>/, skel_raw_<arranger>/        the same skeletons, columns from a V33 arranger checkpoint
+                                                      ("arrangers": {"arranger": "RUN/ckpt/step_N.pt"} in DIAG.json)
+  stage1_<s1>/<song>/s<seed>/stage1.osu               Stage 1 skeleton (V32 + Stage 1 adapter, slot policy);
+                                                      slot columns, so not a candidate itself
+                                                      ("stage1": {"stage1": "runs/stage1/adapters/step_N"}, null = no adapter)
+  skel_<s1>_v32/<song>/s<seed>/arranged.osu           that skeleton, V32 columns
+  v33_<s1>_<arranger>/<song>/s<seed>/arranged.osu     that skeleton, arranger columns (the full two-stage V33)
 
 Then ``cases/<song>.json`` and ``metrics.json`` from eval/chart_metrics.py. Failed
 generations stay in the table. Nothing here changes maniamap's default model.
@@ -65,6 +72,19 @@ def build_args(song: dict, dec: dict, seed: int, out_dir: Path, base: str | None
     return a
 
 
+def song_overrides(song: dict, dec: dict, decoding_only: bool = False) -> list[str]:
+    """build_args' conditioning and decoding overrides, for the runners that set paths and seeds themselves."""
+    o = [f"lookback={dec['lookback']}", f"lookahead={dec['lookahead']}", f"temperature={dec['temperature']}",
+         f"top_p={dec['top_p']}", f"difficulty={song.get('stars', 3.5)}", f"hold_note_ratio={song.get('hold_ratio', 0.1)}",
+         f"year={song.get('year', 2023)}"]
+    if decoding_only:
+        return o
+    o += [f"scroll_speed_ratio={song.get('scroll_speed_ratio', 0)}", f"cfg_scale={song.get('cfg_scale', 1)}"]
+    if song.get("tags"):
+        o.append("descriptors=[" + ",".join(json.dumps(t) for t in song["tags"]) + "]")
+    return o
+
+
 def run(cmd: list[str], cwd: Path, log: Path) -> tuple[int, float]:
     t0 = time.perf_counter()
     with open(log, "w", encoding="utf-8") as f:
@@ -82,7 +102,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--only", default="raw,delivered,adapters,skel-human,skel-raw,metrics")
+    p.add_argument("--only", default="raw,delivered,adapters,skel-human,skel-raw,stage1,metrics")
     p.add_argument("--tiny-random-model", action="store_true", help=argparse.SUPPRESS)  # wiring smoke test only
     a = p.parse_args()
     cfg_path = Path(a.config).resolve()
@@ -92,6 +112,8 @@ def main() -> None:
     base = rel(cfg.get("base"))
     dec = {"temperature": 0.78, "top_p": 0.85, "lookback": 0.2, "lookahead": 0.7, **cfg.get("decoding", {})}
     adapters = {k: rel(v) for k, v in cfg.get("adapters", {}).items()}
+    arrangers = {k: rel(v) for k, v in cfg.get("arrangers", {}).items()}  # name -> arranger checkpoint
+    stage1 = {k: rel(v) for k, v in cfg.get("stage1", {}).items()}  # name -> Stage 1 adapter (None: V32 + slot policy)
     only = set(a.only.split(","))
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -171,6 +193,79 @@ def main() -> None:
                     runs.append({"song": sid, "seed": seed, "method": method, "exit": code, "seconds": sec})
                 case["candidates"][f"{method}/{tag}"] = str(d / "arranged.osu")
                 case.setdefault("skeleton_by_candidate", {})[f"{method}/{tag}"] = source
+            # the V33 arranger model (V32 encoder + column model built from V32 layers), same skeletons
+            arr_jobs = []
+            for name, ckpt in arrangers.items():
+                if "skel-human" in only and song.get("human"):
+                    arr_jobs.append((f"skel_human_{name}", song["human"], ckpt))
+                if "skel-raw" in only and raw.exists():
+                    arr_jobs.append((f"skel_raw_{name}", str(raw), ckpt))
+            for method, source, ckpt in arr_jobs:
+                d = out / method / sid / tag
+                if not (d / "report.json").exists():
+                    cmd = [py, str(HERE / "arrange_model.py"), "--mai-dir", str(mai), "--base", base or "",
+                           "--arranger", ckpt, "--skeleton-osu", source, "--audio", song["audio"], "--out", str(d),
+                           "--seed", str(seed), "--temperature", str(cfg.get("arranger_temperature", 0.0))]
+                    if a.tiny_random_model:
+                        cmd += ["--tiny-random-model", "--device", "cpu"]
+                        if cfg.get("tiny_metadata_dir"):
+                            cmd += ["--tiny-metadata-dir", rel(cfg["tiny_metadata_dir"])]
+                    d.mkdir(parents=True, exist_ok=True)
+                    code, sec = run(cmd, REPO, d / "log.txt")
+                    runs.append({"song": sid, "seed": seed, "method": method, "exit": code, "seconds": sec})
+                case["candidates"][f"{method}/{tag}"] = str(d / "arranged.osu")
+                case.setdefault("skeleton_by_candidate", {})[f"{method}/{tag}"] = source
+            # Stage 1 (rhythm and polyphony on voice slots), then V32 or arranger columns: the 2x2 of
+            # {V32, Stage 1} skeleton x {V32, arranger} columns with v32_raw and skel_raw_<arranger>
+            if "stage1" in only:
+                for s1, lora in stage1.items():
+                    d1 = out / f"stage1_{s1}" / sid / tag
+                    src = d1 / "stage1.osu"
+                    if not (d1 / "report.json").exists():
+                        cmd = [py, str(HERE / "generate_skeleton.py"), "--mai-dir", str(mai), "--audio", song["audio"],
+                               "--keys", str(song["keys"]), "--out", str(d1), "--seed", str(seed),
+                               *song_overrides(song, dec)]
+                        if base:
+                            cmd += ["--base", base]
+                        if lora:
+                            cmd += ["--lora", lora]
+                        if a.tiny_random_model:
+                            cmd += ["--tiny-random-model", "device=cpu", "precision=fp32"]
+                            if song.get("human"):
+                                cmd += ["--timing-reference", song["human"]]
+                        d1.mkdir(parents=True, exist_ok=True)
+                        code, sec = run(cmd, REPO, d1 / "log.txt")
+                        runs.append({"song": sid, "seed": seed, "method": f"stage1_{s1}", "exit": code, "seconds": sec})
+                    if not src.exists():  # the derived methods stay in the table as failures
+                        for method in [f"skel_{s1}_v32", *(f"v33_{s1}_{n}" for n in arrangers)]:
+                            runs.append({"song": sid, "seed": seed, "method": method, "exit": None,
+                                         "seconds": 0, "failure": "no Stage 1 skeleton"})
+                            case["candidates"][f"{method}/{tag}"] = str(out / method / sid / tag / "arranged.osu")
+                        continue
+                    jobs = [(f"skel_{s1}_v32", "skeleton_arrange", None)] + [(f"v33_{s1}_{n}", "arrange_model", c) for n, c in arrangers.items()]
+                    for method, tool, ckpt in jobs:
+                        d = out / method / sid / tag
+                        if not (d / "report.json").exists():
+                            if tool == "skeleton_arrange":
+                                cmd = [py, str(HERE / "skeleton_arrange.py"), "--mai-dir", str(mai), "--skeleton-osu", str(src),
+                                       "--audio", song["audio"], "--out", str(d), "--seed", str(seed), *song_overrides(song, dec, decoding_only=True)]
+                                if base:
+                                    cmd += ["--base", base]
+                                if a.tiny_random_model:
+                                    cmd.append("--tiny-random-model")
+                            else:
+                                cmd = [py, str(HERE / "arrange_model.py"), "--mai-dir", str(mai), "--base", base or "",
+                                       "--arranger", ckpt, "--skeleton-osu", str(src), "--audio", song["audio"], "--out", str(d),
+                                       "--seed", str(seed), "--temperature", str(cfg.get("arranger_temperature", 0.0))]
+                                if a.tiny_random_model:
+                                    cmd += ["--tiny-random-model", "--device", "cpu"]
+                                    if cfg.get("tiny_metadata_dir"):
+                                        cmd += ["--tiny-metadata-dir", rel(cfg["tiny_metadata_dir"])]
+                            d.mkdir(parents=True, exist_ok=True)
+                            code, sec = run(cmd, REPO, d / "log.txt")
+                            runs.append({"song": sid, "seed": seed, "method": method, "exit": code, "seconds": sec})
+                        case["candidates"][f"{method}/{tag}"] = str(d / "arranged.osu")
+                        case.setdefault("skeleton_by_candidate", {})[f"{method}/{tag}"] = str(src)
         (out / "cases").mkdir(exist_ok=True)
         (out / "cases" / f"{sid}.json").write_text(json.dumps(case, indent=1), encoding="utf-8")
     with open(out / "runs.jsonl", "a", encoding="utf-8") as f:

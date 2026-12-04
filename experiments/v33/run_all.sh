@@ -11,6 +11,7 @@
 #   EVAL_EVERY [50]  REGRESSION_LIMIT [0.05, proposed; fix it before the run]  KEYS [4,7]
 #   PER_KEYS [8 songs per key count]  SEEDS [1,2,3]  BATCH [4]  GRAD_ACC [8]  PRECISION [bf16]
 #   FINAL [0; 1 also runs the held-out final comparison, only once every choice is fixed]
+#   ARRANGER_STEPS [3000]  ARRANGER_ABLATION [1]  STAGE1 [1: train and compare the Stage 1 skeleton model]
 #
 # Each finished step leaves $W/.done/<step>; re-running skips it, and an interrupted
 # training arm resumes from its last checkpoint (the runner refuses a changed setup).
@@ -70,6 +71,24 @@ if ! done_ env; then
   git -C "$MAI" checkout -q "$UPSTREAM_COMMIT"
   command -v nvidia-smi >/dev/null && nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv | tee "$W/logs/gpu.txt" || echo "no nvidia-smi"
   "$PY" -c "import torch, transformers, peft, hydra, slider, numpy, pandas, pyarrow, rosu_pp_py; print('torch', torch.__version__, 'cuda', torch.cuda.is_available())" | tee "$W/logs/env.txt"
+  if [ "$TINY" != 1 ]; then  # the GPU must run a kernel, not just be visible (RTX 50xx needs a CUDA 12.8+ PyTorch build)
+    "$PY" - <<'PYEOF' 2>&1 | tee "$W/logs/gpu-check.txt"
+import sys, torch
+if not torch.cuda.is_available():
+    sys.exit("no CUDA device visible to PyTorch " + torch.__version__)
+cap = torch.cuda.get_device_capability(0)
+arch = torch.cuda.get_arch_list()
+print("device", torch.cuda.get_device_name(0), "capability", cap, "vram_gb", round(torch.cuda.get_device_properties(0).total_memory / 2**30, 1))
+print("torch", torch.__version__, "cuda", torch.version.cuda, "arch", arch)
+try:
+    x = torch.ones(256, 256, device="cuda", dtype=torch.bfloat16)
+    torch.cuda.synchronize(); print("kernel ok", float((x @ x)[0, 0]))
+except Exception as e:
+    hint = " RTX 50xx (capability 12.0) needs PyTorch built with CUDA 12.8 or newer, e.g. pip install torch --index-url https://download.pytorch.org/whl/cu128" if cap[0] >= 12 else ""
+    sys.exit(f"CUDA kernel failed: {e}.{hint}")
+PYEOF
+    [ "${PIPESTATUS[0]}" = 0 ] || { echo "GPU check failed, see $W/logs/gpu-check.txt"; exit 1; }
+  fi
   command -v ffmpeg >/dev/null || { echo "ffmpeg is needed by the audit"; exit 1; }
   (cd "$REPO" && python3 "$V33/template.py" validate >/dev/null && "$PY" -m unittest discover -s experiments/v33/tests >"$W/logs/tests.txt" 2>&1) \
     || { echo "software tests failed, see $W/logs/tests.txt"; exit 1; }
@@ -152,6 +171,37 @@ train_arm full-all --objective full --lora-scope all
 train_arm full-dec --objective full --lora-scope decoder
 train_arm arr-dec --objective arrangement --lora-scope decoder --regression-limit "$REGRESSION_LIMIT"
 
+# 5b. the V33 arranger: a column model built from V32's own layers (see model/arranger.py)
+ARRANGER_STEPS=${ARRANGER_STEPS:-3000}; ARRANGER_ABLATION=${ARRANGER_ABLATION:-1}
+arranger_run() {  # name, then options
+  local name=$1; shift
+  done_ "arranger-$name" && return 0
+  local resume=(); [ -e "$W/runs/$name/run_manifest.json" ] && resume=(--resume)
+  log "training $name (<= $ARRANGER_STEPS steps, <= $MAX_MINUTES min)"
+  local xa=(); [ "$TINY" = 1 ] && xa=(--tiny-random-model --device cpu --precision no --batch 2 --eval-every 2 --warmup 1)
+  [ "$TINY" != 1 ] && xa=(--precision "$PRECISION")
+  local steps=$ARRANGER_STEPS; [ "$TINY" = 1 ] && steps=4
+  "$PY" "$V33/run/train_arranger.py" --mai-dir "$MAI" --base "$BASE" --train "$W/audit/splits/train" \
+    --dev "$W/audit/splits/dev" --run "$W/runs/$name" --keys "$KEYS" --steps "$steps" --max-minutes "$MAX_MINUTES" \
+    "${resume[@]}" "${xa[@]}" "$@" 2>&1 | tee "$W/logs/train-$name.txt"
+  [ -e "$W/runs/$name/selection.json" ] || { echo "$name did not finish; re-run this script to resume"; exit 1; }
+  mark "arranger-$name"
+}
+arranger_run arranger --init v32
+[ "$ARRANGER_ABLATION" = 1 ] && arranger_run arranger-randinit --init random
+
+# 5c. Stage 1: V32 learns rhythm and polyphony on voice-slot charts (lib/slots.py, DESIGN.md)
+STAGE1=${STAGE1:-1}
+if [ "$STAGE1" = 1 ]; then
+  for s in train dev; do
+    [ -e "$W/slot/$s/slot_report.json" ] || python3 "$V33/data/make_slot_split.py" "$W/audit/splits/$s" "$W/slot/$s" \
+      | tee "$W/logs/slot-$s.txt"
+  done
+  # the same runner and settings as the other arms; the later --train/--dev override the real splits.
+  # --no-flip: mirroring would turn slot 0 into the highest column
+  train_arm stage1 --train "$W/slot/train" --dev "$W/slot/dev" --objective full --lora-scope all --no-flip
+fi
+
 # 6. generation comparison -----------------------------------------------------------
 gen() {  # split
   local split=$1
@@ -170,9 +220,23 @@ for run in ("full-all", "full-dec", "arr-dec"):
     print(f"  {run}: selected step {sel['selected_step']} ({sel['rule']})")
     if sel["selected_adapter"]:
         cfg["adapters"][run] = sel["selected_adapter"]
+cfg["arrangers"] = {}
+for run in ("arranger", "arranger-randinit"):
+    p = runs / run / "selection.json"
+    if p.exists():
+        sel = json.loads(p.read_text())
+        print(f"  {run}: selected step {sel['selected_step']} ({sel['rule']})")
+        cfg["arrangers"][run] = sel["selected_checkpoint"]
+p = runs / "stage1" / "selection.json"
+if p.exists():
+    sel = json.loads(p.read_text())
+    print(f"  stage1: selected step {sel['selected_step']} ({sel['rule']})")
+    cfg["stage1"] = {"stage1": sel["selected_adapter"]}  # None: step 0, V32 under the slot policy
 cfg_path.write_text(json.dumps(cfg, indent=1))
 EOF
-  local only=(); [ "$TINY" = 1 ] && only=(--only skel-human,metrics --tiny-random-model)
+  [ "$TINY" = 1 ] && python3 -c "import json,sys; p=sys.argv[1]; c=json.load(open(p)); c['tiny_metadata_dir']=sys.argv[2]; json.dump(c, open(p,'w'), indent=1)" \
+    "$W/diag-$split.json" "$W/audit/splits/dev"
+  local only=(); [ "$TINY" = 1 ] && only=(--only skel-human,stage1,metrics --tiny-random-model)
   (cd "$REPO" && "$PY" "$V33/run/diagnostic_set.py" --config "$W/diag-$split.json" --out "$W/gen-$split" "${only[@]}") \
     2>&1 | tee "$W/logs/gen-$split.txt"
   python3 "$V33/eval/sections.py" --gen "$W/gen-$split" | tee -a "$W/logs/gen-$split.txt"
@@ -184,6 +248,8 @@ if [ "$FINAL" = 1 ]; then gen final; else log "final split not run (FINAL=1 runs
 # 7. results archive (no audio, no charts) ---------------------------------------------
 if [ "$TINY" != 1 ] && [ ! -d "$W/blind-dev" ]; then
   methods=v32_raw,v32_delivered,skel_raw_v32
+  [ -d "$W/gen-dev/skel_raw_arranger" ] && methods="$methods,skel_raw_arranger"
+  [ -d "$W/gen-dev/v33_stage1_arranger" ] && methods="$methods,v33_stage1_arranger"
   for run in full-dec arr-dec; do [ -d "$W/gen-dev/adapter-$run" ] && methods="$methods,adapter_$run"; done
   python3 "$V33/eval/blind_review.py" --gen "$W/gen-dev" --out "$W/blind-dev" --methods "$methods" --include-human --osz \
     || log "blind kit not built (see output above)"
@@ -191,7 +257,7 @@ fi
 log "7/7 packing results"
 (cd "$W" && tar czf v33-results.tgz --ignore-failed-read settings.json logs/gpu.txt logs/env.txt \
    $(ls base/base_manifest.json audit/audit.json audit/split.json 2>/dev/null) tf \
-   $(ls runs/*/run_manifest.json runs/*/trainable_parameters.json runs/*/dev_history.jsonl runs/*/selection.json runs/*/resources.json 2>/dev/null) \
-   $(ls gen-*/metrics.json gen-*/runs.jsonl gen-*/sections.json gen-*/sections.md 2>/dev/null)) 2>/dev/null || true
+   $(ls runs/*/run_manifest.json runs/*/init_report.json runs/*/trainable_parameters.json runs/*/dev_history.jsonl runs/*/selection.json runs/*/resources.json 2>/dev/null) \
+   $(ls slot/*/slot_report.json gen-*/metrics.json gen-*/runs.jsonl gen-*/sections.json gen-*/sections.md 2>/dev/null)) 2>/dev/null || true
 log "done: $W/v33-results.tgz (send this back). Generated .osu files stay in $W/gen-*/."
 log "blind review: give $W/blind-dev/ to players (it contains audio: keep it private); keep $W/blind-dev.key.json away from them"

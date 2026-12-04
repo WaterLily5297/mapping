@@ -15,6 +15,7 @@ same conditions. Do not claim any improvement before it has been measured.
 - PR #44: branch `v33-skeleton-arrangement`, stacked on PR #43 (`v33-experiment-template`). Both are unmerged.
 - Upstream is pinned to OliBomby/Mapperatorinator `d31a634710945d74eb8efb72d54c0ea85a6d60c2`.
 - The base model is `OliBomby/Mapperatorinator-v32` at revision `74f22583400d259bf424819e11027c17933efe54`, gamemode 3.
+- PR (new): branch `v33-arranger-model`, stacked on `v33-skeleton-arrangement`. It adds the V33 arranger, a change to V32 itself (`DESIGN.md`).
 - All the code is in `experiments/v33/`. The README has the file map.
 
 ## State (2026-12-03)
@@ -28,10 +29,15 @@ Implemented and tested with synthetic data and a random 1-layer model only:
 - **Teacher-forcing controls:** audio shift, swap and silence, and the lookback prefix.
 - **Generation comparison:** raw, delivered (maniamap `postprocessAiMap`), adapters, human skeleton, shared V32 skeleton and the ablation, with metrics and a bootstrap over songs.
 
+- **V33 arranger** (branch `v33-arranger-model`): V32's audio encoder plus a bidirectional note encoder and a causal column decoder, both initialised from V32 decoder layers, with a hard LN/chord legality mask. Training with dev selection and resume, the random-init ablation, inference and comparison methods are wired into `run_all.sh` step 5b. See `DESIGN.md`.
+- **Stage 1** (same branch): V32 trained on layout-free voice-slot charts (`lib/slots.py`, `data/make_slot_split.py`) and decoded under the slot policy (`run/generate_skeleton.py`), then arranged by the arranger; a 2×2 of {V32, Stage 1} skeleton × {V32, arranger} columns in `run_all.sh` step 5c/6.
+- **Owner's GPU:** RTX 5060, 8 GB (needs a CUDA 12.8+ PyTorch build). Suggested settings are in RUNBOOK "8 GB GPUs".
+
 Not done:
 
 - any real-data run
-- any trained adapter
+- any trained adapter or arranger
+- beat-relative time tokens, a full fine-tune option, song-level memory, preference tuning (DESIGN.md "Not done yet")
 - human evaluation (pending)
 
 The current conclusion is to keep V32.
@@ -42,7 +48,7 @@ Run on a machine with an NVIDIA GPU, the V32 weights (from the Hugging Face Hub)
 paired chart+audio data:
 
 ```bash
-git clone -b v33-skeleton-arrangement https://github.com/WaterLily5297/mapping.git && cd mapping && npm ci
+git clone -b v33-arranger-model https://github.com/WaterLily5297/mapping.git && cd mapping && npm ci
 DATASET=/path/to/maniamap-lora-dataset bash experiments/v33/run_all.sh
 ```
 
@@ -54,7 +60,7 @@ Then analyse the results and update REPORT.md (sections 5, 8 and 11):
 
 1. **Audit** (`audit/audit.json`): check the admitted counts per key count, the exclusion reasons, the share of truncated windows, and `chord_file_order_ascending`. If chords are rarely in ascending file order, compare again with `--no-canonical-chords`.
 2. **Teacher forcing** (`tf/*.json`): compare time/type/column CE between correct audio and the shift, swap and silence controls; small differences mean V32 uses the audio little (that points to hypothesis A). Also compare `prefix-lookback` with correct audio, and look at the truncation counts.
-3. **Training arms** (`runs/*/dev_history.jsonl`, `selection.json`): compare `full-all`, `full-dec` and `arr-dec` on the same per-category CE. Step 0 (untrained V32) may win.
+3. **Training arms** (`runs/*/dev_history.jsonl`, `selection.json`): compare `full-all`, `full-dec` and `arr-dec` on the same per-category CE. Step 0 (untrained V32) may win. For `arranger` and `arranger-randinit`, compare dev column NLL with `uniform_nll` (choosing uniformly among legal columns); if `--init v32` does not beat `--init random`, the V32 transfer adds nothing.
 4. **Generation** (`gen-dev/metrics.json`): per method, look at completion and failures, violations, onset F1, skeleton exactness, and the technique statistics. Read the per-song values and the bootstrap intervals over songs.
 5. **Human review:** give `~/v33/blind-dev/` to players and keep `blind-dev.key.json` away from them. Score their ratings with `eval/blind_review.py --score`. Use `gen-dev/sections.md` to see which sections to compare.
 6. **Decide B against A or C** using the falsification rules in REPORT.md §1. Fix every choice on dev. Only then run `FINAL=1` once.

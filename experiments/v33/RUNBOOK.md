@@ -38,7 +38,7 @@ make a separate environment rather than changing maniamap's:
 ```bash
 python3 -m venv $W/venv
 grep -v -E '^(pywebview|pyqtwebengine)' $MAI/requirements.txt > $W/req.txt
-$W/venv/bin/pip install torch torchaudio    # the same CUDA build as maniamap's torch
+$W/venv/bin/pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128  # RTX 50xx needs CUDA 12.8+
 $W/venv/bin/pip install -r $W/req.txt
 export PY=$W/venv/bin/python
 ```
@@ -51,6 +51,26 @@ python3 experiments/v33/template.py validate
 $PY -m unittest discover -s experiments/v33/tests -v
 MAPPERATORINATOR_DIR=$MAI $PY -m unittest discover -s experiments/v33/tests -p 'test_upstream_wiring.py' -v
 ```
+
+### 8 GB GPUs (for example RTX 5060 8 GB)
+
+These are estimates from the model sizes. Nothing has been measured on such a card yet.
+Check `peak_cuda_mb` after the pilot (`runs/pilot/resources.json`) and in each run's
+`selection.json`.
+
+| Job | What it holds in memory | Suggested setting |
+| --- | --- | --- |
+| LoRA arms (steps 4–5) | V32 (~200M parameters) in bf16, small adapters, activations of up to 2560 tokens | `BATCH=2 GRAD_ACC=16` (same effective batch of 32 as the default 4 × 8) |
+| Arranger, frozen audio encoder (step 5b) | 8 trainable V32-sized layers (~75M) with AdamW ≈ 1.2 GB, plus the frozen encoder | default `--batch 8` |
+| Arranger, `--audio-encoder train` | + the 12-layer encoder (~85M) and its activations | `--batch 4` |
+| Stage 1 full fine-tune (not built yet) | ~200M parameters with fp32 AdamW ≈ 3.2 GB, plus activations | batch 1–2 with gradient checkpointing and accumulation |
+
+- Close maniamap and other GPU programs during runs. The desktop also uses part of the 8 GB.
+- `run_all.sh` step 0 now runs one bf16 kernel on the GPU. An RTX 50xx card with a PyTorch
+  build older than CUDA 12.8 fails there with an install hint, not hours later.
+- These settings are suggestions. Whatever you set is used as given. If a run runs out of
+  memory, it stops with the CUDA error. Then delete that run's folder and the `.done`
+  marker for it, and use the smaller setting for every arm, so all arms stay comparable.
 
 ## 1. Pin V32
 
@@ -153,6 +173,35 @@ Optional, only if step 3 showed many truncated windows:
 ```bash
 $PY $T train $C --run $W/runs/full-dec-trunc --objective full --lora-scope decoder --truncated-eos ignore
 ```
+
+### 5b. The V33 arranger (a change to V32 itself, see DESIGN.md)
+
+```bash
+A="--mai-dir $MAI --base $W/base --train $W/audit/splits/train --dev $W/audit/splits/dev --max-minutes 120"
+$PY $REPO/experiments/v33/run/train_arranger.py $A --run $W/runs/arranger --init v32 --steps 3000
+$PY $REPO/experiments/v33/run/train_arranger.py $A --run $W/runs/arranger-randinit --init random --steps 3000
+```
+
+`arranger-randinit` is the ablation of the V32 weight transfer. Each run writes
+`run_manifest.json`, `init_report.json`, `dev_history.jsonl`, `ckpt/step_N.pt` and
+`selection.json` (minimum dev NLL; step 0 can win). Add the selected checkpoints to the
+diagnostic config under `"arrangers"` (run_all.sh does this) to get the
+`skel_human_arranger*` and `skel_raw_arranger*` methods in step 6.
+
+### 5c. Stage 1: rhythm and polyphony without layout (see DESIGN.md)
+
+```bash
+python3 $REPO/experiments/v33/data/make_slot_split.py $W/audit/splits/train $W/slot/train
+python3 $REPO/experiments/v33/data/make_slot_split.py $W/audit/splits/dev   $W/slot/dev
+$PY $T train $C --run $W/runs/stage1 --train $W/slot/train --dev $W/slot/dev \
+   --objective full --lora-scope all --no-flip
+```
+
+(`--train`/`--dev` after `$C` replace the real splits.) In step 6 add
+`"stage1": {"stage1": "<selected_adapter from runs/stage1/selection.json, or null>"}` to
+the diagnostic config (run_all.sh does this). That adds `stage1_stage1/` (the Stage 1
+outputs) and the methods `skel_stage1_v32` and `v33_stage1_<arranger>`, which complete the
+2×2 comparison with `v32_raw` and `skel_raw_<arranger>`. `STAGE1=0` skips this step.
 
 ## 6. Generation comparison (raw, delivered, skeleton, adapters)
 
