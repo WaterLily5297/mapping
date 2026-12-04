@@ -1,0 +1,383 @@
+From 8ce1950b5fb9f99b4d4752a6c8f4fbafa82b7af4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 14:36:06 +0000
+Subject: [PATCH] Add opt-in mania_only_vocab: never sample
+ std/taiko/catch-only tokens
+
+mania_only_vocab=true (gamemode=3 only) masks positions, new combos,
+sliders, spinners, drumrolls and dendens in every generate path, and
+records on the device how much probability fell on them and how often
+one was the top token, so an experiment can report what the mask changed.
+Off by default.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017hbU4ANrzrm4B9ova9Qk6e
+---
+ config.py                                 |   1 +
+ configs/inference/default.yaml            |   1 +
+ inference.py                              |   3 +
+ osuT5/osuT5/inference/compiled_decode.py  |   3 +-
+ osuT5/osuT5/inference/logit_processors.py | 107 ++++++++++++++++++++++
+ osuT5/osuT5/inference/processor.py        |   2 +
+ osuT5/osuT5/inference/server.py           |   9 +-
+ tests/test_mania_only_vocab.py            | 102 +++++++++++++++++++++
+ 8 files changed, 224 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test_mania_only_vocab.py
+
+diff --git a/config.py b/config.py
+index 5456fa2..af76d19 100644
+--- a/config.py
++++ b/config.py
+@@ -61,6 +61,7 @@ class InferenceConfig:
+     timing_temperature: float = 0.1  # Sampling temperature for timing
+     mania_column_temperature: float = 0.5  # Sampling temperature for mania columns
+     taiko_hit_temperature: float = 0.5  # Sampling temperature for taiko hit types
++    mania_only_vocab: bool = False  # Mania: never sample std/taiko/catch-only tokens (positions, sliders, spinners, drumrolls)
+     timeshift_bias: float = 0.0  # Logit bias for sampling timeshift tokens
+     top_p: float = 0.95  # Top-p sampling threshold
+     top_k: int = 0  # Top-k sampling threshold
+diff --git a/configs/inference/default.yaml b/configs/inference/default.yaml
+index a51b765..0676372 100644
+--- a/configs/inference/default.yaml
++++ b/configs/inference/default.yaml
+@@ -48,6 +48,7 @@ temperature: 1.0        # Sampling temperature
+ timing_temperature: 0.1 # Sampling temperature for timing
+ mania_column_temperature: 0.8 # Sampling temperature for mania columns
+ taiko_hit_temperature: 0.8    # Sampling temperature for taiko hit types
++mania_only_vocab: false       # Mania: never sample std/taiko/catch-only tokens (positions, sliders, spinners, drumrolls)
+ timeshift_bias: 0.0        # Logit bias for sampling timeshift tokens
+ top_p: 0.95              # Top-p sampling threshold
+ top_k: 0                # Top-k sampling threshold
+diff --git a/inference.py b/inference.py
+index e1a64eb..bd4bc82 100644
+--- a/inference.py
++++ b/inference.py
+@@ -315,6 +315,7 @@ def get_tags_dict(args: DictConfig | InferenceConfig):
+         timing_temperature=args.timing_temperature,
+         mania_column_temperature=args.mania_column_temperature,
+         taiko_hit_temperature=args.taiko_hit_temperature,
++        mania_only_vocab=args.mania_only_vocab,
+         top_p=args.top_p,
+         top_k=args.top_k,
+         parallel=args.parallel,
+@@ -685,6 +686,8 @@ def load_diff_model(
+ def main(args: InferenceConfig):
+     args = OmegaConf.to_object(args) if isinstance(args, DictConfig) else args
+     compile_args(args)
++    if args.mania_only_vocab and args.gamemode != 3:
++        raise ValueError(f"mania_only_vocab=true needs gamemode=3, got gamemode={args.gamemode}")
+     setup_inference_environment(args.seed)
+ 
+     model, tokenizer = load_model_with_server(args.model_path, args.train, args.device,
+diff --git a/osuT5/osuT5/inference/compiled_decode.py b/osuT5/osuT5/inference/compiled_decode.py
+index 0c37960..bd8dd37 100644
+--- a/osuT5/osuT5/inference/compiled_decode.py
++++ b/osuT5/osuT5/inference/compiled_decode.py
+@@ -311,6 +311,7 @@ def model_generate_compiled(model, tokenizer, model_kwargs, generate_kwargs):
+     timing_temperature = generate_kwargs.pop('timing_temperature', temperature)
+     mania_column_temperature = generate_kwargs.pop('mania_column_temperature', temperature)
+     taiko_hit_temperature = generate_kwargs.pop('taiko_hit_temperature', temperature)
++    mania_only_vocab = generate_kwargs.pop('mania_only_vocab', False)
+     lookback_time = generate_kwargs.pop('lookback_time', 0.0)
+     lookahead_time = generate_kwargs.pop('lookahead_time', 0.0)
+     context_type = generate_kwargs.pop('context_type', None)
+@@ -334,7 +335,7 @@ def model_generate_compiled(model, tokenizer, model_kwargs, generate_kwargs):
+     logits_processor_list = build_logits_processors(
+         tokenizer, cfg_scale, timeshift_bias, types_first, temperature,
+         timing_temperature, mania_column_temperature, taiko_hit_temperature,
+-        lookback_time, device,
++        lookback_time, device, mania_only_vocab=mania_only_vocab,
+     )
+     # Hoist MonotonicTimeShift out of the per-step list into an O(1) incremental
+     # masker. Only safe without CFG (CFG merges the 2-stream logits before the
+diff --git a/osuT5/osuT5/inference/logit_processors.py b/osuT5/osuT5/inference/logit_processors.py
+index 09442ed..90486cf 100644
+--- a/osuT5/osuT5/inference/logit_processors.py
++++ b/osuT5/osuT5/inference/logit_processors.py
+@@ -198,3 +198,110 @@ class MonotonicTimeShiftLogitsProcessor(LogitsProcessor):
+         scores[apply_mask] = scores[apply_mask].masked_fill(batch_mask[apply_mask], -torch.inf)
+ 
+         return scores
++
++
++# Output events that only osu!standard, taiko or catch beatmaps use. A mania stream is made of
++# TIME_SHIFT, SNAPPING, MANIA_COLUMN, HITSOUND, VOLUME, CIRCLE, HOLD_NOTE(_END/_SUSTAIN), the
++# timing events (BEAT, MEASURE, TIMING_POINT, KIAI) and scroll speed events, which stay allowed.
++NON_MANIA_OUTPUT_EVENTS = (
++    EventType.DISTANCE,
++    EventType.POS_X,
++    EventType.POS_Y,
++    EventType.POS,
++    EventType.POS_REFINE,
++    EventType.NEW_COMBO,
++    EventType.SPINNER,
++    EventType.SPINNER_END,
++    EventType.SLIDER_HEAD,
++    EventType.BEZIER_ANCHOR,
++    EventType.PERFECT_ANCHOR,
++    EventType.CATMULL_ANCHOR,
++    EventType.RED_ANCHOR,
++    EventType.LAST_ANCHOR,
++    EventType.SLIDER_END,
++    EventType.SLIDER_SUSTAIN,
++    EventType.SLIDER_REPEAT_SUSTAIN,
++    EventType.SPINNER_SUSTAIN,
++    EventType.DRUMROLL,
++    EventType.DRUMROLL_END,
++    EventType.DENDEN,
++    EventType.DENDEN_END,
++    EventType.DRUMROLL_SUSTAIN,
++    EventType.DENDEN_SUSTAIN,
++)
++
++
++def get_non_mania_output_tokens(tokenizer: Tokenizer) -> list[int]:
++    """Token ids of the output events in NON_MANIA_OUTPUT_EVENTS that this tokenizer has."""
++    ids: list[int] = []
++    for event_type in NON_MANIA_OUTPUT_EVENTS:
++        if event_type in tokenizer.event_start:
++            ids.extend(range(tokenizer.event_start[event_type], tokenizer.event_end[event_type]))
++    return sorted(ids)
++
++
++class ManiaOnlyVocabStats:
++    """Process-wide totals of what ManiaOnlyVocabLogitsProcessor removed.
++
++    The sums stay on the device during decoding (no per-step host sync); ``summary`` reads them.
++    """
++
++    def __init__(self):
++        self.reset()
++
++    def reset(self):
++        self.rows = 0
++        self.masked_mass: torch.Tensor | None = None
++        self.masked_argmax: torch.Tensor | None = None
++
++    def add(self, rows: int, masked_mass: torch.Tensor, masked_argmax: torch.Tensor):
++        self.rows += rows
++        self.masked_mass = masked_mass if self.masked_mass is None else self.masked_mass + masked_mass.to(self.masked_mass.device)
++        self.masked_argmax = masked_argmax if self.masked_argmax is None else self.masked_argmax + masked_argmax.to(self.masked_argmax.device)
++
++    def summary(self) -> dict[str, float | int]:
++        mass = float(self.masked_mass) if self.masked_mass is not None else 0.0
++        argmax = int(self.masked_argmax) if self.masked_argmax is not None else 0
++        return dict(
++            decode_rows=self.rows,
++            masked_argmax_rows=argmax,
++            mean_masked_probability=mass / self.rows if self.rows else 0.0,
++        )
++
++
++mania_only_vocab_stats = ManiaOnlyVocabStats()
++
++
++class ManiaOnlyVocabLogitsProcessor(LogitsProcessor):
++    """Forbid every output token that only osu!standard, taiko or catch use.
++
++    For mania generation (gamemode=3): positions, new combos, sliders, spinners, drumrolls and
++    dendens can never be sampled. Mania, timing and scroll speed tokens are untouched. Before
++    masking, it adds to ``mania_only_vocab_stats`` the probability (softmax of the incoming
++    scores) that fell on the masked tokens and whether the top token was one of them, so a run
++    can report how much the mask changed.
++    """
++
++    def __init__(self, tokenizer: Tokenizer, stats: ManiaOnlyVocabStats = mania_only_vocab_stats):
++        self.token_ids = torch.tensor(get_non_mania_output_tokens(tokenizer), dtype=torch.long)
++        self.stats = stats
++        self._mask: torch.Tensor | None = None
++
++    def _mask_for(self, scores: torch.Tensor) -> torch.Tensor:
++        vocab = scores.shape[-1]
++        if self._mask is None or self._mask.shape[0] != vocab or self._mask.device != scores.device:
++            mask = torch.zeros(vocab, dtype=torch.bool, device=scores.device)
++            ids = self.token_ids[self.token_ids < vocab].to(scores.device)
++            mask[ids] = True
++            self._mask = mask
++        return self._mask
++
++    def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor) -> torch.FloatTensor:
++        mask = self._mask_for(scores)
++        probs = torch.softmax(scores.float(), dim=-1)
++        self.stats.add(
++            scores.shape[0],
++            probs[:, mask].sum(dtype=torch.float64),
++            mask[scores.argmax(dim=-1)].sum(),
++        )
++        return scores.masked_fill(mask, -torch.inf)
+diff --git a/osuT5/osuT5/inference/processor.py b/osuT5/osuT5/inference/processor.py
+index dc50780..4ff5d0f 100644
+--- a/osuT5/osuT5/inference/processor.py
++++ b/osuT5/osuT5/inference/processor.py
+@@ -145,6 +145,7 @@ class Processor(object):
+         self.timing_temperature = args.timing_temperature
+         self.mania_column_temperature = args.mania_column_temperature
+         self.taiko_hit_temperature = args.taiko_hit_temperature
++        self.mania_only_vocab = getattr(args, "mania_only_vocab", False)
+         self.do_sample = args.do_sample
+         self.num_beams = args.num_beams
+         self.parallel = args.parallel
+@@ -173,6 +174,7 @@ class Processor(object):
+             timing_temperature=self.timing_temperature,
+             mania_column_temperature=self.mania_column_temperature,
+             taiko_hit_temperature=self.taiko_hit_temperature,
++            mania_only_vocab=self.mania_only_vocab,
+         )
+ 
+         if isinstance(self.model, InferenceClient):
+diff --git a/osuT5/osuT5/inference/server.py b/osuT5/osuT5/inference/server.py
+index b88f6a2..e13cb02 100644
+--- a/osuT5/osuT5/inference/server.py
++++ b/osuT5/osuT5/inference/server.py
+@@ -13,7 +13,7 @@ from transformers.modeling_outputs import BaseModelOutput
+ from ..event import EventType, ContextType
+ from .logit_processors import ConditionalTemperatureLogitsWarper, get_beat_type_tokens, \
+     get_mania_type_tokens, get_scroll_speed_tokens, TimeshiftBias, LookbackBiasLogitsWarper, \
+-    MonotonicTimeShiftLogitsProcessor
++    MonotonicTimeShiftLogitsProcessor, ManiaOnlyVocabLogitsProcessor
+ from .cache_utils import get_cache
+ from ..model import Mapperatorinator
+ from ..tokenizer import Tokenizer
+@@ -87,11 +87,13 @@ def get_eos_token_id(tokenizer, lookback_time: float = 0, lookahead_time: float
+ 
+ def build_logits_processors(tokenizer, cfg_scale, timeshift_bias, types_first,
+                             temperature, timing_temperature, mania_column_temperature,
+-                            taiko_hit_temperature, lookback_time, device):
++                            taiko_hit_temperature, lookback_time, device, mania_only_vocab=False):
+     """Create the logits processors used by every generate path."""
+     logits_processor_list = LogitsProcessorList()
+     if cfg_scale > 1.0:
+         logits_processor_list.append(ClassifierFreeGuidanceLogitsProcessor(cfg_scale))
++    if mania_only_vocab:
++        logits_processor_list.append(ManiaOnlyVocabLogitsProcessor(tokenizer))
+ 
+     logits_processor_list.append(MonotonicTimeShiftLogitsProcessor(tokenizer))
+ 
+@@ -256,6 +258,7 @@ def model_generate(model, tokenizer, model_kwargs, generate_kwargs):
+     timing_temperature = generate_kwargs.pop('timing_temperature', temperature)
+     mania_column_temperature = generate_kwargs.pop('mania_column_temperature', temperature)
+     taiko_hit_temperature = generate_kwargs.pop('taiko_hit_temperature', temperature)
++    mania_only_vocab = generate_kwargs.pop('mania_only_vocab', False)
+     lookback_time = generate_kwargs.pop('lookback_time', 0.0)
+     lookahead_time = generate_kwargs.pop('lookahead_time', 0.0)
+     context_type = generate_kwargs.pop('context_type', None)
+@@ -266,7 +269,7 @@ def model_generate(model, tokenizer, model_kwargs, generate_kwargs):
+     logits_processor_list = build_logits_processors(
+         tokenizer, cfg_scale, timeshift_bias, types_first, temperature,
+         timing_temperature, mania_column_temperature, taiko_hit_temperature,
+-        lookback_time, model.device,
++        lookback_time, model.device, mania_only_vocab=mania_only_vocab,
+     )
+ 
+     # Prepare cache
+diff --git a/tests/test_mania_only_vocab.py b/tests/test_mania_only_vocab.py
+new file mode 100644
+index 0000000..85ed38e
+--- /dev/null
++++ b/tests/test_mania_only_vocab.py
+@@ -0,0 +1,102 @@
++"""ManiaOnlyVocabLogitsProcessor with the V32 tokenizer layout (CPU, no model weights).
++
++    python -m unittest tests/test_mania_only_vocab.py
++"""
++import os
++import unittest
++
++import torch
++from hydra import compose, initialize_config_dir
++from omegaconf import OmegaConf
++
++from osuT5.osuT5.event import EventType
++from osuT5.osuT5.inference.logit_processors import (
++    ManiaOnlyVocabLogitsProcessor, ManiaOnlyVocabStats, NON_MANIA_OUTPUT_EVENTS, get_non_mania_output_tokens,
++)
++from osuT5.osuT5.inference.server import build_logits_processors
++from osuT5.osuT5.tokenizer import Tokenizer
++
++CONFIGS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs", "inference")
++
++
++def v32_tokenizer() -> Tokenizer:
++    """The V32 output vocabulary. Mapper and descriptor tokens are input-only and need the
++    training metadata files, so they are turned off; the output ranges do not depend on them."""
++    with initialize_config_dir(config_dir=CONFIGS, version_base="1.1"):
++        cfg = compose(config_name="v32")
++    OmegaConf.set_struct(cfg, False)
++    cfg.train.data.add_mapper_token = False
++    cfg.train.data.add_descriptors = False
++    return Tokenizer(cfg.train)
++
++
++T = v32_tokenizer()
++KEPT = [EventType.TIME_SHIFT, EventType.SNAPPING, EventType.MANIA_COLUMN, EventType.HITSOUND, EventType.VOLUME,
++        EventType.CIRCLE, EventType.HOLD_NOTE, EventType.HOLD_NOTE_END, EventType.HOLD_NOTE_SUSTAIN,
++        EventType.BEAT, EventType.MEASURE, EventType.TIMING_POINT, EventType.SCROLL_SPEED,
++        EventType.SCROLL_SPEED_CHANGE]
++
++
++def span(event_type):
++    return list(range(T.event_start[event_type], T.event_end[event_type]))
++
++
++class ManiaOnlyVocab(unittest.TestCase):
++    def test_masked_tokens_are_exactly_the_std_taiko_catch_ranges(self):
++        ids = set(get_non_mania_output_tokens(T))
++        for event_type in NON_MANIA_OUTPUT_EVENTS:
++            if event_type in T.event_start:
++                self.assertTrue(set(span(event_type)) <= ids, event_type)
++        for event_type in KEPT:
++            self.assertFalse(set(span(event_type)) & ids, event_type)
++        special = {T.pad_id, T.sos_id, T.eos_id, *T.context_sos.values(), *T.context_eos.values()}
++        self.assertFalse(special & ids)
++        self.assertTrue(all(i < T.vocab_size_out for i in ids))
++
++    def test_v32_vocabulary_size(self):
++        # POS 957 + POS_REFINE 256 + NEW_COMBO + 9 slider/spinner + 3 sustains + 6 taiko.
++        self.assertEqual(T.vocab_size_out, 4097)
++        self.assertEqual(len(get_non_mania_output_tokens(T)), 1232)
++
++    def test_masks_to_minus_inf_and_leaves_the_rest(self):
++        stats = ManiaOnlyVocabStats()
++        proc = ManiaOnlyVocabLogitsProcessor(T, stats)
++        scores = torch.randn(3, T.vocab_size_out, generator=torch.Generator().manual_seed(0))
++        out = proc(torch.tensor([[T.sos_id]] * 3), scores.clone())
++        ids = torch.tensor(get_non_mania_output_tokens(T))
++        keep = torch.ones(T.vocab_size_out, dtype=torch.bool)
++        keep[ids] = False
++        self.assertTrue(torch.isneginf(out[:, ids]).all())
++        self.assertTrue(torch.equal(out[:, keep], scores[:, keep]))
++
++    def test_stats_record_the_removed_probability(self):
++        stats = ManiaOnlyVocabStats()
++        proc = ManiaOnlyVocabLogitsProcessor(T, stats)
++        pos = T.event_start[EventType.POS]
++        circle = T.event_start[EventType.CIRCLE]
++        scores = torch.full((2, T.vocab_size_out), -1e4)
++        scores[0, pos] = 0.0  # row 0: all mass on a std position
++        scores[1, circle] = 0.0  # row 1: all mass on a mania note
++        out = proc(torch.tensor([[T.sos_id], [T.sos_id]]), scores)
++        s = stats.summary()
++        self.assertEqual(s["decode_rows"], 2)
++        self.assertEqual(s["masked_argmax_rows"], 1)
++        self.assertAlmostEqual(s["mean_masked_probability"], 0.5, places=5)
++        self.assertTrue(torch.isfinite(out[0]).any())  # row 0 can still sample a mania token
++
++    def test_deterministic(self):
++        scores = torch.randn(2, T.vocab_size_out, generator=torch.Generator().manual_seed(1))
++        a = ManiaOnlyVocabLogitsProcessor(T, ManiaOnlyVocabStats())(torch.tensor([[1], [1]]), scores.clone())
++        b = ManiaOnlyVocabLogitsProcessor(T, ManiaOnlyVocabStats())(torch.tensor([[1], [1]]), scores.clone())
++        self.assertTrue(torch.equal(a, b))
++
++    def test_only_added_when_requested(self):
++        def has(flag):
++            procs = build_logits_processors(T, 1.0, 0, False, 1.0, 1.0, 1.0, 1.0, 0.0, "cpu", mania_only_vocab=flag)
++            return any(isinstance(p, ManiaOnlyVocabLogitsProcessor) for p in procs)
++        self.assertFalse(has(False))
++        self.assertTrue(has(True))
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.43.0
+
