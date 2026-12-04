@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "experiment": "maniamap-v33",
+  "status": "template",
+  "data_root": "./local-data",
+  "charts": [],
+  "recording_groups": [],
+  "splits": {
+    "status": "unassigned",
+    "train": [],
+    "dev": [],
+    "final": []
+  }
+}

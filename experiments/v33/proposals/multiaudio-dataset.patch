@@ -1,0 +1,549 @@
+diff --git a/scripts/lora/build_metadata.py b/scripts/lora/build_metadata.py
+index ed9acfc..0a8e80f 100644
+--- a/scripts/lora/build_metadata.py
++++ b/scripts/lora/build_metadata.py
+@@ -10,37 +10,51 @@ import sys
+ from datetime import datetime
+ from pathlib import Path
+
+-import pandas as pd
+-import rosu_pp_py as rosu
+-
+ SPEEDS = (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)  # the speeds Mapperatorinator interpolates star ratings over
+
++PROVENANCE_FIELDS = (
++    "Source", "SourcePath", "OriginalBeatmapFile", "OriginalAudioFile",
++    "OriginalBeatmapId", "OriginalBeatmapSetId", "OriginalBeatmapSha256", "AudioSha256", "NativeKeys",
++)
++
++
++def metadata_fields(m: dict) -> dict:
++    """Keep source identity separate from the IDs/paths assigned to the training dataset."""
++    date = datetime(int(m.get("Year") or 2023), 1, 1)
++    return {
++        "Id": int(m["Id"]),
++        "BeatmapSetId": int(m["BeatmapSetId"]),
++        "BeatmapSetFolder": m["BeatmapSetFolder"],
++        "BeatmapFile": m["BeatmapFile"],
++        "AudioFile": m["AudioFile"],
++        "ModeInt": 3,
++        "SubmittedDate": date,
++        "RankedDate": date,
++        "UserId": int(m.get("UserId") or 0),
++        # 0 is an explicit pending status, not a missing value.
++        "Ranked": int(m["Ranked"]) if m.get("Ranked") is not None else 1,
++        "OmdbTags": list(m.get("OmdbTags") or []),
++        "Keys": int(m["Keys"]),
++        "Version": m.get("Version", ""),
++        "Creator": m.get("Creator", ""),
++        **{key: m.get(key) for key in PROVENANCE_FIELDS},
++    }
++
+
+ def main(dataset: Path) -> None:
++    import pandas as pd
++    import rosu_pp_py as rosu
++
+     manifest = json.loads((dataset / "manifest.json").read_text(encoding="utf-8"))
+     rows = []
+     for m in manifest["beatmaps"]:
+         osu_path = dataset / "data" / m["BeatmapSetFolder"] / m["BeatmapFile"]
+         bm = rosu.Beatmap(path=str(osu_path))
+         stars = [float(rosu.Difficulty(clock_rate=r).calculate(bm).stars) for r in SPEEDS]
+-        date = datetime(int(m.get("Year") or 2023), 1, 1)
+         rows.append({
+-            "Id": int(m["Id"]),
+-            "BeatmapSetId": int(m["BeatmapSetId"]),
+-            "BeatmapSetFolder": m["BeatmapSetFolder"],
+-            "BeatmapFile": m["BeatmapFile"],
+-            "AudioFile": m["AudioFile"],
+-            "ModeInt": 3,
++            **metadata_fields(m),
+             "StarRating": stars,
+             "DifficultyRating": stars[2],
+-            "SubmittedDate": date,
+-            "RankedDate": date,
+-            "UserId": int(m.get("UserId") or 0),
+-            "Ranked": int(m.get("Ranked") or 1),
+-            "OmdbTags": list(m.get("OmdbTags") or []),
+-            "Keys": int(m["Keys"]),
+-            "Version": m.get("Version", ""),
+-            "Creator": m.get("Creator", ""),
+         })
+         print(f"  {stars[2]:5.2f}*  {m['Keys']}K  {m['BeatmapSetFolder']}/{m['BeatmapFile']}  {', '.join(m.get('OmdbTags') or [])}")
+     if not rows:
+diff --git a/src/lora/dataset.ts b/src/lora/dataset.ts
+index c862290..290c178 100644
+--- a/src/lora/dataset.ts
++++ b/src/lora/dataset.ts
+@@ -9,7 +9,8 @@
+  * learns your patterns together with their tags. Node only.
+  */
+ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+-import { basename, dirname, extname, join } from 'node:path';
++import { createHash } from 'node:crypto';
++import { basename, dirname, extname, join, posix, resolve } from 'node:path';
+ import { unzipSync, strFromU8 } from 'fflate';
+ import { type Beatmap, getKeys, parseOsu, writeOsu } from '../core/beatmap';
+ import { classifyPatterns } from '../analysis/patterns';
+@@ -65,9 +66,20 @@ export interface ManifestEntry {
+   Creator: string;
+   OmdbTags: string[];
+   Year: number;
++  /** Original input directory or archive, before dataset IDs and filenames were assigned. */
++  SourcePath?: string;
++  OriginalBeatmapFile?: string;
++  OriginalAudioFile?: string;
++  OriginalBeatmapId?: number;
++  OriginalBeatmapSetId?: number;
++  /** SHA-256 of the original .osu bytes, shared by every explicitly requested augmentation. */
++  OriginalBeatmapSha256?: string;
++  /** SHA-256 of the exact audio bytes; this is not a decoded recording fingerprint. */
++  AudioSha256?: string;
++  NativeKeys?: number;
+ }
+
+-interface SetSource { name: string; files: Map<string, () => Uint8Array>; only?: string }
++interface SetSource { name: string; path: string; files: Map<string, () => Uint8Array>; only?: string }
+
+ const KNOWN_TAGS = new Set(MANIA_DESCRIPTORS.map((d) => d.tag));
+ // synthetic IDs far above real osu! IDs, so they never collide with tags the pretrained model knows
+@@ -82,7 +94,7 @@ function collect(inputs: string[]): SetSource[] {
+       const p = join(dir, f);
+       if (statSync(p).isFile()) files.set(f, () => readFileSync(p));
+     }
+-    sets.push({ name: basename(dir), files, only });
++    sets.push({ name: basename(dir), path: resolve(dir), files, only });
+   };
+   const walk = (p: string) => {
+     const st = statSync(p);
+@@ -98,7 +110,7 @@ function collect(inputs: string[]): SetSource[] {
+       const z = unzipSync(readFileSync(p));
+       const files = new Map<string, () => Uint8Array>();
+       for (const [n, data] of Object.entries(z)) if (!n.endsWith('/')) files.set(n, () => data);
+-      sets.push({ name: basename(p, extname(p)), files });
++      sets.push({ name: basename(p, extname(p)), path: resolve(p), files });
+     } else if (p.toLowerCase().endsWith('.osu')) {
+       fromDir(dirname(p), basename(p));
+     }
+@@ -111,6 +123,31 @@ function collect(inputs: string[]): SetSource[] {
+ }
+
+ const safe = (s: string) => s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 80) || 'set';
++const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
++const archivePath = (name: string) => posix.normalize(name.replace(/\\/g, '/'));
++const originalId = (value: string | undefined): number | undefined => {
++  if (value === undefined || !value.trim()) return undefined;
++  const id = Number(value);
++  return Number.isSafeInteger(id) ? id : undefined;
++};
++
++interface SourceMap {
++  file: string;
++  map: Beatmap;
++  audio: string;
++  hash: string;
++  id?: number;
++  setId?: number;
++  keys: number;
++}
++
++interface DatasetGroup {
++  setId: number;
++  folder: string;
++  dir: string;
++  audioFile: string;
++  usedFiles: Set<string>;
++}
+
+ export function buildDataset(o: DatasetOptions): ManifestEntry[] {
+   const log = o.log ?? (() => {});
+@@ -124,38 +161,47 @@ export function buildDataset(o: DatasetOptions): ManifestEntry[] {
+   const decisions = o.decisions ?? [];
+   let setN = 0;
+   let mapN = 0;
++  const usedSetIds = new Set<number>(), usedMapIds = new Set<number>();
++  // Keep each original set/audio pair together even when its .osu files arrive as separate inputs.
++  const groups = new Map<string, DatasetGroup>();
++  const allocateSetId = (id?: number): number => {
++    if (id !== undefined && id > 0 && !usedSetIds.has(id)) { usedSetIds.add(id); return id; }
++    let fresh: number;
++    do { fresh = SET_ID_BASE + ++setN; } while (usedSetIds.has(fresh));
++    usedSetIds.add(fresh);
++    return fresh;
++  };
++  const allocateMapId = (id?: number): number => {
++    if (id !== undefined && id > 0 && !usedMapIds.has(id)) { usedMapIds.add(id); return id; }
++    let fresh: number;
++    do { fresh = MAP_ID_BASE + ++mapN; } while (usedMapIds.has(fresh));
++    usedMapIds.add(fresh);
++    return fresh;
++  };
+   for (const src of collect(o.inputs)) {
+-    const maps: { file: string; map: Beatmap }[] = [];
++    const byAudio = new Map<string, SourceMap[]>();
++    const filesByPath = new Map([...src.files.keys()].map((name) => [archivePath(name), name]));
++    const filesByCase = new Map<string, string | undefined>();
++    for (const [path, name] of filesByPath) {
++      const folded = path.toLowerCase();
++      filesByCase.set(folded, filesByCase.has(folded) ? undefined : name);
++    }
+     for (const [name, read] of src.files) {
+       if (!name.toLowerCase().endsWith('.osu') || (src.only && name !== src.only)) continue;
+       let map: Beatmap;
+-      try { map = parseOsu(strFromU8(read())); } catch { continue; } // not mania / unreadable
++      const bytes = read();
++      try { map = parseOsu(strFromU8(bytes)); } catch { continue; } // not mania / unreadable
+       if (o.keys?.length && !o.keys.includes(getKeys(map))) continue;
+       if (map.notes.length < 32) continue;
+-      maps.push({ file: name, map });
+-    }
+-    if (!maps.length) continue;
+-    const audioName = maps[0].map.general.get('AudioFilename') ?? '';
+-    const audioKey = [...src.files.keys()].find((k) => k.toLowerCase() === audioName.toLowerCase());
+-    if (!audioKey) { log(`skip ${src.name}: audio "${audioName}" missing`); continue; }
+-    if (o.gate && gateActive(o.gate)) {
+-      // the quality gate: whole original charts in or out, each with its reasons
+-      let audio: { pcm: Float32Array; rate: number } | null | undefined;
+-      const kept = maps.filter(({ file, map }) => {
+-        const key = chartKey(`${src.name}/${file}`);
+-        let metrics = o.scores?.get(key);
+-        const scoredFrom = metrics ? 'csv' : 'computed';
+-        if (!metrics) {
+-          if (o.gate!.minSync !== undefined && audio === undefined) audio = o.decodeAudio?.(src.files.get(audioKey)!(), audioKey) ?? null;
+-          metrics = chartMetrics(map, audio);
+-        }
+-        const d = checkGate(metrics, o.gate!);
+-        decisions.push({ key, pass: d.pass, reasons: d.reasons, scoredFrom, metrics });
+-        if (!d.pass) log(`  left out ${key}: ${d.reasons.join('; ')}`);
+-        return d.pass;
+-      });
+-      maps.splice(0, maps.length, ...kept);
+-      if (!maps.length) continue;
++      const audioName = map.general.get('AudioFilename') ?? '';
++      const relativeAudio = posix.join(posix.dirname(archivePath(name)), archivePath(audioName));
++      const audioKey = filesByPath.get(relativeAudio) ?? filesByCase.get(relativeAudio.toLowerCase());
++      if (!audioName || !audioKey) { log(`skip ${src.name}/${name}: audio "${audioName}" missing`); continue; }
++      const setId = originalId(map.metadata.get('BeatmapSetID'));
++      const key = `${audioKey}\0${setId ?? ''}`;
++      const maps = byAudio.get(key) ?? [];
++      maps.push({ file: name, map, audio: audioName, hash: sha256(bytes), id: originalId(map.metadata.get('BeatmapID')), setId, keys: getKeys(map) });
++      byAudio.set(key, maps);
+     }
+
+     // metadata from `maniamap data-fetch` (mapper id, date, status), when present
+@@ -166,59 +212,98 @@ export function buildDataset(o: DatasetOptions): ManifestEntry[] {
+         for (const b of JSON.parse(Buffer.from(sj()).toString('utf8')).beatmaps ?? []) sourceInfo.set(b.file, b);
+       } catch { /* ignore */ }
+     }
+-    // augmentation: converted copies (new IDs; the mapper did not make them, so no mapper id)
+-    const augmented: { file: string; map: Beatmap; how: string; origin: string }[] = [];
+-    for (const { file, map } of maps) {
+-      for (const k of o.convertKeys ?? []) {
+-        if (k === getKeys(map)) continue;
+-        const c = convertKeysSmart(map, k, { seed: 1 });
+-        c.metadata.set('BeatmapID', '0');
+-        augmented.push({ file: `${basename(file, extname(file))} [${k}K conv].osu`, map: c, how: `convert ${getKeys(map)}K->${k}K`, origin: file });
++    for (const [audioGroup, sourceMaps] of byAudio) {
++      const audioKey = audioGroup.slice(0, audioGroup.indexOf('\0'));
++      const audioBytes = src.files.get(audioKey)!();
++      const audioHash = sha256(audioBytes);
++      let maps = sourceMaps;
++      if (o.gate && gateActive(o.gate)) {
++        // Each song is decoded separately; never score a pool's other maps against its first song.
++        let audio: { pcm: Float32Array; rate: number } | null | undefined;
++        maps = maps.filter(({ file, map }) => {
++          const key = chartKey(`${src.name}/${file}`);
++          let metrics = o.scores?.get(key);
++          const scoredFrom = metrics ? 'csv' : 'computed';
++          if (!metrics) {
++            if (o.gate!.minSync !== undefined && audio === undefined) audio = o.decodeAudio?.(audioBytes, audioKey) ?? null;
++            metrics = chartMetrics(map, audio);
++          }
++          const d = checkGate(metrics, o.gate!);
++          decisions.push({ key, pass: d.pass, reasons: d.reasons, scoredFrom, metrics });
++          if (!d.pass) log(`  left out ${key}: ${d.reasons.join('; ')}`);
++          return d.pass;
++        });
++        if (!maps.length) continue;
+       }
+-    }
+-    for (const base of [...maps.map((m) => ({ ...m, how: 'original', origin: m.file })), ...augmented]) {
+-      const lnShare = base.map.notes.filter(isLN).length / Math.max(1, base.map.notes.length);
+-      if (lnShare >= 0.1) continue; // only rice maps get LN copies
+-      for (const p of o.lnPresets ?? []) {
+-        const c = lnConvert(base.map, { preset: p, seed: 1 });
+-        c.metadata.set('BeatmapID', '0');
+-        augmented.push({ file: `${basename(base.file, extname(base.file))} [LN ${p}].osu`, map: c, how: `${base.how === 'original' ? '' : base.how + ', '}ln ${p}`, origin: base.origin });
++
++      // Augmentation is opt-in. Every generated copy keeps the native chart's provenance.
++      const augmented: { file: string; map: Beatmap; how: string; origin: SourceMap }[] = [];
++      for (const origin of maps) {
++        for (const k of o.convertKeys ?? []) {
++          if (k === getKeys(origin.map)) continue;
++          const c = convertKeysSmart(origin.map, k, { seed: 1 });
++          c.metadata.set('BeatmapID', '0');
++          augmented.push({ file: `${basename(origin.file, extname(origin.file))} [${k}K conv].osu`, map: c, how: `convert ${getKeys(origin.map)}K->${k}K`, origin });
++        }
+       }
+-    }
+-    const all = [...maps.map((m) => ({ ...m, how: 'original', origin: m.file })), ...augmented];
++      for (const base of [...maps.map((m) => ({ file: m.file, map: m.map, how: 'original', origin: m })), ...augmented]) {
++        const lnShare = base.map.notes.filter(isLN).length / Math.max(1, base.map.notes.length);
++        if (lnShare >= 0.1) continue; // only rice maps get LN copies
++        for (const p of o.lnPresets ?? []) {
++          const c = lnConvert(base.map, { preset: p, seed: 1 });
++          c.metadata.set('BeatmapID', '0');
++          augmented.push({ file: `${basename(base.file, extname(base.file))} [LN ${p}].osu`, map: c, how: `${base.how === 'original' ? '' : base.how + ', '}ln ${p}`, origin: base.origin });
++        }
++      }
++      const all = [...maps.map((m) => ({ file: m.file, map: m.map, how: 'original', origin: m })), ...augmented];
+
+-    const fileSetId = Number(maps[0].map.metadata.get('BeatmapSetID') ?? -1);
+-    const setId = fileSetId > 0 ? fileSetId : SET_ID_BASE + ++setN;
+-    const m0 = maps[0].map.metadata;
+-    const folder = safe(`${setId} ${m0.get('Artist') ?? ''} - ${m0.get('Title') ?? src.name}`);
+-    const dir = join(o.out, 'data', folder);
+-    mkdirSync(dir, { recursive: true });
+-    const audioFile = safe(basename(audioKey));
+-    writeFileSync(join(dir, audioFile), src.files.get(audioKey)!());
++      const originalSetId = maps[0].setId;
++      const groupKey = originalSetId !== undefined && originalSetId > 0
++        ? `set:${originalSetId}:${audioHash}` : `source:${src.path}:${audioKey}:${audioHash}`;
++      let group = groups.get(groupKey);
++      if (!group) {
++        const setId = allocateSetId(originalSetId);
++        const m0 = maps[0].map.metadata;
++        const folder = safe(`${setId} ${m0.get('Artist') ?? ''} - ${m0.get('Title') ?? src.name}`);
++        const dir = join(o.out, 'data', folder);
++        mkdirSync(dir, { recursive: true });
++        const audioFile = safe(posix.basename(archivePath(audioKey)));
++        writeFileSync(join(dir, audioFile), audioBytes);
++        group = { setId, folder, dir, audioFile, usedFiles: new Set([audioFile.toLowerCase()]) };
++        groups.set(groupKey, group);
++      }
+
+-    for (const { file, map, how, origin } of all) {
+-      if ((map.general.get('AudioFilename') ?? '').toLowerCase() !== audioName.toLowerCase()) continue; // other song in the folder
+-      const info = sourceInfo.get(origin);
+-      const fileId = Number(map.metadata.get('BeatmapID') ?? 0);
+-      const id = fileId > 0 ? fileId : MAP_ID_BASE + ++mapN;
+-      map.metadata.set('BeatmapID', String(id));
+-      map.metadata.set('BeatmapSetID', String(setId));
+-      map.general.set('AudioFilename', audioFile);
+-      const tags = new Set(extra);
+-      if (o.autoTags !== false) {
+-        for (const t of classifyPatterns(map).suggestedTags) if (KNOWN_TAGS.has(t.tag)) tags.add(t.tag);
++      for (const { file, map, how, origin } of all) {
++        const info = sourceInfo.get(origin.file);
++        const id = allocateMapId(how === 'original' ? origin.id : undefined);
++        map.metadata.set('BeatmapID', String(id));
++        map.metadata.set('BeatmapSetID', String(group.setId));
++        map.general.set('AudioFilename', group.audioFile);
++        const tags = new Set(extra);
++        if (o.autoTags !== false) {
++          for (const t of classifyPatterns(map).suggestedTags) if (KNOWN_TAGS.has(t.tag)) tags.add(t.tag);
++        }
++        const stem = safe(posix.basename(archivePath(file), extname(file)));
++        let osuName = stem + '.osu', suffix = 0;
++        while (group.usedFiles.has(osuName.toLowerCase())) {
++          suffix++;
++          osuName = `${stem} [${id}${suffix > 1 ? `-${suffix}` : ''}].osu`;
++        }
++        group.usedFiles.add(osuName.toLowerCase());
++        writeFileSync(join(group.dir, osuName), writeOsu(map));
++        entries.push({
++          Id: id, BeatmapSetId: group.setId, BeatmapSetFolder: group.folder, BeatmapFile: osuName, AudioFile: group.audioFile,
++          Keys: getKeys(map), Version: map.metadata.get('Version') ?? '', Creator: map.metadata.get('Creator') ?? '',
++          OmdbTags: [...tags],
++          Year: info?.approved_date ? Number(String(info.approved_date).slice(0, 4)) || year : year,
++          // a converted copy keeps the era (year) of its original, but it is not the mapper's own work
++          UserId: how === 'original' ? info?.creator_id ?? 0 : 0, Ranked: info?.approved ?? 1, Source: how,
++          SourcePath: src.path, OriginalBeatmapFile: origin.file, OriginalAudioFile: origin.audio,
++          OriginalBeatmapId: origin.id, OriginalBeatmapSetId: origin.setId, OriginalBeatmapSha256: origin.hash,
++          AudioSha256: audioHash, NativeKeys: origin.keys,
++        });
++        log(`  ${getKeys(map)}K  ${group.folder}/${osuName}  ${how === 'original' ? '' : `(${how}) `}${[...tags].join(', ')}`);
+       }
+-      const osuName = safe(basename(file, extname(file))) + '.osu';
+-      writeFileSync(join(dir, osuName), writeOsu(map));
+-      entries.push({
+-        Id: id, BeatmapSetId: setId, BeatmapSetFolder: folder, BeatmapFile: osuName, AudioFile: audioFile,
+-        Keys: getKeys(map), Version: map.metadata.get('Version') ?? '', Creator: map.metadata.get('Creator') ?? '',
+-        OmdbTags: [...tags],
+-        Year: info?.approved_date ? Number(String(info.approved_date).slice(0, 4)) || year : year,
+-        // a converted copy keeps the era (year) of its original, but it is not the mapper's own work
+-        UserId: how === 'original' ? info?.creator_id ?? 0 : 0, Ranked: info?.approved ?? 1, Source: how,
+-      });
+-      log(`  ${getKeys(map)}K  ${folder}/${osuName}  ${how === 'original' ? '' : `(${how}) `}${[...tags].join(', ')}`);
+     }
+   }
+   const quality = o.gate && gateActive(o.gate)
+diff --git a/test/lora.test.ts b/test/lora.test.ts
+index e18c9c2..05f82ce 100644
+--- a/test/lora.test.ts
++++ b/test/lora.test.ts
+@@ -1,9 +1,12 @@
+ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
++import { createHash } from 'node:crypto';
++import { execFileSync } from 'node:child_process';
+ import { tmpdir } from 'node:os';
+ import { join } from 'node:path';
++import { fileURLToPath } from 'node:url';
+ import { zipSync, strToU8 } from 'fflate';
+-import { buildDataset } from '../src/lora/dataset';
++import { buildDataset, type ManifestEntry } from '../src/lora/dataset';
+ import { buildArgs, listLoras, resolveLora, hpath } from '../src/ai/mapperatorinator';
+ import { createBeatmap, makeNote, writeOsu, parseOsu, osuFileName } from '../src/core/beatmap';
+
+@@ -72,6 +75,149 @@ describe('LoRA dataset builder', () => {
+   it('rejects unknown extra tags', () => {
+     expect(() => buildDataset({ inputs: [join(dir, 'a.osz')], out: join(dir, 'ds2'), extraTags: ['style/nope'] })).toThrow(/unknown style tag/);
+   });
++
++  it.each(['folder', 'archive'] as const)('pairs every song in a multi-song %s and skips only missing audio', (kind) => {
++    const a = chart(4, 'Pool A', 'A.mp3'), a2 = chart(7, 'Pool A', 'a.mp3'), b = chart(6, 'Pool B', 'B.ogg');
++    for (const [i, map] of [a, a2, b].entries()) {
++      map.metadata.set('BeatmapID', String(700 + i));
++      map.metadata.set('BeatmapSetID', '800');
++    }
++    const contents = { '0-missing.osu': writeOsu(chart(4, 'Missing', 'absent.mp3')), 'A.osu': writeOsu(a), 'A2.osu': writeOsu(a2), 'B.osu': writeOsu(b) };
++    const files = Object.fromEntries(Object.entries({ ...contents, 'A.mp3': 'audio A', 'B.ogg': 'audio B' }).map(([name, text]) => [name, strToU8(text)]));
++    const input = join(dir, `multi-${kind}${kind === 'archive' ? '.osz' : ''}`);
++    if (kind === 'archive') {
++      // Relative audio paths also work when the archive contains a nested pool directory.
++      writeFileSync(input, zipSync(Object.fromEntries(Object.entries(files).map(([name, bytes]) => [`pool/${name}`, bytes]))));
++    } else {
++      mkdirSync(input);
++      for (const [name, bytes] of Object.entries(files)) writeFileSync(join(input, name), bytes);
++    }
++    const logs: string[] = [], out = join(dir, `multi-${kind}-dataset`);
++    const entries = buildDataset({ inputs: [input], out, autoTags: false, log: (s) => logs.push(s) });
++    expect(entries).toHaveLength(3);
++    expect(entries.map((e) => [e.Keys, e.NativeKeys, e.Source])).toEqual([[4, 4, 'original'], [7, 7, 'original'], [6, 6, 'original']]);
++    expect(entries[0].BeatmapSetId).toBe(800);
++    expect(entries[1].BeatmapSetId).toBe(800);
++    expect(entries[2].BeatmapSetId).not.toBe(800);
++    expect(new Set(entries.map((e) => e.BeatmapSetFolder)).size).toBe(2);
++    expect(entries.every((e) => e.OriginalBeatmapSetId === 800)).toBe(true);
++    expect(logs.filter((s) => s.startsWith('skip '))).toEqual([expect.stringContaining('absent.mp3')]);
++    for (const [i, entry] of entries.entries()) {
++      const original = [a, a2, b][i];
++      const originalFile = ['A.osu', 'A2.osu', 'B.osu'][i];
++      const prefix = kind === 'archive' ? 'pool/' : '';
++      const copied = parseOsu(readFileSync(join(out, 'data', entry.BeatmapSetFolder, entry.BeatmapFile), 'utf8'));
++      expect(copied.notes).toEqual(parseOsu(contents[originalFile as keyof typeof contents]).notes);
++      expect(entry).toMatchObject({
++        SourcePath: input, OriginalBeatmapFile: prefix + originalFile,
++        OriginalAudioFile: original.general.get('AudioFilename'), OriginalBeatmapId: 700 + i,
++        OriginalBeatmapSha256: createHash('sha256').update(contents[originalFile as keyof typeof contents]).digest('hex'),
++      });
++      const audio = i < 2 ? 'audio A' : 'audio B';
++      expect(readFileSync(join(out, 'data', entry.BeatmapSetFolder, entry.AudioFile), 'utf8')).toBe(audio);
++      expect(entry.AudioSha256).toBe(createHash('sha256').update(audio).digest('hex'));
++      expect(copied.general.get('AudioFilename')).toBe(entry.AudioFile);
++    }
++  });
++
++  it('keeps set/audio groups consistent across separately supplied .osu files', () => {
++    const input = join(dir, 'separate-inputs');
++    mkdirSync(input);
++    const paths: string[] = [];
++    for (const [i, audio] of ['a.mp3', 'b.mp3', 'a.mp3'].entries()) {
++      const map = chart(4, `Song ${i}`, audio);
++      map.metadata.set('BeatmapID', String(900 + i));
++      map.metadata.set('BeatmapSetID', '1000');
++      const path = join(input, `${i}.osu`);
++      writeFileSync(path, writeOsu(map));
++      paths.push(path);
++    }
++    writeFileSync(join(input, 'a.mp3'), 'first song');
++    writeFileSync(join(input, 'b.mp3'), 'second song');
++    const out = join(dir, 'separate-dataset');
++    const entries = buildDataset({ inputs: paths, out, autoTags: false });
++    expect(entries.map((e) => e.OriginalBeatmapSetId)).toEqual([1000, 1000, 1000]);
++    expect(entries[0].BeatmapSetId).toBe(1000);
++    expect(entries[1].BeatmapSetId).not.toBe(1000);
++    expect(entries[2].BeatmapSetId).toBe(1000);
++    expect(entries[2].BeatmapSetFolder).toBe(entries[0].BeatmapSetFolder);
++    expect(entries[2].AudioSha256).toBe(entries[0].AudioSha256);
++    expect(entries[1].AudioSha256).not.toBe(entries[0].AudioSha256);
++    for (const entry of entries) expect(existsSync(join(out, 'data', entry.BeatmapSetFolder, entry.BeatmapFile))).toBe(true);
++  });
++
++  it('retains different charts with repeated IDs or colliding output filenames', () => {
++    const a = chart(4, 'One'), b = chart(4, 'Two');
++    for (const map of [a, b]) { map.metadata.set('BeatmapID', '123'); map.metadata.set('BeatmapSetID', '456'); }
++    const input = join(dir, 'collisions.osz');
++    writeFileSync(input, zipSync({ 'a?.osu': strToU8(writeOsu(a)), 'a*.osu': strToU8(writeOsu(b)), 'audio.mp3': strToU8('same audio') }));
++    const out = join(dir, 'collision-dataset');
++    const entries = buildDataset({ inputs: [input], out, autoTags: false });
++    expect(entries).toHaveLength(2);
++    expect(entries.map((e) => e.OriginalBeatmapId)).toEqual([123, 123]);
++    expect(entries.map((e) => e.OriginalBeatmapSetId)).toEqual([456, 456]);
++    expect(new Set(entries.map((e) => e.Id)).size).toBe(2);
++    expect(new Set(entries.map((e) => e.BeatmapFile)).size).toBe(2);
++    expect(entries[0].Id).toBe(123);
++    expect(entries[1].Id).toBeGreaterThan(1_900_000_000);
++    expect(entries.map((e) => parseOsu(readFileSync(join(out, 'data', e.BeatmapSetFolder, e.BeatmapFile), 'utf8')).metadata.get('Title'))).toEqual(['One', 'Two']);
++  });
++
++  it('uses each song audio for the sync gate, never the first song for every chart', () => {
++    const input = join(dir, 'gate-multi.osz');
++    writeFileSync(input, zipSync({
++      'a.osu': strToU8(writeOsu(chart(4, 'A', 'a.mp3'))), 'a2.osu': strToU8(writeOsu(chart(7, 'A', 'a.mp3'))),
++      'b.osu': strToU8(writeOsu(chart(6, 'B', 'b.mp3'))), 'a.mp3': strToU8('audio A'), 'b.mp3': strToU8('audio B'),
++    }));
++    const decoded: [string, string][] = [];
++    const entries = buildDataset({
++      inputs: [input], out: join(dir, 'gate-multi-dataset'), gate: { minSync: 50 }, autoTags: false,
++      decodeAudio: (bytes, name) => { decoded.push([name, Buffer.from(bytes).toString('utf8')]); return null; },
++    });
++    expect(decoded).toEqual([['a.mp3', 'audio A'], ['b.mp3', 'audio B']]);
++    expect(entries).toEqual([]);
++  });
++
++  it('preserves pending status and native provenance for opt-in augmentations', () => {
++    const source = chart(4, 'Native');
++    source.metadata.set('BeatmapID', '1200');
++    source.metadata.set('BeatmapSetID', '1300');
++    const text = writeOsu(source), input = join(dir, 'native.osz');
++    writeFileSync(input, zipSync({
++      'native.osu': strToU8(text), 'audio.mp3': strToU8('native audio'),
++      'maniamap-source.json': strToU8(JSON.stringify({ beatmaps: [{ file: 'native.osu', creator_id: 99, approved: 0 }] })),
++    }));
++    const entries = buildDataset({ inputs: [input], out: join(dir, 'augmented-dataset'), convertKeys: [7], lnPresets: ['hybrid'], autoTags: false });
++    expect(entries.map((e) => [e.Keys, e.NativeKeys, e.Source])).toEqual([
++      [4, 4, 'original'], [7, 4, 'convert 4K->7K'], [4, 4, 'ln hybrid'], [7, 4, 'convert 4K->7K, ln hybrid'],
++    ]);
++    expect(entries.map((e) => e.UserId)).toEqual([99, 0, 0, 0]);
++    for (const entry of entries) expect(entry).toMatchObject({
++      Ranked: 0, OriginalBeatmapId: 1200, OriginalBeatmapSetId: 1300, OriginalBeatmapFile: 'native.osu',
++      OriginalBeatmapSha256: createHash('sha256').update(text).digest('hex'), OriginalAudioFile: 'audio.mp3',
++      AudioSha256: createHash('sha256').update('native audio').digest('hex'),
++    });
++  });
++
++  it('carries pending status and provenance into parquet metadata fields without optional ML dependencies', () => {
++    const base: ManifestEntry = {
++      Id: 20, BeatmapSetId: 30, BeatmapSetFolder: 'song', BeatmapFile: 'a.osu', AudioFile: 'a.mp3', Keys: 7,
++      Version: '7K', Creator: 'mapper', OmdbTags: [], Year: 2023, Source: 'convert 4K->7K', NativeKeys: 4,
++      SourcePath: '/original/pool.osz', OriginalBeatmapFile: 'native.osu', OriginalAudioFile: 'audio.mp3',
++      OriginalBeatmapId: 10, OriginalBeatmapSetId: 11, OriginalBeatmapSha256: 'b'.repeat(64), AudioSha256: 'a'.repeat(64),
++    };
++    const script = fileURLToPath(new URL('../scripts/lora/build_metadata.py', import.meta.url));
++    const output = execFileSync('python3', ['-c',
++      'import json, runpy, sys\nconvert = runpy.run_path(sys.argv[1])["metadata_fields"]\nprint(json.dumps([convert(m) for m in json.load(sys.stdin)], default=str))', script,
++    ], { input: JSON.stringify([{ ...base, Ranked: 0 }, { ...base, Ranked: -2 }, base]), encoding: 'utf8' });
++    const rows = JSON.parse(output);
++    expect(rows.map((r: { Ranked: number }) => r.Ranked)).toEqual([0, -2, 1]);
++    for (const row of rows) expect(row).toMatchObject({
++      Source: base.Source, NativeKeys: 4, SourcePath: base.SourcePath,
++      OriginalBeatmapId: 10, OriginalBeatmapSetId: 11, OriginalBeatmapFile: 'native.osu', OriginalAudioFile: 'audio.mp3',
++      OriginalBeatmapSha256: base.OriginalBeatmapSha256, AudioSha256: base.AudioSha256,
++    });
++  });
+ });
+
+ describe('LoRA store and inference args', () => {

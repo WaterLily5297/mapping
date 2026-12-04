@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "experiment": "maniamap-v33",
+  "status": "template",
+  "training_enabled": false,
+  "base_model": {
+    "repository": "OliBomby/Mapperatorinator-v32",
+    "revision": "74f22583400d259bf424819e11027c17933efe54",
+    "gamemode": 3,
+    "upstream_commit": "d31a634710945d74eb8efb72d54c0ea85a6d60c2"
+  },
+  "candidate": {
+    "kind": "decoder_lora",
+    "adapter_path": null,
+    "trained_steps": 0,
+    "quality_verified": false
+  },
+  "objective": {
+    "name": "arrangement",
+    "auxiliary_weight": 1.0,
+    "label_smoothing": 0.0,
+    "token_range_source": "loaded_tokenizer.MANIA_COLUMN",
+    "non_column_events_locked": false
+  },
+  "initial_scope": {
+    "keys": [4, 7],
+    "human_native_only": true,
+    "layout_required": true,
+    "ai_teacher": false,
+    "key_conversion_augmentation": false,
+    "ln_conversion_augmentation": false
+  },
+  "split_policy": {
+    "unit": "recording_and_chart_family",
+    "seed": 33,
+    "dev_fraction": 0.15,
+    "final_fraction": 0.15,
+    "split_before_windowing": true
+  },
+  "selection_policy": {
+    "include_untrained_baseline": true,
+    "primary_metric": "dev_column_ce",
+    "non_column_regression_limit": null,
+    "checkpoint_selector_implemented": false,
+    "final_set_used_for_selection": false
+  },
+  "integration": {
+    "default_model": "v32",
+    "v32_pipeline_modified": false,
+    "v33_inference_enabled": false,
+    "upstream_trainer_connected": false
+  }
+}

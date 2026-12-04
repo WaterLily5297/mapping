@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "experiment": "maniamap-v33",
+  "status": "not_run",
+  "run_id": null,
+  "recipe_sha256": null,
+  "corpus_sha256": null,
+  "base_revision": null,
+  "adapter_sha256": null,
+  "selected_step": null,
+  "splits": {
+    "train": {"charts": null, "recording_groups": null},
+    "dev": {"charts": null, "recording_groups": null},
+    "final": {"charts": null, "recording_groups": null}
+  },
+  "teacher_forcing": {
+    "column_ce_sum": null,
+    "column_target_count": null,
+    "other_ce_sum": null,
+    "other_target_count": null,
+    "by_key_and_layout": []
+  },
+  "generation_comparisons": {
+    "v32_raw": null,
+    "candidate_raw": null,
+    "v32_delivered": null,
+    "candidate_delivered": null
+  },
+  "blind_review": null,
+  "acceptance": {
+    "training_completed": false,
+    "independent_final_evaluation_completed": false,
+    "generation_quality_improved": null,
+    "approved_for_default": false
+  }
+}
