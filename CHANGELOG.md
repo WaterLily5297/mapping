@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.15.1 — 2026-12-04
 
 - **AI charts keep their chords again.** 1.14 added a post-processing step that copied each bar's chord sizes from an earlier bar whose audio "looked alike". The audio profile it compared is coarser than a bar (one value per 0.6–1.4 s), so nearly every bar matched: on a 4K Chordjack chart 364 of 380 bars matched, 1,576 of 4,359 notes were removed and the chart fell from 7.32★ to 3.98★, and the result card did not list the step (the CLI even reported the notes as "overlapping"). The step is now off by default and shown in the post-process trace; turn it on with `--same-audio-counts` (CLI) or `sameAudioCounts: true` (API). The overlap count now counts only overlaps.
 - **Compare releases on one chart.** `npx tsx scripts/bench/release-compare.ts CHART.osu|.osz SONG.mp3 --refs v1.13.0,v1.14.0,HEAD` runs each release's AI post-processing on the same chart and song and prints notes, chord sizes, stars, loops and the steps that changed notes. No GPU needed.
+- **Select mode (opt-in).** `--select` (or `"select": true`) generates several V32 candidates and keeps the best one as V32 wrote it; the rewriting post-process steps only score candidates. `--critic v32` adds a teacher-forced V32 score and `--shape-distance` a distance to the ranked shape mix. Untuned and not yet measured on real V32 runs; see `docs/select-mode.md`. Without `--select`, output is unchanged.
+- **V33 experiment (separate from the app).** `experiments/v33/` holds the skeleton-constrained arrangement and arranger-model research with a runbook for local GPU runs; `upstream-contrib/` holds an opt-in mania hold-legality patch for Mapperatorinator. The app still uses V32.
 
 ## 1.15.0 — 2026-12-04
 

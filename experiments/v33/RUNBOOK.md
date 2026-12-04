@@ -235,7 +235,13 @@ This writes, for every song and seed: V32 raw, delivered (maniamap's
 timing; diagnosis only), the shared V32 skeleton with V32 columns, the same skeleton
 without active-hold state (ablation), and the same skeleton with each adapter's
 columns. Then `cases/*.json` and `metrics.json` (per-song values, seeds averaged per
-song, bootstrap intervals over songs; failures stay in the counts).
+song, bootstrap intervals over songs). Every planned run stays in the counts as `ok`,
+`failed` or `not_run` (a prerequisite was missing). `onset_f1` scores a missing chart
+as 0; `onset_f1_ok_only` and `vs_v32_raw` (songs where both methods have a chart) show
+quality apart from failures. Re-running the same command resumes: finished runs and
+runs that already failed are not started again (delete a run's folder to retry it),
+and a method whose input is missing (no V32 raw chart, no complete Stage 1 skeleton)
+is listed as `not_run`.
 
 Do the last comparison on `final` only after fixing every choice on dev:
 

@@ -145,6 +145,24 @@ class DevAccumulator:
 # ----------------------------------------------------------------------------- patches
 
 
+def upstream_truncates(sequence: dict, tgt_seq_len: int, max_pre_token_len: int, min_pre_token_len: int) -> bool:
+    """True when upstream's ``_pad_and_split_token_sequence`` drops out-context event tokens.
+
+    Mirrors the ``center_pad_decoder=False`` branch at the pinned commit: ``stl`` already
+    counts the context SOS/EOS pair of every typed context, and the event budget ``n``
+    only limits ``context["tokens"]``, so a window is cut exactly when the event count
+    exceeds ``n``. A window whose event count equals the budget is complete.
+    """
+    stl = 1 + len(sequence["special_tokens"])
+    for c in sequence["in_context"] + sequence["out_context"]:
+        stl += (2 if c["add_type"] else 0) + len(c["special_tokens"])
+    num_tokens = sum(len(c["tokens"]) for c in sequence["out_context"])
+    num_pre = len(sequence["pre_tokens"]) if "pre_tokens" in sequence else 0
+    if max_pre_token_len > 0:
+        num_pre = min(num_pre, max_pre_token_len)
+    return num_tokens > tgt_seq_len - stl - min(min_pre_token_len, num_pre)
+
+
 def patch_dataset(truncated_eos: str, audio_variant: str | None, swap_pool: list[str], prefix: str = "upstream") -> None:
     """Truncation flag (+ optional EOS-label drop), audio variants and the prefix control, in the dataset itself.
 
@@ -162,16 +180,8 @@ def patch_dataset(truncated_eos: str, audio_variant: str | None, swap_pool: list
     def pad_and_split(self, sequence):
         if self.args.center_pad_decoder:
             raise RuntimeError("truncation accounting assumes center_pad_decoder=false (V32)")
-        stl = 1 + len(sequence["special_tokens"])
-        for c in sequence["in_context"] + sequence["out_context"]:
-            stl += (2 if c["add_type"] else 0) + len(c["special_tokens"])
-        num_tokens = sum(len(c["tokens"]) for c in sequence["out_context"])
-        num_pre = len(sequence["pre_tokens"]) if "pre_tokens" in sequence else 0
-        if self.args.max_pre_token_len > 0:
-            num_pre = min(num_pre, self.args.max_pre_token_len)
-        capacity = self.args.tgt_seq_len - stl - min(self.min_pre_token_len, num_pre)
-        # add_context also spends 2 tokens per typed out context inside n
-        truncated = num_tokens > capacity - sum(2 for c in sequence["out_context"] if c["add_type"])
+        truncated = upstream_truncates(sequence, self.args.tgt_seq_len, self.args.max_pre_token_len,
+                                       self.min_pre_token_len)
         out = original(self, sequence)
         if truncated and truncated_eos == "ignore":
             labels = out["labels"]

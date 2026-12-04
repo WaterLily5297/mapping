@@ -36,8 +36,12 @@ candidate per seed):
   skel_<s1>_v32/<song>/s<seed>/arranged.osu           that skeleton, V32 columns
   v33_<s1>_<arranger>/<song>/s<seed>/arranged.osu     that skeleton, arranger columns (the full two-stage V33)
 
-Then ``cases/<song>.json`` and ``metrics.json`` from eval/chart_metrics.py. Failed
-generations stay in the table. Nothing here changes maniamap's default model.
+Then ``cases/<song>.json`` and ``metrics.json`` from eval/chart_metrics.py. Every
+planned song, seed and method stays in the table. ``status_by_candidate`` in each case
+marks runs that failed (non-zero exit, no output, or a failed report.json) and runs
+that were not started because their input was missing (``not_run``: no V32 raw chart
+for delivered and skel_raw_*, no Stage 1 skeleton for skel_<s1>_*/v33_<s1>_*).
+Nothing here changes maniamap's default model.
 """
 from __future__ import annotations
 
@@ -97,6 +101,44 @@ def run(cmd: list[str], cwd: Path, log: Path) -> tuple[int, float]:
     return r.returncode, round(time.perf_counter() - t0, 2)
 
 
+def mark(case: dict, name: str, status: str, reason: str) -> None:
+    case.setdefault("status_by_candidate", {})[name] = {"status": status, "reason": reason}
+
+
+def mark_not_run(case: dict, runs: list[dict], song: str, seed: int, tag: str, methods: list[str], reason: str,
+                 out: Path) -> None:
+    """Planned candidates whose input is missing: listed, never started."""
+    for method in methods:
+        case["candidates"][f"{method}/{tag}"] = str(out / method / song / tag / "arranged.osu")
+        mark(case, f"{method}/{tag}", "not_run", reason)
+        runs.append({"song": song, "seed": seed, "method": method, "exit": None, "seconds": 0, "status": "not_run",
+                     "reason": reason})
+
+
+def check_output(case: dict, name: str, output: Path, code: int | None) -> None:
+    """Mark a candidate failed when its run exited non-zero or left no chart (code None: not run this time).
+
+    A run that left a log but no chart is not retried on resume, so a failure stays a
+    failure; delete its folder to run it again.
+    """
+    if code:
+        mark(case, name, "failed", f"exit {code}")
+    elif not output.exists():
+        mark(case, name, "failed", "no output chart")
+
+
+def check_report(case: dict, name: str, d: Path) -> None:
+    """Skeleton runners write report.json; anything but status 'complete' is a failure."""
+    path = d / "report.json"
+    if not path.exists():
+        mark(case, name, "failed", "no report.json")
+        return
+    report = json.loads(path.read_text(encoding="utf-8"))
+    if report.get("status") != "complete":
+        kinds = sorted({f.get("kind", "?") for f in report.get("failures", []) if isinstance(f, dict)})
+        mark(case, name, "failed", f"report status {report.get('status')!r}" + (f": {', '.join(kinds)}" if kinds else ""))
+
+
 def newest_osu(d: Path) -> Path | None:
     files = sorted(d.glob("*.osu"), key=lambda p: p.stat().st_mtime)
     return files[-1] if files else None
@@ -137,14 +179,21 @@ def main() -> None:
             raw_dir = out / "raw" / sid / tag
             raw_dir.mkdir(parents=True, exist_ok=True)
             raw = raw_dir / "raw.osu"
-            if "raw" in only and not raw.exists():
+            code = None
+            if "raw" in only and not raw.exists() and not (raw_dir / "log.txt").exists():
                 code, sec = run([py, *build_args(song, dec, seed, raw_dir, base, None, None)], mai, raw_dir / "log.txt")
                 got = newest_osu(raw_dir)
-                if got and got != raw:
+                if got and got != raw and code == 0:
                     got.rename(raw)
                 runs.append({"song": sid, "seed": seed, "method": "v32_raw", "exit": code, "seconds": sec})
             if "raw" in only or raw.exists():
                 case["candidates"][f"v32_raw/{tag}"] = str(raw)
+                check_output(case, f"v32_raw/{tag}", raw, code)
+            if not raw.exists():
+                missing = (["v32_delivered"] if "delivered" in only else []) + (
+                    ["skel_raw_v32", "skel_raw_v32_noholdstate", *(f"skel_raw_{n}" for n in adapters),
+                     *(f"skel_raw_{n}" for n in arrangers)] if "skel-raw" in only else [])
+                mark_not_run(case, runs, sid, seed, tag, missing, "no V32 raw chart", out)
             if "delivered" in only and raw.exists():
                 dl = out / "delivered" / sid / f"{tag}.osu"
                 dl.parent.mkdir(parents=True, exist_ok=True)
@@ -155,18 +204,21 @@ def main() -> None:
                 code, sec = run(cmd, REPO, dl.with_suffix(".log"))
                 runs.append({"song": sid, "seed": seed, "method": "v32_delivered", "exit": code, "seconds": sec})
                 case["candidates"][f"v32_delivered/{tag}"] = str(dl)
+                check_output(case, f"v32_delivered/{tag}", dl, code)
             if "adapters" in only:
                 for name, path in adapters.items():
                     d = out / f"adapter-{name}" / sid / tag
                     d.mkdir(parents=True, exist_ok=True)
                     f = d / "raw.osu"
-                    if not f.exists():
+                    code = None
+                    if not f.exists() and not (d / "log.txt").exists():
                         code, sec = run([py, *build_args(song, dec, seed, d, base, path, None)], mai, d / "log.txt")
                         got = newest_osu(d)
-                        if got and got != f:
+                        if got and got != f and code == 0:
                             got.rename(f)
                         runs.append({"song": sid, "seed": seed, "method": f"adapter_{name}", "exit": code, "seconds": sec})
                     case["candidates"][f"adapter_{name}/{tag}"] = str(f)
+                    check_output(case, f"adapter_{name}/{tag}", f, code)
             skel_jobs = []
             if "skel-human" in only and song.get("human"):
                 skel_jobs.append(("skel_human_v32", song["human"], None, []))
@@ -199,6 +251,7 @@ def main() -> None:
                     runs.append({"song": sid, "seed": seed, "method": method, "exit": code, "seconds": sec})
                 case["candidates"][f"{method}/{tag}"] = str(d / "arranged.osu")
                 case.setdefault("skeleton_by_candidate", {})[f"{method}/{tag}"] = source
+                check_report(case, f"{method}/{tag}", d)
             # the V33 arranger model (V32 encoder + column model built from V32 layers), same skeletons
             arr_jobs = []
             for name, ckpt in arrangers.items():
@@ -221,6 +274,7 @@ def main() -> None:
                     runs.append({"song": sid, "seed": seed, "method": method, "exit": code, "seconds": sec})
                 case["candidates"][f"{method}/{tag}"] = str(d / "arranged.osu")
                 case.setdefault("skeleton_by_candidate", {})[f"{method}/{tag}"] = source
+                check_report(case, f"{method}/{tag}", d)
             # Stage 1 (rhythm and polyphony on voice slots), then V32 or arranger columns: the 2x2 of
             # {V32, Stage 1} skeleton x {V32, arranger} columns with v32_raw and skel_raw_<arranger>
             if "stage1" in only:
@@ -242,11 +296,11 @@ def main() -> None:
                         d1.mkdir(parents=True, exist_ok=True)
                         code, sec = run(cmd, REPO, d1 / "log.txt")
                         runs.append({"song": sid, "seed": seed, "method": f"stage1_{s1}", "exit": code, "seconds": sec})
-                    if not src.exists():  # the derived methods stay in the table as failures
-                        for method in [f"skel_{s1}_v32", *(f"v33_{s1}_{n}" for n in arrangers)]:
-                            runs.append({"song": sid, "seed": seed, "method": method, "exit": None,
-                                         "seconds": 0, "failure": "no Stage 1 skeleton"})
-                            case["candidates"][f"{method}/{tag}"] = str(out / method / sid / tag / "arranged.osu")
+                    report1 = d1 / "report.json"
+                    s1_ok = report1.exists() and json.loads(report1.read_text(encoding="utf-8")).get("status") == "complete"
+                    if not (src.exists() and s1_ok):  # the derived methods stay in the table as not run
+                        mark_not_run(case, runs, sid, seed, tag, [f"skel_{s1}_v32", *(f"v33_{s1}_{n}" for n in arrangers)],
+                                     "no complete Stage 1 skeleton", out)
                         continue
                     jobs = [(f"skel_{s1}_v32", "skeleton_arrange", None)] + [(f"v33_{s1}_{n}", "arrange_model", c) for n, c in arrangers.items()]
                     for method, tool, ckpt in jobs:
@@ -272,6 +326,7 @@ def main() -> None:
                             runs.append({"song": sid, "seed": seed, "method": method, "exit": code, "seconds": sec})
                         case["candidates"][f"{method}/{tag}"] = str(d / "arranged.osu")
                         case.setdefault("skeleton_by_candidate", {})[f"{method}/{tag}"] = str(src)
+                        check_report(case, f"{method}/{tag}", d)
         (out / "cases").mkdir(exist_ok=True)
         (out / "cases" / f"{sid}.json").write_text(json.dumps(case, indent=1), encoding="utf-8")
     with open(out / "runs.jsonl", "a", encoding="utf-8") as f:

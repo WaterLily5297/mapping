@@ -12,7 +12,19 @@ CASE.json::
     {"song": "recording-id", "keys": 7, "hands": "LLLxRRR" | null,
      "reference": "human.osu" | null,          # a human chart of the same audio, if any
      "skeleton": "skeleton-source.osu" | null,  # the supplied skeleton, for preservation checks
-     "candidates": {"v32_raw": "a.osu", "v32_delivered": "b.osu", "skeleton_v32": "c.osu"}}
+     "candidates": {"v32_raw/s1": "a.osu", "v32_delivered/s1": "b.osu", "skel_raw_v32/s1": "c.osu"},
+     "status_by_candidate": {"skel_raw_v32/s1": {"status": "not_run", "reason": "no V32 raw chart"}}}
+
+Candidates are named ``<method>/<seed>``. Every planned candidate stays in the
+table. Its status is ``ok``, ``failed`` (the run failed, or its chart is missing or
+unreadable) or ``not_run`` (a prerequisite output was missing, so it was never
+started), as declared in ``status_by_candidate`` or found when loading the file.
+
+The summary counts the three statuses per method. ``onset_f1`` scores a failed or
+not-run generation as 0 (it placed no onsets), so failures cannot raise a method's
+mean; ``onset_f1_ok_only``, ``exact_column`` and ``violations`` describe the charts
+that exist. ``vs_<baseline>`` compares each method with the baseline method on the
+songs where both have at least one ``ok`` chart (paired, bootstrap over songs).
 
 ``hands`` must be given explicitly ("L"/"R"/"x" per column); it is never inferred
 from the key count. Onset matching against the reference uses it only as a
@@ -154,7 +166,14 @@ def evaluate_case(case: dict, base: Path) -> dict:
     out = {"song": case["song"], "keys": case["keys"], "candidates": {}}
     if ref:
         out["reference"] = structure(ref, hands)
+    declared = case.get("status_by_candidate") or {}
     for name, path in case["candidates"].items():
+        st = declared.get(name)
+        if st and st.get("status") != "ok":
+            if st.get("status") not in ("failed", "not_run"):
+                raise ValueError(f"{case['song']}: unknown status {st.get('status')!r} for {name}")
+            out["candidates"][name] = {"status": st["status"], "error": st.get("reason")}
+            continue
         try:
             chart = load(path)
         except (OSError, ValueError) as e:  # a failed generation stays in the table
@@ -196,40 +215,74 @@ def bootstrap_mean(values: list[float], reps: int = 2000, seed: int = 33) -> dic
             "ci95": [round(means[int(0.025 * reps)], 4), round(means[int(0.975 * reps) - 1], 4)]}
 
 
+def per_song_values(rows: list[dict], has_reference: bool) -> dict:
+    """Seed-averaged values of one method on one song. Failed and not-run rows count as onset F1 = 0."""
+    ok = [x for x in rows if x.get("status") == "ok"]
+    f1_all = [x["onsets_vs_reference"]["f1"] if x.get("status") == "ok" else 0.0 for x in rows]
+    f1_ok = [x["onsets_vs_reference"]["f1"] for x in ok]
+    col = [x["columns_vs_reference"]["exact_column"] for x in ok if "columns_vs_reference" in x]
+    if not has_reference:
+        f1_all = f1_ok = []
+    return {
+        "onset_f1": statistics.fmean(f1_all) if f1_all else None,
+        "onset_f1_ok_only": statistics.fmean(f1_ok) if f1_ok else None,
+        "exact_column": statistics.fmean(col) if col else None,
+        "violations": statistics.fmean(sum(x["violations"].values()) for x in ok) if ok else None,
+    }
+
+
+def summarize(results: list[dict], baseline: str) -> dict:
+    """Per method: status counts over every planned candidate, per-song means, and a paired baseline comparison."""
+    by_song: dict[str, dict[str, list[dict]]] = {}
+    has_ref = {r["song"]: "reference" in r for r in results}
+    for r in results:
+        for n, v in r["candidates"].items():
+            by_song.setdefault(r["song"], {}).setdefault(n.split("/")[0], []).append(v)
+    methods = sorted({m for song in by_song.values() for m in song})
+    fields = ("onset_f1", "onset_f1_ok_only", "exact_column", "violations")
+    values = {song: {m: per_song_values(rows, has_ref[song]) for m, rows in ms.items()} for song, ms in by_song.items()}
+    summary = {}
+    for m in methods:
+        rows = [x for ms in by_song.values() for x in ms.get(m, [])]
+        count = Counter(x.get("status") for x in rows)
+        songs = [s for s in by_song if m in by_song[s]]
+        s = {"runs": len(rows), "ok": count["ok"], "failed": count["failed"], "not_run": count["not_run"],
+             "completion": round(count["ok"] / len(rows), 4) if rows else None,
+             "songs": len(songs),
+             "songs_without_ok": sum(1 for song in songs if not any(x.get("status") == "ok" for x in by_song[song][m])),
+             "skeleton_exact": sum(1 for x in rows if x.get("skeleton", {}).get("exact")),
+             **{k: bootstrap_mean([values[song][m][k] for song in songs]) for k in fields}}
+        if m != baseline and baseline in methods:
+            matched = [song for song in songs if baseline in by_song[song]
+                       and any(x.get("status") == "ok" for x in by_song[song][m])
+                       and any(x.get("status") == "ok" for x in by_song[song][baseline])]
+            cmp = {"songs": len(matched)}
+            for k in ("onset_f1_ok_only", "exact_column", "violations"):
+                pairs = [(values[song][m][k], values[song][baseline][k]) for song in matched]
+                pairs = [(x, y) for x, y in pairs if x is not None and y is not None]
+                cmp[k] = {"method": bootstrap_mean([x for x, _ in pairs]), "baseline": bootstrap_mean([y for _, y in pairs]),
+                          "difference": bootstrap_mean([x - y for x, y in pairs])}
+            s[f"vs_{baseline}"] = cmp
+        summary[m] = s
+    return summary
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--case", action="append", required=True, help="case JSON; repeat for several songs")
     p.add_argument("--out", required=True)
+    p.add_argument("--baseline", default="v32_raw", help="method for the matched-song comparison")
     a = p.parse_args()
     results = []
     for c in a.case:
         path = Path(c)
         results.append(evaluate_case(json.loads(path.read_text(encoding="utf-8")), path.parent))
-    # candidates are named "<method>/<seed>": average seeds within a song, then bootstrap over songs
-    methods = sorted({n.split("/")[0] for r in results for n in r["candidates"]})
-    summary = {}
-    for m in methods:
-        per_song = {k: [] for k in ("onset_f1", "exact_column", "violations")}
-        failed = runs = skeleton_exact = 0
-        for r in results:
-            rows = [v for n, v in r["candidates"].items() if n.split("/")[0] == m]
-            if not rows:
-                continue
-            runs += len(rows)
-            failed += sum(1 for x in rows if x.get("status") != "ok")
-            skeleton_exact += sum(1 for x in rows if x.get("skeleton", {}).get("exact"))
-            ok = [x for x in rows if x.get("status") == "ok"]
-            f1 = [x["onsets_vs_reference"]["f1"] for x in ok if "onsets_vs_reference" in x]
-            col = [x["columns_vs_reference"]["exact_column"] for x in ok if "columns_vs_reference" in x]
-            per_song["onset_f1"].append(statistics.fmean(f1) if f1 else None)
-            per_song["exact_column"].append(statistics.fmean(col) if col else None)
-            per_song["violations"].append(statistics.fmean(sum(x["violations"].values()) for x in ok) if ok else None)
-        summary[m] = {"runs": runs, "failed": failed, "skeleton_exact": skeleton_exact,
-                      **{k: bootstrap_mean(v) for k, v in per_song.items()}}
+    summary = summarize(results, a.baseline)
     Path(a.out).write_text(json.dumps({"songs": results, "summary": summary}, indent=2), encoding="utf-8")
     for n, s in summary.items():
-        print(f"{n:24s} runs={s['runs']} failed={s['failed']} violations/run={s['violations'].get('mean')} "
-              f"onsetF1={s['onset_f1'].get('mean')} {s['onset_f1'].get('ci95')} exactCol={s['exact_column'].get('mean')} "
+        print(f"{n:24s} runs={s['runs']} ok={s['ok']} failed={s['failed']} not_run={s['not_run']} "
+              f"violations/run={s['violations'].get('mean')} onsetF1={s['onset_f1'].get('mean')} {s['onset_f1'].get('ci95')} "
+              f"onsetF1(ok)={s['onset_f1_ok_only'].get('mean')} exactCol={s['exact_column'].get('mean')} "
               f"skeletonExact={s['skeleton_exact']}")
 
 
