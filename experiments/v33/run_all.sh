@@ -70,6 +70,24 @@ if ! done_ env; then
   git -C "$MAI" checkout -q "$UPSTREAM_COMMIT"
   command -v nvidia-smi >/dev/null && nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv | tee "$W/logs/gpu.txt" || echo "no nvidia-smi"
   "$PY" -c "import torch, transformers, peft, hydra, slider, numpy, pandas, pyarrow, rosu_pp_py; print('torch', torch.__version__, 'cuda', torch.cuda.is_available())" | tee "$W/logs/env.txt"
+  if [ "$TINY" != 1 ]; then  # the GPU must run a kernel, not just be visible (RTX 50xx needs a CUDA 12.8+ PyTorch build)
+    "$PY" - <<'PYEOF' 2>&1 | tee "$W/logs/gpu-check.txt"
+import sys, torch
+if not torch.cuda.is_available():
+    sys.exit("no CUDA device visible to PyTorch " + torch.__version__)
+cap = torch.cuda.get_device_capability(0)
+arch = torch.cuda.get_arch_list()
+print("device", torch.cuda.get_device_name(0), "capability", cap, "vram_gb", round(torch.cuda.get_device_properties(0).total_memory / 2**30, 1))
+print("torch", torch.__version__, "cuda", torch.version.cuda, "arch", arch)
+try:
+    x = torch.ones(256, 256, device="cuda", dtype=torch.bfloat16)
+    torch.cuda.synchronize(); print("kernel ok", float((x @ x)[0, 0]))
+except Exception as e:
+    hint = " RTX 50xx (capability 12.0) needs PyTorch built with CUDA 12.8 or newer, e.g. pip install torch --index-url https://download.pytorch.org/whl/cu128" if cap[0] >= 12 else ""
+    sys.exit(f"CUDA kernel failed: {e}.{hint}")
+PYEOF
+    [ "${PIPESTATUS[0]}" = 0 ] || { echo "GPU check failed, see $W/logs/gpu-check.txt"; exit 1; }
+  fi
   command -v ffmpeg >/dev/null || { echo "ffmpeg is needed by the audit"; exit 1; }
   (cd "$REPO" && python3 "$V33/template.py" validate >/dev/null && "$PY" -m unittest discover -s experiments/v33/tests >"$W/logs/tests.txt" 2>&1) \
     || { echo "software tests failed, see $W/logs/tests.txt"; exit 1; }

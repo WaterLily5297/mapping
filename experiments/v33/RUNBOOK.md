@@ -38,7 +38,7 @@ make a separate environment rather than changing maniamap's:
 ```bash
 python3 -m venv $W/venv
 grep -v -E '^(pywebview|pyqtwebengine)' $MAI/requirements.txt > $W/req.txt
-$W/venv/bin/pip install torch torchaudio    # the same CUDA build as maniamap's torch
+$W/venv/bin/pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128  # RTX 50xx needs CUDA 12.8+
 $W/venv/bin/pip install -r $W/req.txt
 export PY=$W/venv/bin/python
 ```
@@ -51,6 +51,26 @@ python3 experiments/v33/template.py validate
 $PY -m unittest discover -s experiments/v33/tests -v
 MAPPERATORINATOR_DIR=$MAI $PY -m unittest discover -s experiments/v33/tests -p 'test_upstream_wiring.py' -v
 ```
+
+### 8 GB GPUs (for example RTX 5060 8 GB)
+
+These are estimates from the model sizes. Nothing has been measured on such a card yet.
+Check `peak_cuda_mb` after the pilot (`runs/pilot/resources.json`) and in each run's
+`selection.json`.
+
+| Job | What it holds in memory | Suggested setting |
+| --- | --- | --- |
+| LoRA arms (steps 4–5) | V32 (~200M parameters) in bf16, small adapters, activations of up to 2560 tokens | `BATCH=2 GRAD_ACC=16` (same effective batch of 32 as the default 4 × 8) |
+| Arranger, frozen audio encoder (step 5b) | 8 trainable V32-sized layers (~75M) with AdamW ≈ 1.2 GB, plus the frozen encoder | default `--batch 8` |
+| Arranger, `--audio-encoder train` | + the 12-layer encoder (~85M) and its activations | `--batch 4` |
+| Stage 1 full fine-tune (not built yet) | ~200M parameters with fp32 AdamW ≈ 3.2 GB, plus activations | batch 1–2 with gradient checkpointing and accumulation |
+
+- Close maniamap and other GPU programs during runs. The desktop also uses part of the 8 GB.
+- `run_all.sh` step 0 now runs one bf16 kernel on the GPU. An RTX 50xx card with a PyTorch
+  build older than CUDA 12.8 fails there with an install hint, not hours later.
+- These settings are suggestions. Whatever you set is used as given. If a run runs out of
+  memory, it stops with the CUDA error. Then delete that run's folder and the `.done`
+  marker for it, and use the smaller setting for every arm, so all arms stay comparable.
 
 ## 1. Pin V32
 
