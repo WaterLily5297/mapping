@@ -62,6 +62,7 @@ import { checkThisSystem } from './platform-node';
 import { IS_WINDOWS, scriptCommand, openUrl, killTree, installerCommand, RELEASE_ASSET, installHint } from './paths';
 import { runChecks, formatChecks } from './doctor';
 import { saveConfig } from './config';
+import { handleTrainApi } from './train/server';
 import { defaultAiDir } from './ai/mapperatorinator';
 
 process.stdout.on('error', (err: NodeJS.ErrnoException) => { if (err.code === 'EPIPE') process.exit(0); });
@@ -523,6 +524,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     if (path === '/api/quit' && req.method === 'POST') {
       sendJson(res, 200, { ok: true });
       quitEditor();
+      return;
+    }
+    if (path.startsWith('/api/train/')) {
+      await handleTrainApi(req, res, path, { readBody, sendJson, aiDir: (a['ai-dir'] as string) || undefined, appRoot: join(dirname(fileURLToPath(import.meta.url)), '..') });
       return;
     }
     if (path === '/api/doctor' && req.method === 'GET') {

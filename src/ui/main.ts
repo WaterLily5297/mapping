@@ -43,6 +43,7 @@ import { applySectionSvTemplate, type SectionSvPreset } from '../tools/sv';
 import { initReferencePanel, renderReferenceMatches } from './refpanel';
 import { suggestReferencesFromAudio } from '../automap/retrieval';
 import { initEditorAnalysis } from './editor-analysis';
+import { initTrainPanel } from './trainpanel';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const $$ = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)];
@@ -1157,12 +1158,15 @@ runPatterns();
 // ------------------------------------------------------------------ views: Generate (studio), Editor, and Reference Library
 
 const VIEW_KEY = 'maniamap.view';
-type View = 'studio' | 'editor' | 'reference';
+type View = 'studio' | 'editor' | 'reference' | 'train';
 let refPanel: ReturnType<typeof initReferencePanel> | null = null;
+let trainPanel: ReturnType<typeof initTrainPanel> | null = null;
 function setView(v: View) {
   $('view-studio').hidden = v !== 'studio';
   $('view-editor').hidden = v !== 'editor';
   $('view-reference').hidden = v !== 'reference';
+  $('view-train').hidden = v !== 'train';
+  if (v === 'train') { if (trainPanel) trainPanel.refresh(); else trainPanel = initTrainPanel($('view-train')); }
   editor.active = v === 'editor';
   $$('#appbar .viewtabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
   if (v === 'reference' && refPanel) {
@@ -1319,13 +1323,7 @@ try {
   const saved = localStorage.getItem(VIEW_KEY);
   if (saved === 'editor' && restored) startView = 'editor';
   else if (saved === 'reference') startView = 'reference';
+  else if (saved === 'train') startView = 'train';
 } catch { /* storage unavailable */ }
-setView(
-  location.hash === '#editor'
-    ? 'editor'
-    : location.hash === '#reference'
-      ? 'reference'
-      : location.hash === '#generate'
-        ? 'studio'
-        : startView,
-);
+const HASH_VIEW: Record<string, View> = { '#editor': 'editor', '#reference': 'reference', '#train': 'train', '#generate': 'studio' };
+setView(HASH_VIEW[location.hash] ?? startView);
