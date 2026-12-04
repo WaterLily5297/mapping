@@ -38,6 +38,7 @@ if "--tiny-random-model" in sys.argv:
 sys.path.insert(0, str(HERE.parent / "lib"))
 sys.path.insert(0, str(HERE))
 
+from pinned_base import checkpoint_dir  # noqa: E402
 from skeleton import extract_skeleton, parse_osu, replay  # noqa: E402
 from skeleton_arrange import base_fingerprint, install_tiny_random_model, sha256, timing_only_reference  # noqa: E402
 
@@ -179,7 +180,7 @@ def main() -> None:
         "gamemode=3", f"keycount={a.keys}", f"seed={a.seed}", "export_osz=false", "hitsounded=false",
         "use_server=false", "fast_decoder_loop=false", "parallel=false",
         *([f"lora_path={json.dumps(str(Path(a.lora).resolve()))}"] if a.lora else []),
-        *([f"model_path={json.dumps(str(Path(a.base).expanduser().resolve()))}"] if a.base else []),
+        *([f"model_path={json.dumps(checkpoint_dir(a.base))}"] if a.base else []),
     ]
     if a.timing_reference:
         ref = out / "timing_reference.osu"

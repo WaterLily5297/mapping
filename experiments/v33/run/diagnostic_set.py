@@ -55,6 +55,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
+sys.path.insert(0, str(HERE.parent / "lib"))
+
+from pinned_base import checkpoint_dir  # noqa: E402
+from pinned_base import verify as verify_base  # noqa: E402
 
 
 def build_args(song: dict, dec: dict, seed: int, out_dir: Path, base: str | None, lora: str | None, timing_ref: Path | None) -> list[str]:
@@ -68,7 +72,7 @@ def build_args(song: dict, dec: dict, seed: int, out_dir: Path, base: str | None
     if song.get("tags"):
         a.append("descriptors=[" + ",".join(json.dumps(t) for t in song["tags"]) + "]")
     if base:
-        a.append(f"model_path={json.dumps(str(base))}")
+        a.append(f"model_path={json.dumps(checkpoint_dir(base))}")
     if lora:
         a.append(f"lora_path={json.dumps(str(lora))}")
     if timing_ref:
@@ -159,6 +163,8 @@ def main() -> None:
     only = set(a.only.split(","))
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if base:  # every runner below loads checkpoint_dir(base); check it against the manifest once
+        (out / "base_check.json").write_text(json.dumps(verify_base(base), indent=1), encoding="utf-8")
     py = sys.executable
     runs = []
 

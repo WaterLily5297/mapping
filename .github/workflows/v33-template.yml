@@ -63,3 +63,4 @@ jobs:
           python -m unittest discover -s experiments/v33/tests -p 'test_upstream_wiring.py' -v
           python -m unittest discover -s experiments/v33/tests -p 'test_arranger.py' -v
           python -m unittest discover -s experiments/v33/tests -p 'test_truncation_flag.py' -v
+          python -m unittest discover -s experiments/v33/tests -p 'test_pinned_base.py' -v
