@@ -151,7 +151,10 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .logo .mark::before, .logo .mark::after { content: ""; position: absolute; height: 3px; background: var(--on-accent); }
 .logo .mark::before { left: 5px; top: 7px; width: 6px; box-shadow: 8px 6px 0 var(--on-accent), 4px 12px 0 var(--on-accent); }
 .logo .mark::after { left: 5px; right: 5px; bottom: 4px; height: 2px; }
-.viewtabs { display: flex; gap: 4px; }
+/* the tabs scroll sideways instead of running off a narrow window */
+.viewtabs { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.viewtabs::-webkit-scrollbar { display: none; }
+.viewtabs button { flex: none; }
 .viewtabs button { position: relative; border: 0; border-radius: 0; background: transparent; color: var(--muted); padding: 8px 16px 7px; font-family: var(--display); font-weight: 700; font-size: 16px; letter-spacing: .08em; text-transform: uppercase; }
 .viewtabs button svg { display: none; }
 .viewtabs button:hover { color: var(--text); background: var(--surface-2); }
@@ -609,7 +612,7 @@ code { background: var(--surface-2); padding: 0 5px; border-radius: 2px; font-fa
 .src-sep select { margin-left: 4px; }
 
 /* Editor workspaces (Compose / Timing & SV / Design & Replay), after osu!stable's top tabs */
-#modebar { display: flex; align-items: center; gap: 4px; padding: 4px 14px 0; background: var(--bg); border-bottom: 1px solid var(--line-2); }
+#modebar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 14px 0; background: var(--bg); border-bottom: 1px solid var(--line-2); }
 #modebar button { border: 0; border-radius: 0; padding: 6px 16px; background: transparent; font-family: var(--display); font-weight: 700; font-size: 15px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); min-height: 30px; }
 #modebar button.on { background: var(--surface); color: var(--text); box-shadow: inset 0 -3px 0 var(--accent); }
 #modebar #mode-hint { margin-left: auto; }
@@ -929,6 +932,8 @@ svg.viz { width: 100%; height: auto; display: block; overflow: visible; font-fam
 .gp-grid .gp-changed { font-weight: 600; }
 
 /* ============================================================== Pattern Reference Library */
+/* body never scrolls (overflow: hidden), so the view itself is the scroller */
+#view-reference { overflow-y: auto; }
 .ref-shell {
   max-width: 1460px;
   margin: 0 auto;
@@ -1089,12 +1094,17 @@ svg.viz { width: 100%; height: auto; display: block; overflow: visible; font-fam
 
 .ref-inspector {
   position: sticky;
-  top: 56px;
+  top: 12px;
+  max-height: calc(100vh - 54px - 24px);
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--line);
   padding: 14px;
   display: grid;
   gap: 12px;
+}
+@media (max-width: 1080px) {
+  .ref-inspector { position: static; max-height: none; overflow: visible; }
 }
 .ref-detail-head {
   display: flex;
