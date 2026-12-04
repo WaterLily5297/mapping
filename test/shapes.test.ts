@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { createBeatmap, makeNote, getKeys, type Beatmap } from '../src/core/beatmap';
-import { analyzeShapes, shapeMixOf, MIX_SHAPES } from '../src/analysis/shapes';
+import { analyzeShapes, shapeMixOf, shapeMixDistance, MIX_SHAPES } from '../src/analysis/shapes';
 import { rankedShapeDefault, normalizeMix, mixToAiTags } from '../src/ui/shapemix';
 import { layoutsFor } from '../src/automap/generate';
+import { aiBestOf } from '../src/ai/bestof';
 
 /** a chart from rows of columns, one row per 1/4 beat at 180 BPM */
 function chart(keys: number, rows: number[][], step = 1 / 4): Beatmap {
@@ -41,6 +42,25 @@ describe('shape analysis', () => {
   it('turns shapes into a mix that sums to 1', () => {
     const mix = shapeMixOf(analyzeShapes(chart(7, repeat([[0, 1], [4, 5]], 8))).share);
     expect(MIX_SHAPES.reduce((s, k) => s + mix[k], 0)).toBeCloseTo(1);
+  });
+
+  it('measures total variation and uses the explicit mix ahead of ranked in select mode', async () => {
+    const map = chart(7, repeat([[1], [5]], 8));
+    const got = shapeMixOf(analyzeShapes(map).share);
+    expect(shapeMixDistance(map, got)).toBeCloseTo(0);
+    expect(shapeMixDistance(map, normalizeMix({ chordroll: 5 }))).toBeCloseTo(1);
+    expect(shapeMixDistance(chart(7, []), got)).toBeUndefined();
+    const opts = {
+      mode: 'select' as const, analyze: () => undefined, post: () => ({ map }),
+      start: () => ({ done: Promise.resolve({ osuText: '', log: [] }) }),
+    };
+    const ai = { audioPath: 'unused', keys: 7 };
+    const baseline = await aiBestOf(1, ai, 5.5, opts);
+    const ranked = await aiBestOf(1, ai, 5.5, { ...opts, shapeDistance: true });
+    const custom = await aiBestOf(1, ai, 5.5, { ...opts, shapeDistance: true, shapeMix: { chordroll: 5 } });
+    const target = rankedShapeDefault(7, 5.5)!.mix;
+    expect(baseline.scores[0] - ranked.scores[0]).toBeCloseTo(shapeMixDistance(map, normalizeMix(target))!);
+    expect(baseline.scores[0] - custom.scores[0]).toBeCloseTo(1);
   });
 });
 

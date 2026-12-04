@@ -361,12 +361,15 @@ export function enforceSectionConstraints(
  *   3. Zero unintentional cross-seam fast jacks (`< minJackGap`) across `[tBoundary - 350ms, tBoundary + 350ms]`
  *      unless the entering section explicitly allows jacks.
  *   4. All timestamps stay cleanly snapped to the shared timing grid.
+ *
+ * With preserveNotes, use exact section ranges, keep onsets and columns, and only repair overlaps
+ * and releases at the seams.
  */
 export function stitchSections(
   baseMap: Beatmap,
   sectionSlices: ReadonlyMap<string, Beatmap>,
   sections: readonly SectionSpec[],
-  opts: { keepBaseOutsideSections?: boolean } = {},
+  opts: { keepBaseOutsideSections?: boolean; preserveNotes?: boolean } = {},
 ): { map: Beatmap; seamFixes: SeamFixReport } {
   const out = cloneBeatmap(baseMap);
   const K = getKeys(out);
@@ -378,15 +381,16 @@ export function stitchSections(
   for (const sec of ordered) {
     const red = redLineAt(out, sec.t0) ?? out.timingPoints.find((tp) => tp.uninherited && tp.beatLength > 0);
     const beatMs = red?.beatLength ?? 500;
-    const relGap = Math.max(40, Math.round(beatMs / 8));
+    const maxEnd = opts.preserveNotes ? Math.ceil(sec.t1) - 1 : sec.t1 - Math.max(40, Math.round(beatMs / 8));
+    const slice = sectionSlices.get(sec.id);
     let notes: Note[];
 
     if (sec.isBreak || sec.pattern === 'break') {
       notes = [];
-    } else if (sectionSlices.has(sec.id)) {
-      const sliceMap = sectionSlices.get(sec.id)!;
-      notes = sliceMap.notes
-        .filter((n) => n.time >= sec.t0 - 2 && n.time < sec.t1 - 2)
+    } else if (slice) {
+      const edgeOffset = opts.preserveNotes ? 0 : 2;
+      notes = slice.notes
+        .filter((n) => n.time >= sec.t0 - edgeOffset && n.time < sec.t1 - edgeOffset)
         .map((n) => ({ ...n, column: Math.max(0, Math.min(K - 1, n.column)) }));
     } else {
       // Keep existing notes from baseMap inside this untouched section
@@ -395,15 +399,13 @@ export function stitchSections(
         .map((n) => ({ ...n }));
     }
 
-    // Clip any LN tails that cross sec.t1
-    for (const n of notes) {
-      if (n.endTime !== undefined && n.endTime > sec.t1 - relGap) {
-        const trimmed = Math.round(sec.t1 - relGap);
-        if (trimmed - n.time >= 60) {
-          n.endTime = trimmed;
-        } else {
-          delete n.endTime;
-        }
+    // Leave unselected slices alone in select mode.
+    if (!opts.preserveNotes || slice) {
+      for (const n of notes) {
+        if (n.endTime === undefined || n.endTime <= maxEnd) continue;
+        const trimmed = Math.round(maxEnd);
+        if (trimmed - n.time >= (opts.preserveNotes ? 1 : 60)) n.endTime = trimmed;
+        else delete n.endTime;
         seamFixes.lnsTrimmed++;
       }
     }
@@ -411,7 +413,7 @@ export function stitchSections(
   }
 
   // Seam grid: sections generated apart can land a few ms off the shared grid right at their edges
-  for (let i = 0; i < collected.length; i++) {
+  for (let i = 0; !opts.preserveNotes && i < collected.length; i++) {
     const { sec, notes } = collected[i];
     if (!notes.length) continue;
     const beat = (redLineAt(out, sec.t0) ?? out.timingPoints.find((tp) => tp.uninherited && tp.beatLength > 0))?.beatLength ?? 500;
@@ -428,7 +430,7 @@ export function stitchSections(
   }
 
   // Seam hygiene: resolve cross-seam fast jacks on entering section without shifting any note timestamp
-  for (let i = 1; i < collected.length; i++) {
+  for (let i = 1; !opts.preserveNotes && i < collected.length; i++) {
     const prev = collected[i - 1];
     const cur = collected[i];
     if (!prev.notes.length || !cur.notes.length) continue;

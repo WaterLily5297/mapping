@@ -3,9 +3,10 @@
  * between bars whose (coarse) audio looked alike, which trimmed a 7.3★ 4K chart to 4.0★.
  */
 import { describe, it, expect } from 'vitest';
-import { createBeatmap, makeNote, sortNotes, writeOsu } from '../src/core/beatmap';
+import { createBeatmap, makeNote, sortNotes, writeOsu, type Beatmap } from '../src/core/beatmap';
 import type { AudioProfile } from '../src/automap/audiofeatures';
 import { postprocessAiMap } from '../src/ai/postprocess';
+import { aiBestOf, SEED_STEP } from '../src/ai/bestof';
 
 /** a flat, loud song: every bar "sounds alike" */
 function flatProfile(durationMs: number, bins = 80): AudioProfile {
@@ -56,5 +57,107 @@ describe('postprocessAiMap defaults', () => {
     expect(step!.changed).toBeGreaterThanOrEqual(count(text) - p.map.notes.length);
     expect(p.map.notes.length).toBeLessThan(count(text));
     expect(p.removedOverlaps).toBe(0);
+  });
+});
+
+describe('select mode', () => {
+  const notes = (map: Beatmap) => map.notes.map(({ time, column, endTime }) => [time, column, endTime ?? null]);
+  const raw = createBeatmap({ keys: 7, bpm: 120, offset: 0 });
+  raw.notes = [
+    makeNote(100, 0), makeNote(100, 0), makeNote(150, 0), makeNote(500, 0, 700),
+    makeNote(725, 2), makeNote(900, 4),
+  ];
+  const text = writeOsu(raw).replace(/^(\d+),192,900,1,0,/m, '$1,192,900,128,0,900:');
+
+  it('keeps the base branch rewrite note list by default', () => {
+    const actual = postprocessAiMap(text, { keys: 7 });
+    expect(notes(actual.map)).toEqual([
+      [100, 0, null], [150, 1, null], [500, 0, 725], [725, 2, null], [900, 4, null],
+    ]);
+    expect(actual).not.toHaveProperty('penalties');
+    expect(writeOsu(actual.map)).toBe(writeOsu(postprocessAiMap(text, { keys: 7, mode: 'rewrite' }).map));
+  });
+
+  it('keeps note starts and columns, with only overlap and LN release fixes', () => {
+    const selected = postprocessAiMap(text, { keys: 7, mode: 'select' });
+    expect(notes(selected.map)).toEqual([
+      [100, 0, null], [150, 0, null], [500, 0, 725], [725, 2, null], [900, 4, null],
+    ]);
+    expect(selected.removedOverlaps).toBe(1);
+    expect(selected.lnReleasesAligned).toBe(1);
+    expect(selected.fastJacksMoved).toBe(0);
+    expect(selected.penalties?.fastJacks).toBe(1);
+    expect(selected.trace?.find((t) => t.step === 'breakFastJacks')).toMatchObject({ status: 'measured', changed: 1 });
+    expect(writeOsu(selected.map)).toBe(writeOsu(postprocessAiMap(text, { keys: 7, mode: 'select' }).map));
+  });
+
+  it('measures the exact rewrite counts and respects the same-audio opt-in', () => {
+    const input = buildUpChart();
+    const options = { keys: 4, stars: 4, audioProfile: flatProfile(32000), bpm: 120 };
+    const rewrite = postprocessAiMap(input, { ...options, sameAudioCounts: true });
+    const selected = postprocessAiMap(input, { ...options, mode: 'select', sameAudioCounts: true });
+    const measured = selected.trace?.filter((step) => step.status === 'measured');
+    expect(measured).toHaveLength(6);
+    for (const step of measured ?? []) {
+      expect(step.changed).toBe(rewrite.trace?.find((entry) => entry.step === step.step)?.changed);
+    }
+    expect(selected.penalties?.sameAudioCounts).toBeGreaterThan(0);
+    expect(selected.map.notes).toEqual(postprocessAiMap(input, { ...options, mode: 'select' }).map.notes);
+    expect(postprocessAiMap(input, { ...options, mode: 'select' }).penalties?.sameAudioCounts).toBe(0);
+  });
+
+  it('ranks by penalties per note and keeps the requested count even without audio analysis', async () => {
+    const post = postprocessAiMap(text, { keys: 7, mode: 'select' });
+    const seeds: number[] = [];
+    const logs: string[] = [];
+    const result = await aiBestOf(2, { audioPath: 'unused', keys: 7 }, 4, {
+      mode: 'select', analyze: () => undefined, log: (line) => logs.push(line),
+      start: ({ seed }) => {
+        seeds.push(seed!);
+        return { done: Promise.resolve({ osuText: String(seeds.length), log: [] }) };
+      },
+      post: (id) => ({ map: post.map, penalties: { ...post.penalties!, fastJacks: id === '1' ? 1 : 0 } }),
+    });
+    expect(seeds).toEqual([1, 1 + SEED_STEP]);
+    expect(result.picked).toBe(1);
+    expect(result.scores[1] - result.scores[0]).toBeCloseTo(1 / post.map.notes.length);
+    expect(logs).toContain('warning: audio analysis unavailable; scoring candidates without audio quality terms');
+    expect(logs).toContain('seed 1 (default)');
+    expect(logs.some((line) => /chartQuality \d+\.\d+ \/ penalty 0\.200 \/ surprisal off \/ shape distance off/.test(line))).toBe(true);
+
+    await aiBestOf(1, { audioPath: 'unused', keys: 7 }, 4, {
+      analyze: () => undefined,
+      log: () => { throw new Error('Rewrite mode should not log a default seed'); },
+      start: ({ seed }) => {
+        expect(seed).toBeUndefined();
+        return { done: Promise.resolve({ osuText: text, log: [] }) };
+      },
+      post: (candidate) => postprocessAiMap(candidate, { keys: 7 }),
+    });
+  });
+
+  it('calls the optional critic once with the original candidates, and keeps the rule score', async () => {
+    const post = postprocessAiMap(text, { keys: 7, mode: 'select' });
+    const inputs = ['original a', 'original b'];
+    const batches: string[][] = [];
+    const logs: string[] = [];
+    const rank = async (mode: 'rewrite' | 'select', critic?: (osuTexts: string[]) => Promise<number[]>) => {
+      let i = 0;
+      return aiBestOf(2, { audioPath: 'unused', keys: 7, seed: 33 }, 4, {
+        mode, critic, shapeDistance: true, analyze: () => undefined, log: (line) => logs.push(line),
+        start: () => ({ done: Promise.resolve({ osuText: inputs[i++], log: [] }) }),
+        post: (candidate) => ({ map: post.map, penalties: { ...post.penalties!, fastJacks: candidate === inputs[0] ? 1 : 0 } }),
+      });
+    };
+    const base = await rank('select');
+    const score = async (candidates: string[]) => { batches.push(candidates); return [0.1, 0.8]; };
+    const result = await rank('select', score);
+    await rank('rewrite', score);
+    expect(base.picked).toBe(1);
+    expect(result.picked).toBe(0);
+    expect(result.scores[0]).toBeCloseTo(base.scores[0] - 0.1);
+    expect(result.scores[1]).toBeCloseTo(base.scores[1] - 0.8);
+    expect(batches).toEqual([inputs]);
+    expect(logs.some((line) => /chartQuality .* \/ penalty .* \/ surprisal 0\.100 \/ shape distance \d+\.\d+/.test(line))).toBe(true);
   });
 });

@@ -97,8 +97,8 @@ for (const f of ['dist', 'assets', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.
   cpSync(join(ROOT, f), join(app, f), { recursive: true });
 }
 const scripts = win
-  ? ['lora', 'mug', 'sep', 'setup-mapperatorinator.ps1', 'setup-mug-diffusion.ps1', 'setup-separation.ps1', 'lib/ensure-uv.ps1']
-  : ['lora', 'mug', 'sep', 'lib', 'setup-mapperatorinator.sh', 'setup-mug-diffusion.sh', 'setup-separation.sh'];
+  ? ['lora', 'mug', 'sep', 'rerank', 'setup-mapperatorinator.ps1', 'setup-mug-diffusion.ps1', 'setup-separation.ps1', 'lib/ensure-uv.ps1']
+  : ['lora', 'mug', 'sep', 'rerank', 'lib', 'setup-mapperatorinator.sh', 'setup-mug-diffusion.sh', 'setup-separation.sh'];
 for (const s of scripts) cpSync(join(ROOT, 'scripts', s), join(app, 'scripts', s), { recursive: true, filter: (p) => !p.includes('__pycache__') });
 
 let commit = process.env.GITHUB_SHA ?? '';

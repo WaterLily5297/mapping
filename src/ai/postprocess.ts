@@ -18,6 +18,8 @@ import { harmonizeSameAudioNoteCounts } from '../automap/inverseaudio';
 
 export interface AiPostOptions {
   keys: number;
+  /** 'select' measures rewriting steps on a copy (default 'rewrite'). */
+  mode?: 'rewrite' | 'select';
   stars?: number;
   audioFilename?: string;
   title?: string;
@@ -70,9 +72,18 @@ export function checkStyle(map: Beatmap, requested: readonly string[] = []): Sty
 
 export interface PostprocessStepTrace {
   step: string;
-  status: 'applied' | 'reverted' | 'skipped';
+  status: 'applied' | 'reverted' | 'skipped' | 'measured';
   changed: number;
   detail: string;
+}
+
+export interface SelectPenalties {
+  fastJacks: number;
+  calmOverstuffed: number;
+  sameAudioCounts: number;
+  harmonicLnTails: number;
+  motifBars: number;
+  loopBars: number;
 }
 
 export interface AiPostResult {
@@ -90,15 +101,29 @@ export interface AiPostResult {
   trimmedOvermapNotes?: number;
   /** bars that only looped a pattern again, given other lanes (same rhythm, chords and holds) */
   loopBarsVaried?: number;
-  /** step-by-step audit of every post-process stage (applied / reverted / skipped) */
+  /** Rewrite counts measured in select mode. Bar-level steps count bars, other steps count notes. */
+  penalties?: SelectPenalties;
+  /** step-by-step audit of every post-process stage */
   trace?: PostprocessStepTrace[];
 }
 
 const JACK_STYLE_TAGS = new Set(['style/chordjack', 'style/longjack', 'skillset/speedjack', 'skillset/wristjack']);
 
+function alignReleaseStep(map: Beatmap, o: AiPostOptions): PostprocessStepTrace {
+  const changed = o.engine !== 'mug' ? alignLnReleases(map.notes, o.keys) : 0;
+  return {
+    step: 'alignLnReleases',
+    status: changed > 0 ? 'applied' : 'skipped',
+    changed,
+    detail: changed > 0 ? `aligned ${changed} staggered LN tail(s)` : 'no staggered LN tails',
+  };
+}
+
 export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResult {
   let map = parseOsu(osuText);
   if (getKeys(map) !== o.keys) setKeys(map, o.keys);
+  const range = o.mode === 'select' ? o.range : undefined;
+  if (range) map.notes = map.notes.filter((n) => n.time >= range.lo && n.time < range.hi);
   const before = map.notes.length;
   const trace: PostprocessStepTrace[] = [];
   // a long note snapped to zero (or negative) length is a plain note
@@ -111,6 +136,10 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
     changed: overlapDelta,
     detail: overlapDelta > 0 ? `removed ${overlapDelta} overlapping note(s)` : 'no overlaps',
   });
+  // Run the existing rewrite sequence on a single copy so later counts include the effects
+  // of earlier steps, just as they do in rewrite mode.
+  const selected = o.mode === 'select' ? map : undefined;
+  if (selected) map = cloneBeatmap(selected);
   // 7K..18K: fast jacks inside streams (rows of 1-2 notes) move to a free column; jacked chords stay.
   // Skipped when the user explicitly asked for a jack skillset tag, and never run on 4K/6K where V32
   // already has fewer fast jacks than ranked maps.
@@ -222,13 +251,8 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
     });
   }
   // Non-destructive LN release alignment (cleans 12..45 ms same-hand tail staggers without moving any onset)
-  const lnReleasesAligned = o.engine !== 'mug' ? alignLnReleases(map.notes, o.keys) : 0;
-  trace.push({
-    step: 'alignLnReleases',
-    status: lnReleasesAligned > 0 ? 'applied' : 'skipped',
-    changed: lnReleasesAligned,
-    detail: lnReleasesAligned > 0 ? `aligned ${lnReleasesAligned} staggered LN tail(s)` : 'no staggered LN tails',
-  });
+  const releaseStep = trace.length;
+  trace.push(alignReleaseStep(map, o));
 
   // Objective kinematics- & cleanliness-guarded long-range phrase motif unification: compensates for V32's
   // short 3.3s lookback window on 4..8 bar phrase repeats without changing onset timestamps, LN durations,
@@ -308,6 +332,29 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
   } else {
     trace.push({ step: 'varyRepetition', status: 'skipped', changed: 0, detail: o.varyLoops === false ? 'disabled (--keep-loops)' : 'skipped' });
   }
+  let penalties: SelectPenalties | undefined;
+  if (selected) {
+    map = selected;
+    trace[releaseStep] = alignReleaseStep(map, o);
+    const measure = (step: string) => {
+      const entry = trace.find((t) => t.step === step);
+      if (!entry) {
+        trace.push({ step, status: 'measured', changed: 0, detail: 'no beat timing' });
+        return 0;
+      }
+      if (entry.status === 'applied') entry.detail = `on the measurement copy: ${entry.detail}`;
+      entry.status = 'measured';
+      return entry.changed;
+    };
+    penalties = {
+      fastJacks: measure('breakFastJacks'),
+      calmOverstuffed: measure('calmCeilingTrim'),
+      sameAudioCounts: measure('sameAudioCounts'),
+      harmonicLnTails: measure('harmonicLnTails'),
+      motifBars: measure('motifSymmetry'),
+      loopBars: measure('varyRepetition'),
+    };
+  }
   const md = map.metadata;
   if (o.title) { md.set('Title', o.title); md.set('TitleUnicode', o.title); }
   if (o.artist) { md.set('Artist', o.artist); md.set('ArtistUnicode', o.artist); }
@@ -326,11 +373,12 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
     removedOverlaps: overlapDelta,
     errors: validate(map).filter((i) => i.severity === 'error').length,
     styleCheck,
-    lnReleasesAligned,
-    fastJacksMoved,
-    motifBarsReused,
-    trimmedOvermapNotes,
-    loopBarsVaried,
+    lnReleasesAligned: trace[releaseStep].changed,
+    fastJacksMoved: selected ? 0 : fastJacksMoved,
+    motifBarsReused: selected ? 0 : motifBarsReused,
+    trimmedOvermapNotes: selected ? 0 : trimmedOvermapNotes,
+    loopBarsVaried: selected ? 0 : loopBarsVaried,
+    ...(penalties ? { penalties } : {}),
     trace,
   };
 }

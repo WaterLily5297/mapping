@@ -51,6 +51,18 @@ function makeContrastProfile(durationMs = 36000): AudioProfile {
 }
 
 describe('Part-by-part generation, pattern presets, reference charts, constraints & seam stitching (1K–18K)', () => {
+  it('preserves selected onsets and columns across the exact seam', () => {
+    const plan = parseSectionsArg('0:00-0:02@3.5:auto,0:02-0:04@3.5:auto', 3.5, 4000);
+    const base = createBeatmap({ keys: 4, bpm: 120, offset: 0 });
+    const left = { ...base, notes: [makeNote(1840, 2, 2050), makeNote(1999, 0)] };
+    const right = { ...base, notes: [makeNote(2004, 0)] };
+    const result = stitchSections(base, new Map([[plan[0].id, left], [plan[1].id, right]]), plan, { preserveNotes: true });
+    expect(result.map.notes.map((n) => [n.time, n.column])).toEqual([[1840, 2], [1999, 0], [2004, 0]]);
+    expect(result.map.notes[0].endTime).toBe(1999);
+    expect(result.seamFixes).toEqual({ lnsTrimmed: 1, overlapsRemoved: 0, seamJacksMoved: 0, notesSnapped: 0 });
+    expect(left.notes[0].endTime).toBe(2050);
+  });
+
   it('validates all SECTION_PATTERNS and songceiling genre tags against Mapperatorinator V32 vocabulary', () => {
     for (const p of SECTION_PATTERNS) {
       expect(() => toModelDescriptors(p.aiTags)).not.toThrow();

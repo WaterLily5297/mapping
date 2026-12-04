@@ -875,6 +875,20 @@ The adapter is trained on ranked beatmaps, so it is for personal use only, like 
 
 The score finds most of what there is to gain in 4K, where seeds differ most, and a smaller part in 6K and 7K. On the same sections the ranked maps have 119 fast jacks (4K), 13 (6K), 2.8 (hard 7K) and 0 (mid 7K): in hard 6K the kept charts have more fast jacks than the ranked maps (only 4 held-out songs, so a tendency at most). It is off by default because each candidate is a full AI run.
 
+**Select mode.** Use `maniamap ai song.mp3 --keys 7 --stars 4 --candidates 3 --seed 1 --select` or send `"select": true` to `POST /api/ai/jobs`. This works for a whole song or separately for each generated section. With no seed, select mode starts at seed 1 and logs `seed 1 (default)`. It measures the ordinary post-processing edits on a copy of each candidate and subtracts the weighted edit counts divided by the number of notes. The candidate log lists the `chartQuality` and penalty totals together. All penalty weights start at 1 and are untuned. The same-audio chord-count penalty requires the corresponding option.
+
+The selected chart receives overlap and LN release fixes. Automatic lane changes, onset snapping at seams, and recurring-section rewrites are disabled. The star target contributes to candidate selection. An explicit `--fit` (API `"fit": true`) or an explicitly requested editing constraint can still change the picked chart and is logged. If audio analysis is unavailable, the requested candidates are ranked with the remaining score terms. Without `--select` or the API option, the existing rewrite pipeline runs.
+
+Add `--critic v32` to the CLI command to score all candidates for a song or section in one Mapperatorinator process. The critic uses the generation settings for model stars, keys, descriptors, mapper, and year. Negative descriptors are passed only when generation uses them. It reads the original candidate charts and scores taps, hold starts, releases, and columns. Section scores include only tokens in the retained interval. The mean relative surprisal is subtracted with an untuned weight of 1 alongside the existing audio, star, playability, and rule scores.
+
+Add `--shape-distance` to select mode to subtract the total-variation distance from the ranked shape mix, with an untuned weight of 1. All candidates for a song or section use the requested key count and target star range to look up the ranked mix. The lookup uses the nearest available bin when data is missing. An explicit `--mix stream=2,trill=1` enables the term and uses that mix after normalizing the weights to shares. API requests can set `"shapeDistance": true` or send a `shapeMix` object with the same weights. A candidate with no classified shapes has no shape distance. Each select-mode candidate log lists chart quality, rule penalties, the surprisal term, and the shape distance on one line.
+
+For standalone JSON Lines output, use the Mapperatorinator Python environment and set `MAPPERATORINATOR_DIR` to the pinned checkout (`d31a634`). Each result includes `mean_surprisal` and `median_surprisal` in bits and `mean_relative_surprisal`. The example scores the half-open interval from 10 to 30 seconds.
+
+```bash
+python scripts/rerank/v32_score.py --audio song.mp3 --osu a.osu b.osu --keys 7 --difficulty 4 --start 10000 --end 30000
+```
+
 ### Development
 
 ```bash
