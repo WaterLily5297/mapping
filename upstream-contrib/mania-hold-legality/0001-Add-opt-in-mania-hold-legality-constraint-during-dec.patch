@@ -1,0 +1,356 @@
+From ae83e285073741f2b0bad0f3380b37fd4eb9d77d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 18:25:56 +0000
+Subject: [PATCH] Add opt-in mania hold legality constraint during decoding
+
+mania_hold_legality=true masks note and hold-note heads in a column that
+is still held (a HOLD_NOTE or HOLD_NOTE_SUSTAIN with no HOLD_NOTE_END
+since), so generation cannot place a note inside a hold or start a second
+hold that the postprocessor would drop as incomplete. Only for
+types_first=False streams; off by default.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017hbU4Aqjn67CkTzQG2efFD
+---
+ config.py                                 |   1 +
+ configs/inference/default.yaml            |   1 +
+ inference.py                              |   1 +
+ osuT5/osuT5/inference/compiled_decode.py  |   3 +-
+ osuT5/osuT5/inference/logit_processors.py |  74 ++++++++++++++
+ osuT5/osuT5/inference/processor.py        |   2 +
+ osuT5/osuT5/inference/server.py           |  12 ++-
+ tests/test_mania_hold_legality.py         | 113 ++++++++++++++++++++++
+ 8 files changed, 203 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test_mania_hold_legality.py
+
+diff --git a/config.py b/config.py
+index 5456fa2..26187da 100644
+--- a/config.py
++++ b/config.py
+@@ -61,6 +61,7 @@ class InferenceConfig:
+     timing_temperature: float = 0.1  # Sampling temperature for timing
+     mania_column_temperature: float = 0.5  # Sampling temperature for mania columns
+     taiko_hit_temperature: float = 0.5  # Sampling temperature for taiko hit types
++    mania_hold_legality: bool = False  # Mania: never place a note or hold start in a column that is still held
+     timeshift_bias: float = 0.0  # Logit bias for sampling timeshift tokens
+     top_p: float = 0.95  # Top-p sampling threshold
+     top_k: int = 0  # Top-k sampling threshold
+diff --git a/configs/inference/default.yaml b/configs/inference/default.yaml
+index a51b765..b3a6dc1 100644
+--- a/configs/inference/default.yaml
++++ b/configs/inference/default.yaml
+@@ -48,6 +48,7 @@ temperature: 1.0        # Sampling temperature
+ timing_temperature: 0.1 # Sampling temperature for timing
+ mania_column_temperature: 0.8 # Sampling temperature for mania columns
+ taiko_hit_temperature: 0.8    # Sampling temperature for taiko hit types
++mania_hold_legality: false    # Mania: never place a note or hold start in a column that is still held
+ timeshift_bias: 0.0        # Logit bias for sampling timeshift tokens
+ top_p: 0.95              # Top-p sampling threshold
+ top_k: 0                # Top-k sampling threshold
+diff --git a/inference.py b/inference.py
+index e1a64eb..539637c 100644
+--- a/inference.py
++++ b/inference.py
+@@ -315,6 +315,7 @@ def get_tags_dict(args: DictConfig | InferenceConfig):
+         timing_temperature=args.timing_temperature,
+         mania_column_temperature=args.mania_column_temperature,
+         taiko_hit_temperature=args.taiko_hit_temperature,
++        mania_hold_legality=args.mania_hold_legality,
+         top_p=args.top_p,
+         top_k=args.top_k,
+         parallel=args.parallel,
+diff --git a/osuT5/osuT5/inference/compiled_decode.py b/osuT5/osuT5/inference/compiled_decode.py
+index 0c37960..237bc2c 100644
+--- a/osuT5/osuT5/inference/compiled_decode.py
++++ b/osuT5/osuT5/inference/compiled_decode.py
+@@ -311,6 +311,7 @@ def model_generate_compiled(model, tokenizer, model_kwargs, generate_kwargs):
+     timing_temperature = generate_kwargs.pop('timing_temperature', temperature)
+     mania_column_temperature = generate_kwargs.pop('mania_column_temperature', temperature)
+     taiko_hit_temperature = generate_kwargs.pop('taiko_hit_temperature', temperature)
++    mania_hold_legality = generate_kwargs.pop('mania_hold_legality', False)
+     lookback_time = generate_kwargs.pop('lookback_time', 0.0)
+     lookahead_time = generate_kwargs.pop('lookahead_time', 0.0)
+     context_type = generate_kwargs.pop('context_type', None)
+@@ -334,7 +335,7 @@ def model_generate_compiled(model, tokenizer, model_kwargs, generate_kwargs):
+     logits_processor_list = build_logits_processors(
+         tokenizer, cfg_scale, timeshift_bias, types_first, temperature,
+         timing_temperature, mania_column_temperature, taiko_hit_temperature,
+-        lookback_time, device,
++        lookback_time, device, mania_hold_legality=mania_hold_legality,
+     )
+     # Hoist MonotonicTimeShift out of the per-step list into an O(1) incremental
+     # masker. Only safe without CFG (CFG merges the 2-stream logits before the
+diff --git a/osuT5/osuT5/inference/logit_processors.py b/osuT5/osuT5/inference/logit_processors.py
+index 09442ed..e7e197a 100644
+--- a/osuT5/osuT5/inference/logit_processors.py
++++ b/osuT5/osuT5/inference/logit_processors.py
+@@ -198,3 +198,77 @@ class MonotonicTimeShiftLogitsProcessor(LogitsProcessor):
+         scores[apply_mask] = scores[apply_mask].masked_fill(batch_mask[apply_mask], -torch.inf)
+ 
+         return scores
++
++
++class ManiaHoldLegalityLogitsProcessor(LogitsProcessor):
++    """Prevent mania heads (circles and hold-note starts) in a column whose hold note is still held.
++
++    Only for ``types_first=False`` streams, where a mania group is
++    ``TIME_SHIFT [SNAPPING] MANIA_COLUMN [HITSOUND VOLUME] TYPE``. After the column of a
++    group is sampled, if that column is held (a HOLD_NOTE or HOLD_NOTE_SUSTAIN on it with
++    no HOLD_NOTE_END since), the head continuations (hitsound, volume, CIRCLE, HOLD_NOTE)
++    are masked, so the group can only be the hold's sustain or end.
++
++    The held set is rebuilt from the tokens after the last SOS, so it sees the holds in the
++    lookback prompt. A hold whose start (and sustains) lie before the prompt is unknown and
++    is not constrained. HOLD_NOTE_END is never masked, so an end for an unknown hold stays
++    possible. If masking would leave no finite logit, the row is left unchanged.
++    """
++
++    def __init__(self, tokenizer: Tokenizer):
++        def span(event_type):
++            if event_type not in tokenizer.event_start:
++                return None
++            return tokenizer.event_start[event_type], tokenizer.event_end[event_type]
++
++        self.column = span(EventType.MANIA_COLUMN)
++        self.circle = tokenizer.event_start[EventType.CIRCLE]
++        self.hold = tokenizer.event_start[EventType.HOLD_NOTE]
++        self.hold_end = tokenizer.event_start[EventType.HOLD_NOTE_END]
++        self.sustain = tokenizer.event_start.get(EventType.HOLD_NOTE_SUSTAIN)
++        self.sos_ids = {tokenizer.sos_id, *getattr(tokenizer, "context_sos", {}).values()}
++        self.head_ranges = [(self.circle, self.circle + 1), (self.hold, self.hold + 1)]
++        for event_type in (EventType.HITSOUND, EventType.VOLUME):
++            if (r := span(event_type)) is not None:
++                self.head_ranges.append(r)
++        self._rows: list[dict] = []
++
++    def _reset(self, batch_size: int):
++        self._rows = [dict(n=0, held=set(), column=None) for _ in range(batch_size)]
++
++    def _consume(self, row: dict, token: int):
++        if token in self.sos_ids:
++            row["held"].clear()
++            row["column"] = None
++        elif self.column[0] <= token < self.column[1]:
++            row["column"] = token - self.column[0]
++        elif row["column"] is not None and token in (self.circle, self.hold, self.hold_end, self.sustain):
++            if token == self.hold or token == self.sustain:
++                row["held"].add(row["column"])
++            elif token == self.hold_end:
++                row["held"].discard(row["column"])
++            row["column"] = None
++
++    def held_columns(self, row_index: int) -> set[int]:
++        return set(self._rows[row_index]["held"])
++
++    def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor) -> torch.FloatTensor:
++        if self.column is None:
++            return scores
++        batch_size, seq_len = input_ids.shape
++        if len(self._rows) != batch_size or any(r["n"] > seq_len for r in self._rows):
++            self._reset(batch_size)  # a new generate call
++        ids = input_ids.tolist()
++        for b in range(min(batch_size, scores.shape[0])):
++            row = self._rows[b]
++            for token in ids[b][row["n"]:]:
++                self._consume(row, token)
++            row["n"] = seq_len
++            just_sampled_column = seq_len > 0 and self.column[0] <= ids[b][-1] < self.column[1]
++            if just_sampled_column and row["column"] in row["held"]:
++                masked = scores[b].clone()
++                for lo, hi in self.head_ranges:
++                    masked[lo:hi] = -torch.inf
++                if torch.isfinite(masked).any():
++                    scores[b] = masked
++        return scores
+diff --git a/osuT5/osuT5/inference/processor.py b/osuT5/osuT5/inference/processor.py
+index dc50780..2f1a3a7 100644
+--- a/osuT5/osuT5/inference/processor.py
++++ b/osuT5/osuT5/inference/processor.py
+@@ -145,6 +145,7 @@ class Processor(object):
+         self.timing_temperature = args.timing_temperature
+         self.mania_column_temperature = args.mania_column_temperature
+         self.taiko_hit_temperature = args.taiko_hit_temperature
++        self.mania_hold_legality = getattr(args, "mania_hold_legality", False)
+         self.do_sample = args.do_sample
+         self.num_beams = args.num_beams
+         self.parallel = args.parallel
+@@ -173,6 +174,7 @@ class Processor(object):
+             timing_temperature=self.timing_temperature,
+             mania_column_temperature=self.mania_column_temperature,
+             taiko_hit_temperature=self.taiko_hit_temperature,
++            mania_hold_legality=self.mania_hold_legality,
+         )
+ 
+         if isinstance(self.model, InferenceClient):
+diff --git a/osuT5/osuT5/inference/server.py b/osuT5/osuT5/inference/server.py
+index b88f6a2..7219726 100644
+--- a/osuT5/osuT5/inference/server.py
++++ b/osuT5/osuT5/inference/server.py
+@@ -13,7 +13,7 @@ from transformers.modeling_outputs import BaseModelOutput
+ from ..event import EventType, ContextType
+ from .logit_processors import ConditionalTemperatureLogitsWarper, get_beat_type_tokens, \
+     get_mania_type_tokens, get_scroll_speed_tokens, TimeshiftBias, LookbackBiasLogitsWarper, \
+-    MonotonicTimeShiftLogitsProcessor
++    MonotonicTimeShiftLogitsProcessor, ManiaHoldLegalityLogitsProcessor
+ from .cache_utils import get_cache
+ from ..model import Mapperatorinator
+ from ..tokenizer import Tokenizer
+@@ -87,13 +87,18 @@ def get_eos_token_id(tokenizer, lookback_time: float = 0, lookahead_time: float
+ 
+ def build_logits_processors(tokenizer, cfg_scale, timeshift_bias, types_first,
+                             temperature, timing_temperature, mania_column_temperature,
+-                            taiko_hit_temperature, lookback_time, device):
++                            taiko_hit_temperature, lookback_time, device, mania_hold_legality=False):
+     """Create the logits processors used by every generate path."""
+     logits_processor_list = LogitsProcessorList()
+     if cfg_scale > 1.0:
+         logits_processor_list.append(ClassifierFreeGuidanceLogitsProcessor(cfg_scale))
+ 
+     logits_processor_list.append(MonotonicTimeShiftLogitsProcessor(tokenizer))
++    if mania_hold_legality:
++        if types_first:
++            print("WARNING: mania_hold_legality is not supported for types_first=True. Ignoring.")
++        elif EventType.HOLD_NOTE_END in tokenizer.event_start and EventType.MANIA_COLUMN in tokenizer.event_start:
++            logits_processor_list.append(ManiaHoldLegalityLogitsProcessor(tokenizer))
+ 
+     if timeshift_bias != 0:
+         logits_processor_list.append(
+@@ -256,6 +261,7 @@ def model_generate(model, tokenizer, model_kwargs, generate_kwargs):
+     timing_temperature = generate_kwargs.pop('timing_temperature', temperature)
+     mania_column_temperature = generate_kwargs.pop('mania_column_temperature', temperature)
+     taiko_hit_temperature = generate_kwargs.pop('taiko_hit_temperature', temperature)
++    mania_hold_legality = generate_kwargs.pop('mania_hold_legality', False)
+     lookback_time = generate_kwargs.pop('lookback_time', 0.0)
+     lookahead_time = generate_kwargs.pop('lookahead_time', 0.0)
+     context_type = generate_kwargs.pop('context_type', None)
+@@ -266,7 +272,7 @@ def model_generate(model, tokenizer, model_kwargs, generate_kwargs):
+     logits_processor_list = build_logits_processors(
+         tokenizer, cfg_scale, timeshift_bias, types_first, temperature,
+         timing_temperature, mania_column_temperature, taiko_hit_temperature,
+-        lookback_time, model.device,
++        lookback_time, model.device, mania_hold_legality=mania_hold_legality,
+     )
+ 
+     # Prepare cache
+diff --git a/tests/test_mania_hold_legality.py b/tests/test_mania_hold_legality.py
+new file mode 100644
+index 0000000..879b594
+--- /dev/null
++++ b/tests/test_mania_hold_legality.py
+@@ -0,0 +1,113 @@
++"""ManiaHoldLegalityLogitsProcessor on hand-written token streams (CPU, no model).
++
++    python -m unittest tests/test_mania_hold_legality.py
++"""
++import unittest
++
++import torch
++
++from osuT5.osuT5.event import EventType
++from osuT5.osuT5.inference.logit_processors import ManiaHoldLegalityLogitsProcessor
++
++
++class FakeTokenizer:
++    """The token ranges the processor reads, laid out like the real tokenizer."""
++
++    def __init__(self, keys=7):
++        sizes = [(EventType.TIME_SHIFT, 100), (EventType.SNAPPING, 17), (EventType.MANIA_COLUMN, keys),
++                 (EventType.HITSOUND, 8), (EventType.VOLUME, 11), (EventType.CIRCLE, 1), (EventType.HOLD_NOTE, 1),
++                 (EventType.HOLD_NOTE_END, 1), (EventType.HOLD_NOTE_SUSTAIN, 1)]
++        self.sos_id, self.eos_id = 1, 2
++        self.context_sos = {"map": 3}
++        self.event_start, self.event_end, start = {}, {}, 10
++        for event_type, n in sizes:
++            self.event_start[event_type], self.event_end[event_type] = start, start + n
++            start += n
++        self.vocab_size_out = start
++
++
++T = FakeTokenizer()
++S = T.event_start
++TIME, SNAP, COL = S[EventType.TIME_SHIFT], S[EventType.SNAPPING], S[EventType.MANIA_COLUMN]
++HS, VOL = S[EventType.HITSOUND], S[EventType.VOLUME]
++CIRCLE, HOLD, END, SUSTAIN = S[EventType.CIRCLE], S[EventType.HOLD_NOTE], S[EventType.HOLD_NOTE_END], S[EventType.HOLD_NOTE_SUSTAIN]
++HEAD_TOKENS = [CIRCLE, HOLD, *range(HS, HS + 8), *range(VOL, VOL + 11)]
++
++
++def head(t, col, kind):
++    return [TIME + t, SNAP, COL + col, HS, VOL, kind]
++
++
++def release(t, col):
++    return [TIME + t, SNAP, COL + col, END]
++
++
++def step(proc, ids):
++    scores = torch.zeros(1, T.vocab_size_out)
++    return proc(torch.tensor([ids]), scores)[0]
++
++
++def head_blocked(scores):
++    return bool(torch.isinf(scores[HEAD_TOKENS]).all())
++
++
++class ManiaHoldLegality(unittest.TestCase):
++    def test_a_held_column_only_allows_the_holds_end_or_sustain(self):
++        proc = ManiaHoldLegalityLogitsProcessor(T)
++        ids = [T.sos_id, *head(0, 2, HOLD), TIME + 5, SNAP, COL + 2]
++        s = step(proc, ids)
++        self.assertTrue(head_blocked(s))
++        self.assertTrue(torch.isfinite(s[[END, SUSTAIN]]).all())
++        self.assertEqual(proc.held_columns(0), {2})
++
++    def test_other_columns_and_released_columns_are_free(self):
++        proc = ManiaHoldLegalityLogitsProcessor(T)
++        base = [T.sos_id, *head(0, 2, HOLD)]
++        self.assertFalse(head_blocked(step(proc, base + [TIME + 5, SNAP, COL + 3])))
++        proc = ManiaHoldLegalityLogitsProcessor(T)
++        self.assertFalse(head_blocked(step(proc, base + release(9, 2) + [TIME + 9, SNAP, COL + 2])))
++
++    def test_circles_do_not_hold_and_sustains_do(self):
++        proc = ManiaHoldLegalityLogitsProcessor(T)
++        self.assertFalse(head_blocked(step(proc, [T.sos_id, *head(0, 1, CIRCLE), TIME + 1, SNAP, COL + 1])))
++        proc = ManiaHoldLegalityLogitsProcessor(T)  # a hold that started before the prompt, seen through its sustain
++        self.assertTrue(head_blocked(step(proc, [T.sos_id, TIME + 0, COL + 4, SUSTAIN, TIME + 3, SNAP, COL + 4])))
++
++    def test_only_the_column_step_is_masked(self):
++        proc = ManiaHoldLegalityLogitsProcessor(T)
++        ids = [T.sos_id, *head(0, 2, HOLD), TIME + 5]
++        self.assertFalse(torch.isinf(step(proc, ids)).any())
++
++    def test_sos_resets_and_tokens_before_it_are_ignored(self):
++        proc = ManiaHoldLegalityLogitsProcessor(T)
++        ids = [T.context_sos["map"], *head(0, 2, HOLD), T.sos_id, TIME + 5, SNAP, COL + 2]
++        self.assertFalse(head_blocked(step(proc, ids)))
++
++    def test_incremental_steps_match_a_fresh_parse_and_a_new_call_resets(self):
++        stream = [T.sos_id, *head(0, 2, HOLD), *head(1, 5, HOLD), *release(4, 2), TIME + 6, SNAP, COL + 5]
++        inc = ManiaHoldLegalityLogitsProcessor(T)
++        for n in range(1, len(stream) + 1):
++            got = step(inc, stream[:n])
++        self.assertTrue(torch.equal(got, step(ManiaHoldLegalityLogitsProcessor(T), stream)))
++        self.assertEqual(inc.held_columns(0), {5})
++        self.assertFalse(head_blocked(step(inc, [T.sos_id, TIME + 0, SNAP, COL + 5])))  # shorter input: new call
++
++    def test_rows_are_independent(self):
++        proc = ManiaHoldLegalityLogitsProcessor(T)
++        a = [T.sos_id, *head(0, 2, HOLD), TIME + 5, SNAP, COL + 2]
++        b = [T.sos_id, *head(0, 3, HOLD), TIME + 5, SNAP, COL + 2]
++        out = proc(torch.tensor([a, b]), torch.zeros(2, T.vocab_size_out))
++        self.assertTrue(head_blocked(out[0]))
++        self.assertFalse(head_blocked(out[1]))
++
++    def test_a_row_is_left_unchanged_rather_than_fully_masked(self):
++        proc = ManiaHoldLegalityLogitsProcessor(T)
++        ids = [T.sos_id, *head(0, 2, HOLD), TIME + 5, SNAP, COL + 2]
++        scores = torch.full((1, T.vocab_size_out), -torch.inf)
++        scores[0, CIRCLE] = 0.0
++        out = proc(torch.tensor([ids]), scores.clone())
++        self.assertTrue(torch.equal(out, scores))
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.43.0
+
