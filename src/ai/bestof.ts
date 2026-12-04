@@ -62,6 +62,7 @@ export async function aiBestOf<P extends { map: Beatmap; penalties?: SelectPenal
   const an = cap > 1 || select ? o.analyze() : undefined;
   if (!an && !select) { const p = o.post((await o.start(opts).done).osuText); return { best: p, scores: [], picked: 0, all: [p] }; }
   if (!an) log('warning: audio analysis unavailable; scoring candidates without audio quality terms');
+  if (select && opts.seed === undefined) log('seed 1 (default)');
   const base = opts.seed ?? (select ? 1 : Math.floor(Math.random() * 1e6));
   const onsets = an ? detectOnsets(an, 0.6) : undefined;
   const guard = new LoopGuard({ maxIterations: cap, maxMs: o.maxMs ?? 15 * 60_000 });
@@ -88,7 +89,7 @@ export async function aiBestOf<P extends { map: Beatmap; penalties?: SelectPenal
     const q = cq + 0.01 * kin.kinematicsScore + 0.004 * kin.flowScore + invBonus + extra - penalty;
     scores.push(q);
     all.push(p);
-    log(`candidate ${k + 1}/${cap}: score ${q.toFixed(2)} (quality ${cq.toFixed(2)}, kin ${kin.kinematicsScore.toFixed(1)}, flow ${kin.flowScore.toFixed(1)}${o.extraScore ? `, advanced ${extra.toFixed(2)}` : ''}${p.penalties ? `, penalty ${penalty.toFixed(3)}` : ''})`);
+    log(`candidate ${k + 1}/${cap}: score ${q.toFixed(2)} (${select ? 'chartQuality' : 'quality'} ${select ? cq.toFixed(3) : cq.toFixed(2)}${p.penalties ? `, penalty ${penalty.toFixed(3)}` : ''}, kin ${kin.kinematicsScore.toFixed(1)}, flow ${kin.flowScore.toFixed(1)}${o.extraScore ? `, advanced ${extra.toFixed(2)}` : ''})`);
     if (!best || q > scores[picked]) { best = p; picked = k; }
   }
   if (select && !best) throw new Error('No candidate generated before the selection limit was reached.');

@@ -162,7 +162,7 @@ AI mapper (Mapperatorinator; set it up with: maniamap setup ai, or in the app):
                                     contradict each other are resolved and printed as notes/warnings
            [--year 2023] [--seed S] [--start ms --end ms] [--device cpu|cuda|auto]
            [--candidates N]  run the model N times, keep the chart with the best quality score
-           [--select]        score rule penalties and keep the model's notes unless --fit is used
+           [--select]        score rule penalties and keep the picked notes (default seed 1)
                              (pattern mix closer to ranked maps, fewer fast jacks; N times slower)
            [--timing map.osu | --ai-timing]   (default: maniamap detects the BPM, much faster)
            [--lora NAME] [-o out.osz | out.osu] [--ai-dir DIR]

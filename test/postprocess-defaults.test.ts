@@ -122,6 +122,17 @@ describe('select mode', () => {
     expect(result.picked).toBe(1);
     expect(result.scores[1] - result.scores[0]).toBeCloseTo(1 / post.map.notes.length);
     expect(logs).toContain('warning: audio analysis unavailable; scoring candidates without audio quality terms');
-    expect(logs.some((line) => line.includes('penalty 0.200'))).toBe(true);
+    expect(logs).toContain('seed 1 (default)');
+    expect(logs.some((line) => /chartQuality \d+\.\d+, penalty 0\.200/.test(line))).toBe(true);
+
+    await aiBestOf(1, { audioPath: 'unused', keys: 7 }, 4, {
+      analyze: () => undefined,
+      log: () => { throw new Error('Rewrite mode should not log a default seed'); },
+      start: ({ seed }) => {
+        expect(seed).toBeUndefined();
+        return { done: Promise.resolve({ osuText: text, log: [] }) };
+      },
+      post: (candidate) => postprocessAiMap(candidate, { keys: 7 }),
+    });
   });
 });
