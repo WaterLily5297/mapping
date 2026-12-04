@@ -173,6 +173,7 @@ AI mapper (Mapperatorinator; set it up with: maniamap setup ai, or in the app):
            [--temp 0.78 --top-p 0.85 --timeshift-bias 0]  V32 decoding sampling controls
            [--no-align-motifs]      disable kinematics-guarded long-range phrase motif unification
            [--keep-loops]           keep bars that only loop a pattern played twice already
+           [--same-audio-counts]    copy chord sizes between bars whose audio looks alike (off by default)
                                     (by default they get other lanes, same rhythm and chords)
            [--advanced settings.json | '{"breakFollow":1,...}']  Advanced Settings: instrument
                                     priority, onset precision, timbre sensitivity, melody following,
@@ -768,7 +769,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
                   keys, stars: +secStars.toFixed(1), audioFilename: body.audioName, title: secOpts.title, artist: secOpts.artist,
                   requestedTags: secOpts.descriptors, audioProfile: bodyProfile, bpm: bodyBpm,
                   respectCeiling: respectCeiling && rs.pattern !== 'chordjack',
-                  range: { lo: sec.t0, hi: sec.t1 },
+                  range: { lo: sec.t0, hi: sec.t1 }, sameAudioCounts: body.sameAudioCounts === true,
                 });
                 p.map = keepRange(p.map, sec.t0, sec.t1);
                 return p;
@@ -856,6 +857,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         post: (text) => postprocessAiMap(text, {
           keys, stars: +target.toFixed(1), audioFilename: body.audioName, title: opts.title, artist: opts.artist,
           requestedTags: opts.descriptors, audioProfile: bodyProfile, bpm: bodyBpm, respectCeiling, range,
+          sameAudioCounts: body.sameAudioCounts === true,
         }),
         log: pushLog, cancelled: () => sj.state === 'cancelled', analyze: () => audioAnalysis(audioPath),
         extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
@@ -1356,7 +1358,7 @@ async function runAi(input: string, a: Args) {
           const p = postprocessAiMap(text, {
             keys, stars: +rs.stars.toFixed(1), audioFilename: basename(input), title: opts.title, artist: opts.artist,
             requestedTags: secOpts.descriptors, audioProfile: aiAudioProfile, bpm: aiBpm,
-            respectCeiling: !a['allow-overmap'], range: { lo: sec.t0, hi: sec.t1 }, varyLoops: !a['keep-loops'], seed: opts.seed,
+            respectCeiling: !a['allow-overmap'], range: { lo: sec.t0, hi: sec.t1 }, varyLoops: !a['keep-loops'], sameAudioCounts: !!a['same-audio-counts'], seed: opts.seed,
           });
           p.map = keepRange(p.map, sec.t0, sec.t1);
           return p;
@@ -1420,7 +1422,7 @@ async function runAi(input: string, a: Args) {
     start: (o) => { job = runMapperatorinator(o, onLine, install); return job; },
     post: (text) => postprocessAiMap(text, {
       keys, stars: +target.toFixed(1), audioFilename: basename(input), title: opts.title, artist: opts.artist,
-      requestedTags: opts.descriptors, alignMotifs: !a['no-align-motifs'], varyLoops: !a['keep-loops'], seed: opts.seed,
+      requestedTags: opts.descriptors, alignMotifs: !a['no-align-motifs'], varyLoops: !a['keep-loops'], sameAudioCounts: !!a['same-audio-counts'], seed: opts.seed,
       audioProfile: a['no-ceiling-trim'] || a['allow-overmap'] ? undefined : aiAudioProfile,
       bpm: aiBpm,
       respectCeiling: !a['allow-overmap'] && !!a['fit-ceiling'],
