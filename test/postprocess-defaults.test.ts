@@ -123,7 +123,7 @@ describe('select mode', () => {
     expect(result.scores[1] - result.scores[0]).toBeCloseTo(1 / post.map.notes.length);
     expect(logs).toContain('warning: audio analysis unavailable; scoring candidates without audio quality terms');
     expect(logs).toContain('seed 1 (default)');
-    expect(logs.some((line) => /chartQuality \d+\.\d+, penalty 0\.200/.test(line))).toBe(true);
+    expect(logs.some((line) => /chartQuality \d+\.\d+ \/ penalty 0\.200 \/ surprisal off \/ shape distance off/.test(line))).toBe(true);
 
     await aiBestOf(1, { audioPath: 'unused', keys: 7 }, 4, {
       analyze: () => undefined,
@@ -144,7 +144,7 @@ describe('select mode', () => {
     const rank = async (mode: 'rewrite' | 'select', critic?: (osuTexts: string[]) => Promise<number[]>) => {
       let i = 0;
       return aiBestOf(2, { audioPath: 'unused', keys: 7, seed: 33 }, 4, {
-        mode, critic, analyze: () => undefined, log: (line) => logs.push(line),
+        mode, critic, shapeDistance: true, analyze: () => undefined, log: (line) => logs.push(line),
         start: () => ({ done: Promise.resolve({ osuText: inputs[i++], log: [] }) }),
         post: (candidate) => ({ map: post.map, penalties: { ...post.penalties!, fastJacks: candidate === inputs[0] ? 1 : 0 } }),
       });
@@ -158,6 +158,6 @@ describe('select mode', () => {
     expect(result.scores[0]).toBeCloseTo(base.scores[0] - 0.1);
     expect(result.scores[1]).toBeCloseTo(base.scores[1] - 0.8);
     expect(batches).toEqual([inputs]);
-    expect(logs.some((line) => /chartQuality .*penalty .*V32 critic penalty 0\.100/.test(line))).toBe(true);
+    expect(logs.some((line) => /chartQuality .* \/ penalty .* \/ surprisal 0\.100 \/ shape distance \d+\.\d+/.test(line))).toBe(true);
   });
 });

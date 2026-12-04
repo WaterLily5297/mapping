@@ -10,6 +10,7 @@ import sys
 from collections import defaultdict
 from contextlib import redirect_stdout
 from pathlib import Path
+from statistics import median
 
 
 CONDITION_KEYS = {
@@ -131,8 +132,10 @@ def score_candidates(args, beatmaps: list[Path], *, model, tokenizer,
 
             def means(values):
                 n = len(values)
+                absolute_values = [raw for raw, _ in values]
                 return {
-                    "mean_surprisal": math.fsum(raw for raw, _ in values) / n if n else None,
+                    "mean_surprisal": math.fsum(absolute_values) / n if n else None,
+                    "median_surprisal": median(absolute_values) if n else None,
                     "mean_relative_surprisal": math.fsum(relative for _, relative in values) / n if n else None,
                     "tokens": n,
                 }

@@ -56,8 +56,7 @@ import { MANIA_DESCRIPTORS } from './ai/descriptors';
 import { MAPPERS, referenceMappers, mapperName } from './ai/mappers';
 import { aiDefaultsFor, defaultLora, modelStars } from './ai/defaults';
 import { VERSION, newerVersion } from './version';
-import { MIX_SHAPES, SHAPE_INFO, analyzeShapes, shapeMixOf, type ShapeMix, type MixShape } from './analysis/shapes';
-import { rankedShapeDefault } from './ui/shapemix';
+import { MIX_SHAPES, SHAPE_INFO, analyzeShapes, shapeMixOf, rankedShapeDefault, type ShapeMix, type MixShape } from './analysis/shapes';
 import { layoutsFor, type KeyLayout } from './automap/generate';
 import { checkThisSystem } from './platform-node';
 import { IS_WINDOWS, scriptCommand, openUrl, killTree, installerCommand, RELEASE_ASSET, installHint } from './paths';
@@ -165,7 +164,8 @@ AI mapper (Mapperatorinator; set it up with: maniamap setup ai, or in the app):
            [--candidates N]  run the model N times, keep the chart with the best quality score
            [--select]        score rule penalties and keep the picked notes (default seed 1)
            [--critic v32]    add teacher-forced V32 likelihood to --select scoring
-                             (pattern mix closer to ranked maps, fewer fast jacks; N times slower)
+           [--shape-distance] compare the candidate's pattern mix to the ranked mix in --select
+           [--mix stream=2,trill=1] use this mix instead and enable shape distance in --select
            [--timing map.osu | --ai-timing]   (default: maniamap detects the BPM, much faster)
            [--lora NAME] [-o out.osz | out.osu] [--ai-dir DIR]
            [--model v32|mini]       V32 (default) or V32-mini (4x smaller, faster on a CPU)
@@ -239,7 +239,7 @@ function parseArgs(argv: string[]): Args {
       const nxt = argv[i + 1];
       // a bare flag before -o (the only short option): '--energy-chords -o x' must not eat '-o'
       // (values can start with '-' themselves: --offset -12)
-      if (k === 'select' || nxt === undefined || nxt.startsWith('--') || nxt === '-o') a[k] = true;
+      if (k === 'select' || k === 'shape-distance' || nxt === undefined || nxt.startsWith('--') || nxt === '-o') a[k] = true;
       else { a[k] = nxt; i++; }
     } else a._.push(s);
   }
@@ -652,6 +652,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       if (currentJob?.state === 'running') return sendJson(res, 409, { error: 'a generation is already running' });
       const body = JSON.parse(await readBody(req));
       const mode = body.select === true ? 'select' : undefined;
+      if (body.shapeDistance === true && !mode) return sendJson(res, 400, { error: 'shapeDistance requires select mode.' });
       if (body.engine === 'mug') {
         if (mode) return sendJson(res, 400, { error: 'Select mode is available for Mapperatorinator jobs.' });
         // MuG Diffusion (osu!mania 4K)
@@ -814,6 +815,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
                 return p;
               },
               mode, maxIterations: mode ? 4 : undefined,
+              shapeDistance: body.shapeDistance === true,
+              shapeMix: sec.advanced?.patterns?.mix ?? body.shapeMix ?? body.advanced?.patterns?.mix,
               log: pushLog, cancelled: () => sj.state === 'cancelled', analyze: mode ? analyzeSong : () => audioAnalysis(audioPath),
               extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
               audioProfile: bodyProfile, range,
@@ -915,6 +918,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
           sameAudioCounts: body.sameAudioCounts === true, mode,
         }),
         mode, maxIterations: mode ? 6 : undefined,
+        shapeDistance: body.shapeDistance === true, shapeMix: body.shapeMix ?? body.advanced?.patterns?.mix,
         log: pushLog, cancelled: () => sj.state === 'cancelled', analyze: mode ? analyzeSong : () => audioAnalysis(audioPath),
         extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
         audioProfile: bodyProfile, range,
@@ -1276,6 +1280,11 @@ async function runAi(input: string, a: Args) {
   if (!input || !existsSync(input)) die('missing audio file');
   const mode = a.select === true ? 'select' : undefined;
   if (a.critic !== undefined && (a.critic !== 'v32' || !mode)) die('--critic v32 requires --select');
+  if (a['shape-distance'] && !mode) die('--shape-distance requires --select');
+  if (mode && a.mix === true) die('--mix requires ranked or shape=weight entries');
+  const rankedMix = a.mix === 'ranked';
+  const shapeDistance = mode && (a['shape-distance'] === true || rankedMix) ? true : undefined;
+  const shapeMix = mode && typeof a.mix === 'string' && !rankedMix ? parseMix(a.mix) : undefined;
   const criticAbort = a.critic === 'v32' ? new AbortController() : undefined;
   const criticScript = fileURLToPath(new URL('../scripts/rerank/v32_score.py', import.meta.url));
   if (criticAbort && !existsSync(criticScript)) die('V32 critic script is missing from the maniamap installation.');
@@ -1459,6 +1468,7 @@ async function runAi(input: string, a: Args) {
         },
         mode, log: mode ? log : undefined, analyze: mode ? analyzeSong : () => audioAnalysis(input),
         critic: criticFor(secOpts, range),
+        shapeDistance, shapeMix: rankedMix ? undefined : shapeMix ?? sec.advanced?.patterns?.mix,
         audioProfile: mode ? aiAudioProfile : undefined, range: mode ? range : undefined,
       }).catch(failGeneration);
       if (mode) logSelectedStars(post.map, rs.stars, log);
@@ -1506,6 +1516,7 @@ async function runAi(input: string, a: Args) {
     const src = a.advanced.trim().startsWith('{') ? a.advanced : existsSync(a.advanced) ? readFileSync(a.advanced, 'utf8') : die(`--advanced: not found: ${a.advanced}`);
     try { advRaw = JSON.parse(src as string); } catch (e) { die(`--advanced: not valid JSON (${(e as Error).message})`); }
   }
+  const advancedMix = (advRaw as { patterns?: { mix?: Partial<ShapeMix> } } | undefined)?.patterns?.mix;
   const range = opts.startTime !== undefined || opts.endTime !== undefined ? { lo: opts.startTime ?? 0, hi: opts.endTime ?? Infinity } : undefined;
   const adv = advancedSession(advRaw, {
     audio: () => advancedAudio(input), sections: aiAudioProfile?.sections, stars: target, log: (l) => console.log(l),
@@ -1540,6 +1551,7 @@ async function runAi(input: string, a: Args) {
     }),
     mode,
     critic: criticFor(opts, range),
+    shapeDistance, shapeMix: rankedMix ? undefined : shapeMix ?? advancedMix,
     log: mode ? log : (l) => { if (/quality|score/.test(l)) console.log(`\n${l}`); }, analyze: mode ? analyzeSong : () => audioAnalysis(input),
     extraScore: adv.active ? (p) => adv.extraScore(p.map) : undefined,
     audioProfile: aiAudioProfile, range: mode ? range : undefined,

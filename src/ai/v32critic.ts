@@ -13,6 +13,11 @@ const CONDITION_ARGS = new Set([
   'start_time', 'end_time', 'lora_path', 'mapper_id',
 ]);
 
+/** The scoring prompt uses the same serialized conditions as generation. */
+export function v32CriticOverrides(opts: AiOptions, work: string): string[] {
+  return buildArgs(opts, work).slice(1).filter((override) => CONDITION_ARGS.has(override.split('=', 1)[0]));
+}
+
 export async function scoreV32Candidates(osuTexts: string[], opts: AiOptions, install: AiInstall, o: {
   script: string; range?: { lo: number; hi: number }; signal?: AbortSignal;
 }): Promise<number[]> {
@@ -25,9 +30,7 @@ export async function scoreV32Candidates(osuTexts: string[], opts: AiOptions, in
     const hi = o.range?.hi ?? opts.endTime;
     if (lo !== undefined) args.push('--start', String(Math.ceil(lo)));
     if (hi !== undefined && Number.isFinite(hi)) args.push('--end', String(Math.ceil(hi)));
-    for (const override of buildArgs(opts, work).slice(1)) {
-      if (CONDITION_ARGS.has(override.split('=', 1)[0])) args.push('--override', override);
-    }
+    for (const override of v32CriticOverrides(opts, work)) args.push('--override', override);
     const { stdout } = await execFileAsync(install.python, args, {
       env: { ...process.env, ...cpuThreadEnv(), MAPPERATORINATOR_DIR: resolve(install.dir), TOKENIZERS_PARALLELISM: 'false' },
       signal: o.signal, timeout: 15 * 60_000, maxBuffer: 1024 * 1024, windowsHide: true,

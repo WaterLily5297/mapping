@@ -22,10 +22,12 @@ class V32Critic(unittest.TestCase):
         sys.path.insert(0, str(mai))
         try:
             import torch
-            import inference  # noqa: F401 - register upstream Hydra configs
+            from inference import get_config
         except ImportError as exc:
             self.skipTest(f"Pinned upstream dependencies are unavailable: {exc}")
 
+        from osuT5.osuT5.event import Event, EventType
+        from osuT5.osuT5.inference import Processor
         from osuT5.osuT5.model.custom_transformers.configuration_varwhisper import VarWhisperConfig
         from osuT5.osuT5.utils.model_utils import get_tokenizer, _get_model
 
@@ -52,7 +54,9 @@ class V32Critic(unittest.TestCase):
                 candidates.append(chart)
 
             cli = argparse.Namespace(audio=wave_path, start=None, end=None, model="v32",
-                                     model_path=None, keys=4, difficulty=3.5, device="cpu", override=[])
+                                     model_path=None, keys=7, difficulty=3.5, device="cpu",
+                                     override=["keycount=4", "difficulty=6.25", "descriptors=['style/test']",
+                                               "mapper_id=1", "year=2021"])
             args = v32_score.inference_args(cli, mai)
             args.train.data.src_seq_len = 64
             args.train.data.tgt_seq_len = 256
@@ -73,6 +77,15 @@ class V32Critic(unittest.TestCase):
             finally:
                 os.chdir(cwd)
 
+            generation, _ = get_config(args)
+            self.assertIsNone(generation.negative_descriptors)
+            tokens = Processor(args, model, tokenizer).get_class_vector(generation, 700).flatten().tolist()
+            self.assertIn(tokenizer.encode_diff(6.25), tokens)
+            self.assertIn(tokenizer.encode(Event(EventType.MANIA_KEYCOUNT, 4)), tokens)
+            self.assertIn(tokenizer.encode_descriptor_name("style/test"), tokens)
+            self.assertIn(tokenizer.encode_mapper_id(1), tokens)
+            self.assertIn(tokenizer.encode_year(2021), tokens)
+
             first, second = v32_score.score_candidates(args, candidates, model=model, tokenizer=tokenizer,
                                                        start=120, end=560)
             for result in (first, second):
@@ -80,8 +93,10 @@ class V32Critic(unittest.TestCase):
                 types = result["by_type"]
                 self.assertEqual(sorted(row["tokens"] for row in types.values()), [1, 1, 1, 3])
                 self.assertGreater(result["mean_surprisal"], 0)
+                self.assertGreater(result["median_surprisal"], 0)
                 self.assertGreater(result["mean_relative_surprisal"], 0)
                 self.assertTrue(math.isfinite(result["mean_surprisal"]))
+                self.assertTrue(math.isfinite(result["median_surprisal"]))
                 self.assertTrue(math.isfinite(result["mean_relative_surprisal"]))
                 self.assertAlmostEqual(
                     result["mean_surprisal"],

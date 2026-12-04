@@ -13,6 +13,7 @@
  * Works for any key count; the hands follow analysis/patterns.ts handOf (an odd key count's middle
  * column belongs to neither hand).
  */
+import { RANKED_SHAPE_MIX, SHAPE_STAR_BINS } from './shapedefaults';
 import { type Beatmap, getKeys } from '../core/beatmap';
 import { redLineAt } from '../core/timing';
 import { handOf } from './patterns';
@@ -219,4 +220,43 @@ export function shapeMixOf(share: Record<Shape, number>): ShapeMix {
   const v = MIX_SHAPES.map((s) => (share[s] ?? 0) + (s === 'chordjack' ? share.jack ?? 0 : 0));
   const t = v.reduce((a, b) => a + b, 0) || 1;
   return Object.fromEntries(MIX_SHAPES.map((s, i) => [s, v[i] / t])) as ShapeMix;
+}
+
+export interface ShapeDefault {
+  mix: ShapeMix;
+  /** the key count and star range the numbers come from */
+  fromKeys: number;
+  range: string;
+  /** true when no ranked charts of this key count were measured (nearest key count used) */
+  transferred: boolean;
+}
+
+const rangeName = (b: number) => (b + 1 < SHAPE_STAR_BINS.length ? `${SHAPE_STAR_BINS[b]}–${SHAPE_STAR_BINS[b + 1]}★` : `${SHAPE_STAR_BINS[b]}★+`);
+
+/** ranked charts' shape mix for these keys and stars (nearest key count and star range with data) */
+export function rankedShapeDefault(keys: number, stars: number): ShapeDefault | null {
+  const rows = Object.keys(RANKED_SHAPE_MIX).map((k) => k.split('|').map(Number));
+  if (!rows.length) return null;
+  let want = 0;
+  for (let i = 0; i < SHAPE_STAR_BINS.length; i++) if (stars >= SHAPE_STAR_BINS[i]) want = i;
+  const haveKeys = [...new Set(rows.map((r) => r[0]))];
+  // the nearest key count; of two equally near, the one with data at these stars, then the wider one
+  const hasBin = (k: number) => rows.some((r) => r[0] === k && r[1] === want);
+  const k = [...haveKeys].sort((a, b) => Math.abs(a - keys) - Math.abs(b - keys) || Number(hasBin(b)) - Number(hasBin(a)) || b - a)[0];
+  const b = rows.filter((r) => r[0] === k).map((r) => r[1]).sort((x, y) => Math.abs(x - want) - Math.abs(y - want) || y - x)[0];
+  const v = RANKED_SHAPE_MIX[`${k}|${b}`];
+  return { mix: Object.fromEntries(MIX_SHAPES.map((s, i) => [s, v[i]])) as ShapeMix, fromKeys: k, range: rangeName(b), transferred: k !== keys };
+}
+
+/** a mix as shares summing to 1 */
+export function normalizeMix(m: Partial<ShapeMix>): ShapeMix {
+  const t = MIX_SHAPES.reduce((s, k) => s + Math.max(0, m[k] ?? 0), 0) || 1;
+  return Object.fromEntries(MIX_SHAPES.map((k) => [k, Math.max(0, m[k] ?? 0) / t])) as ShapeMix;
+}
+
+/** Total variation from a normalized target. A chart with no classified shapes has no mix. */
+export function shapeMixDistance(map: Beatmap, target: ShapeMix): number | undefined {
+  const mix = shapeMixOf(analyzeShapes(map).share);
+  if (!MIX_SHAPES.some((k) => mix[k] > 0)) return undefined;
+  return MIX_SHAPES.reduce((sum, k) => sum + Math.abs(mix[k] - target[k]), 0) / 2;
 }

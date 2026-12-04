@@ -7,6 +7,7 @@ import { scoreInverseAudioFit } from '../automap/inverseaudio';
 import { chartQuality } from '../automap/quality';
 import { starRating } from '../analysis/difficulty';
 import { analyzeKinematics } from '../analysis/kinematics';
+import { MIX_SHAPES, normalizeMix, rankedShapeDefault, shapeMixDistance, type ShapeMix } from '../analysis/shapes';
 import type { AiOptions, AiJob } from './mapperatorinator';
 import type { AiPostOptions, SelectPenalties } from './postprocess';
 
@@ -23,7 +24,8 @@ export const SELECT_PENALTY_WEIGHTS = {
   motifBars: 1,
   loopBars: 1,
   w_lm: 1,
-} as const satisfies Record<keyof SelectPenalties | 'w_lm', number>;
+  w_shape: 1,
+} as const satisfies Record<keyof SelectPenalties | 'w_lm' | 'w_shape', number>;
 
 function scorePenalties(penalties: SelectPenalties, notes: number): number {
   const keys = Object.keys(penalties) as (keyof SelectPenalties)[];
@@ -46,6 +48,10 @@ export async function aiBestOf<P extends { map: Beatmap; penalties?: SelectPenal
   mode?: AiPostOptions['mode'];
   /** In select mode, score all original candidate texts together by mean relative surprisal. */
   critic?: (osuTexts: string[]) => Promise<number[]>;
+  /** In select mode, compare the shape mix to the ranked mix for the target stars. */
+  shapeDistance?: boolean;
+  /** An explicit shape mix enables distance scoring with this target instead. */
+  shapeMix?: Partial<ShapeMix>;
   log?: (line: string) => void; cancelled?: () => boolean;
   maxIterations?: number; maxMs?: number;
   /** Advanced Settings: an extra score added to each candidate's (0 … 1, the user's criteria) */
@@ -57,6 +63,25 @@ export async function aiBestOf<P extends { map: Beatmap; penalties?: SelectPenal
 }): Promise<{ best: P; scores: number[]; picked: number; all: P[] }> {
   const log = o.log ?? (() => {});
   const select = o.mode === 'select';
+  let shapeTarget: ShapeMix | undefined;
+  if (select && o.shapeMix != null) {
+    const entries = Object.entries(o.shapeMix);
+    const total = entries.reduce((sum, [, weight]) => sum + weight, 0);
+    if (!Number.isFinite(total) || total <= 0 || entries.some(([key, weight]) =>
+      !(MIX_SHAPES as readonly string[]).includes(key) || !Number.isFinite(weight) || weight < 0)) {
+      throw new Error('Shape mix requires known shapes with finite, nonnegative weights and a positive total.');
+    }
+    shapeTarget = normalizeMix(o.shapeMix);
+    log('shape target: requested mix');
+  } else if (select && o.shapeDistance) {
+    const ranked = rankedShapeDefault(opts.keys, targetStars);
+    if (ranked) {
+      shapeTarget = normalizeMix(ranked.mix);
+      log(`${ranked.transferred ? 'warning: ' : ''}shape target: ranked ${ranked.fromKeys}K ${ranked.range} for ${targetStars.toFixed(2)}★`);
+    } else {
+      log('warning: no ranked shape mix available');
+    }
+  }
   const limit = o.maxIterations ?? MAX_AI_CANDIDATES;
   if (select && (!Number.isSafeInteger(n) || n < 1 || n > limit)) {
     throw new Error(`Select mode requires a candidate count between 1 and ${limit} (received ${n}).`);
@@ -70,9 +95,14 @@ export async function aiBestOf<P extends { map: Beatmap; penalties?: SelectPenal
   const onsets = an ? detectOnsets(an, 0.6) : undefined;
   const guard = new LoopGuard({ maxIterations: cap, maxMs: o.maxMs ?? 15 * 60_000 });
   const critic = select ? o.critic : undefined;
-  const texts: string[] = [], breakdowns: string[] = [];
+  const texts: string[] = [];
+  const breakdowns: { quality: number; penalty: number; shape: number | undefined; extras: string }[] = [];
   let best: P | undefined, picked = 0;
   const scores: number[] = [], all: P[] = [];
+  const logSelectScore = (k: number, { quality, penalty, shape, extras }: typeof breakdowns[number], lm?: number) => {
+    const shapeTerm = shape?.toFixed(3) ?? (o.shapeDistance || o.shapeMix ? 'n/a' : 'off');
+    log(`candidate ${k + 1}/${cap}: score ${scores[k].toFixed(2)} (chartQuality ${quality.toFixed(3)} / penalty ${penalty.toFixed(3)} / surprisal ${lm?.toFixed(3) ?? 'off'} / shape distance ${shapeTerm}, ${extras})`);
+  };
   for (let k = 0; k < cap; k++) {
     if (o.cancelled?.()) throw new Error('cancelled');
     if (!guard.step()) {
@@ -91,15 +121,20 @@ export async function aiBestOf<P extends { map: Beatmap; penalties?: SelectPenal
     const extra = o.extraScore ? o.extraScore(p) : 0;
     const invBonus = o.audioProfile ? 0.006 * scoreInverseAudioFit(p.map, o.audioProfile, o.range).score : 0;
     const penalty = p.penalties ? scorePenalties(p.penalties, p.map.notes.length) : 0;
-    const q = cq + 0.01 * kin.kinematicsScore + 0.004 * kin.flowScore + invBonus + extra - penalty;
+    const shape = shapeTarget ? shapeMixDistance(p.map, shapeTarget) : undefined;
+    const q = cq + 0.01 * kin.kinematicsScore + 0.004 * kin.flowScore + invBonus + extra - penalty
+      - SELECT_PENALTY_WEIGHTS.w_shape * (shape ?? 0);
     scores.push(q);
     all.push(p);
-    const breakdown = `${select ? 'chartQuality' : 'quality'} ${cq.toFixed(select ? 3 : 2)}${p.penalties ? `, penalty ${penalty.toFixed(3)}` : ''}, kin ${kin.kinematicsScore.toFixed(1)}, flow ${kin.flowScore.toFixed(1)}${o.extraScore ? `, advanced ${extra.toFixed(2)}` : ''}`;
+    const extras = `kin ${kin.kinematicsScore.toFixed(1)}, flow ${kin.flowScore.toFixed(1)}${o.extraScore ? `, advanced ${extra.toFixed(2)}` : ''}`;
+    const breakdown = { quality: cq, penalty, shape, extras };
     if (critic) {
       texts.push(res.osuText);
       breakdowns.push(breakdown);
+    } else if (select) {
+      logSelectScore(k, breakdown);
     } else {
-      log(`candidate ${k + 1}/${cap}: score ${q.toFixed(2)} (${breakdown})`);
+      log(`candidate ${k + 1}/${cap}: score ${q.toFixed(2)} (quality ${cq.toFixed(2)}${p.penalties ? `, penalty ${penalty.toFixed(3)}` : ''}, ${extras})`);
     }
     if (!best || q > scores[picked]) { best = p; picked = k; }
   }
@@ -116,7 +151,7 @@ export async function aiBestOf<P extends { map: Beatmap; penalties?: SelectPenal
     for (let k = 0; k < all.length; k++) {
       const lmPenalty = SELECT_PENALTY_WEIGHTS.w_lm * surprisal[k];
       scores[k] -= lmPenalty;
-      log(`candidate ${k + 1}/${cap}: score ${scores[k].toFixed(2)} (${breakdowns[k]}, V32 critic penalty ${lmPenalty.toFixed(3)})`);
+      logSelectScore(k, breakdowns[k], lmPenalty);
       if (scores[k] > scores[picked]) picked = k;
     }
     best = all[picked];

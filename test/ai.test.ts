@@ -3,6 +3,7 @@ import { buildArgs, hq, findAiInstall, AI_DECODING } from '../src/ai/mapperatori
 import { toModelDescriptors, MANIA_DESCRIPTORS } from '../src/ai/descriptors';
 import { postprocessAiMap } from '../src/ai/postprocess';
 import { aiBestOf } from '../src/ai/bestof';
+import { v32CriticOverrides } from '../src/ai/v32critic';
 import { MAPPERS, referenceMappers, mapperFit } from '../src/ai/mappers';
 import { createBeatmap, makeNote, sortNotes, writeOsu, getKeys } from '../src/core/beatmap';
 import { analyze } from '../src/automap/analysis';
@@ -48,6 +49,22 @@ describe('Mapperatorinator bridge', () => {
     expect(a).toContain(`top_p=${AI_DECODING.topP}`);
     const custom = buildArgs({ audioPath: '/tmp/a.mp3', keys: 7, temperature: 0.65, topP: 0.9, timeshiftBias: -0.2 }, '/tmp/out');
     expect(custom).toEqual(expect.arrayContaining(['temperature=0.65', 'top_p=0.9', 'timeshift_bias=-0.2']));
+  });
+
+  it('passes the generation conditions to the critic without adding negative tags', () => {
+    const opts = {
+      audioPath: 'song.mp3', keys: 7, stars: 6.25, mapperId: 42, year: 2021,
+      descriptors: ['style/jumpstream', 'style/LN mixed'], cfgScale: 1.5,
+    };
+    const expected = ['keycount=7', 'difficulty=6.25', 'mapper_id=42', 'year=2021', 'cfg_scale=1.5',
+      "descriptors=['style/jumpstream','style/LN mixed ']"];
+    const generation = buildArgs(opts, '/unused');
+    const critic = v32CriticOverrides(opts, '/unused');
+    expect(generation).toEqual(expect.arrayContaining(expected));
+    expect(critic).toEqual(expect.arrayContaining(expected));
+    expect(critic.some((arg) => arg.startsWith('negative_descriptors='))).toBe(false);
+    expect(v32CriticOverrides({ ...opts, negativeDescriptors: ['style/chordjack'] }, '/unused'))
+      .toContain("negative_descriptors=['style/chordjack']");
   });
 
   it('picks reference mappers the model knows, fitting keys and stars', () => {
