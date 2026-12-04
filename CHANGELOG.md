@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **AI charts keep their chords again.** 1.14 added a post-processing step that copied each bar's chord sizes from an earlier bar whose audio "looked alike". The audio profile it compared is coarser than a bar (one value per 0.6–1.4 s), so nearly every bar matched: on a 4K Chordjack chart 364 of 380 bars matched, 1,576 of 4,359 notes were removed and the chart fell from 7.32★ to 3.98★, and the result card did not list the step (the CLI even reported the notes as "overlapping"). The step is now off by default and shown in the post-process trace; turn it on with `--same-audio-counts` (CLI) or `sameAudioCounts: true` (API). The overlap count now counts only overlaps.
+- **Compare releases on one chart.** `npx tsx scripts/bench/release-compare.ts CHART.osu|.osz SONG.mp3 --refs v1.13.0,v1.14.0,HEAD` runs each release's AI post-processing on the same chart and song and prints notes, chord sizes, stars, loops and the steps that changed notes. No GPU needed.
+
 ## 1.15.0 — 2026-12-04
 
 - **Train tab: datasets and LoRAs from the app.** A new **Train** view builds a dataset from your own maps (`maniamap lora-dataset`, with key filters, tags, key-conversion and LN copies, the quality gate and dry runs) and trains a style LoRA for the default V32 model (`maniamap lora-train`: preset, steps, batch, grad-acc, rank, learning rate, save-every, precision, resume). Jobs run on your computer with live output; Stop works like Ctrl+C (the latest LoRA checkpoint stays usable). Finished LoRAs appear in Generate's LoRA list. An optional panel runs the V33 experiment's `experiments/v33/run_all.sh` from a checkout you name and shows its steps, audit, teacher-forcing diagnostics, dev curves with the selected step, and the generation comparison. Values are passed exactly as typed (empty = the command's default); values that look wrong, a changed regression limit after dev results exist, and `FINAL=1` must be confirmed but are never changed. `src/train/`, `src/ui/trainpanel.ts`, `/api/train/*`.

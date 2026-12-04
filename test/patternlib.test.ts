@@ -224,6 +224,7 @@ describe('Pattern Reference Library (1K–18K)', () => {
       'fixOverlaps',
       'breakFastJacks',
       'calmCeilingTrim',
+      'sameAudioCounts',
       'harmonicLnTails',
       'alignLnReleases',
       'motifSymmetry',

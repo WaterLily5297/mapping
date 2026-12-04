@@ -37,6 +37,13 @@ export interface AiPostOptions {
   range?: { lo: number; hi: number };
   /** vary bars that only loop a pattern played twice already (default true; see automap/repetition.ts) */
   varyLoops?: boolean;
+  /**
+   * copy row note counts (chord sizes) between bars whose audio looks alike (default false).
+   * Off by default since 1.15.1: the audio profile is coarser than a bar (one bin per 0.6-1.4 s), so
+   * almost every bar "matched" an early one and V32's chords were trimmed to that bar's (a 7.3★ 4K
+   * chart lost 36% of its notes and fell to 4.0★). See scripts/bench/release-compare.ts.
+   */
+  sameAudioCounts?: boolean;
   seed?: number;
 }
 
@@ -174,13 +181,25 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
       detail: o.respectCeiling === false ? 'disabled (allow overmapping)' : 'no audio profile',
     });
   }
-  // Silently align row note counts / chord sizes across acoustically identical bars while keeping
+  // Opt-in: align row note counts / chord sizes across acoustically identical bars while keeping
   // column arrangements free and varied (same audio -> consistent chord count, varied form).
-  if (o.audioProfile && o.engine !== 'mug' && map.notes.length >= 24) {
-    map = harmonizeSameAudioNoteCounts(map, o.audioProfile, {
+  if (o.sameAudioCounts === true && o.audioProfile && o.engine !== 'mug' && map.notes.length >= 24) {
+    const h = harmonizeSameAudioNoteCounts(map, o.audioProfile, {
       range: o.range,
       jackMs: limits(o.stars ?? 4, o.keys).jackMs,
-    }).map;
+    });
+    map = h.map;
+    const changed = h.report.notesAdded + h.report.notesTrimmed;
+    trace.push({
+      step: 'sameAudioCounts',
+      status: changed > 0 ? 'applied' : 'skipped',
+      changed,
+      detail: changed > 0
+        ? `matched chord sizes in ${h.report.barsAdjusted} bar(s): +${h.report.notesAdded} / -${h.report.notesTrimmed} note(s)`
+        : 'no bar needed a change',
+    });
+  } else {
+    trace.push({ step: 'sameAudioCounts', status: 'skipped', changed: 0, detail: o.sameAudioCounts === true ? 'no audio profile' : 'off (default)' });
   }
   // Sustain-aware LN tail trimming: trim LNs whose tails stretch past a steep harmonic decay into silence
   // (skipped when dense/inverse LN coverage was explicitly requested).
@@ -304,7 +323,7 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
   const styleCheck = checkStyle(map, o.requestedTags);
   return {
     map,
-    removedOverlaps: before - map.notes.length,
+    removedOverlaps: overlapDelta,
     errors: validate(map).filter((i) => i.severity === 'error').length,
     styleCheck,
     lnReleasesAligned,
