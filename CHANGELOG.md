@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.16.0 — 2026-12-04
+
+Charts made with the default settings are the same as in 1.15.1; everything below is opt-in or outside the app.
+
+- **V33 experiment fixes (separate from the app).** The truncated-window flag counts typed context markers once (#54), failed and not-run generations stay in the metric means instead of being dropped (#55), every planned diagnostic run is kept in the case files (#56), and the pinned V32 snapshot's `gamemode=3` folder is loaded directly (#57).
+- **Mania-only V32 experiment (separate from the app).** `experiments/mania-only/` compares V32 as maniamap runs it with V32 that never samples osu!standard, taiko or catch tokens (`mania-only-vocab.patch`, an opt-in upstream flag) and with V32 that loads only the mania checkpoint, also for timing. `run_compare.py` records time, GPU and RAM peaks, note counts and reproducibility per arm. Nothing has been measured on a real GPU yet; see `experiments/mania-only/README.md`.
+
 ## 1.15.1 — 2026-12-04
 
 - **AI charts keep their chords again.** 1.14 added a post-processing step that copied each bar's chord sizes from an earlier bar whose audio "looked alike". The audio profile it compared is coarser than a bar (one value per 0.6–1.4 s), so nearly every bar matched: on a 4K Chordjack chart 364 of 380 bars matched, 1,576 of 4,359 notes were removed and the chart fell from 7.32★ to 3.98★, and the result card did not list the step (the CLI even reported the notes as "overlapping"). The step is now off by default and shown in the post-process trace; turn it on with `--same-audio-counts` (CLI) or `sameAudioCounts: true` (API). The overlap count now counts only overlaps.
