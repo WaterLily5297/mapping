@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.15.0 — 2026-12-04
 
 - **Train tab: datasets and LoRAs from the app.** A new **Train** view builds a dataset from your own maps (`maniamap lora-dataset`, with key filters, tags, key-conversion and LN copies, the quality gate and dry runs) and trains a style LoRA for the default V32 model (`maniamap lora-train`: preset, steps, batch, grad-acc, rank, learning rate, save-every, precision, resume). Jobs run on your computer with live output; Stop works like Ctrl+C (the latest LoRA checkpoint stays usable). Finished LoRAs appear in Generate's LoRA list. An optional panel runs the V33 experiment's `experiments/v33/run_all.sh` from a checkout you name and shows its steps, audit, teacher-forcing diagnostics, dev curves with the selected step, and the generation comparison. Values are passed exactly as typed (empty = the command's default); values that look wrong, a changed regression limit after dev results exist, and `FINAL=1` must be confirmed but are never changed. `src/train/`, `src/ui/trainpanel.ts`, `/api/train/*`.
+- **The Reference view scrolls.** Everything below the first screen of the Pattern Reference Library is reachable again, the inspector stays pinned with its own scroll, and the view tabs and the editor's workspace bar stay on screen in narrow windows.
 
 ## 1.14.0
 
