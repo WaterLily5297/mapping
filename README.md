@@ -71,6 +71,10 @@ Under WSL, use this Windows version instead of the Linux one.
 
 Please say that a map was AI-generated when you share it.
 
+## Teach the AI your style
+
+Open the **Train** tab. **1 · Dataset** collects your own osu!mania maps (folders or `.osz`, each with its audio) into a dataset; **2 · Style LoRA** trains a LoRA for the V32 model from it on your computer (an NVIDIA GPU is much faster). The finished LoRA appears in Generate's LoRA list. Every value is used exactly as typed; empty fields use the defaults of `maniamap lora-dataset` / `lora-train`, and the exact command is shown so you can also run it in a terminal.
+
 ## Command line
 
 ```bash
