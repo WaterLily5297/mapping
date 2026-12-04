@@ -30,12 +30,14 @@ Implemented and tested with synthetic data and a random 1-layer model only:
 - **Generation comparison:** raw, delivered (maniamap `postprocessAiMap`), adapters, human skeleton, shared V32 skeleton and the ablation, with metrics and a bootstrap over songs.
 
 - **V33 arranger** (branch `v33-arranger-model`): V32's audio encoder plus a bidirectional note encoder and a causal column decoder, both initialised from V32 decoder layers, with a hard LN/chord legality mask. Training with dev selection and resume, the random-init ablation, inference and comparison methods are wired into `run_all.sh` step 5b. See `DESIGN.md`.
+- **Stage 1** (same branch): V32 trained on layout-free voice-slot charts (`lib/slots.py`, `data/make_slot_split.py`) and decoded under the slot policy (`run/generate_skeleton.py`), then arranged by the arranger; a 2×2 of {V32, Stage 1} skeleton × {V32, arranger} columns in `run_all.sh` step 5c/6.
+- **Owner's GPU:** RTX 5060, 8 GB (needs a CUDA 12.8+ PyTorch build). Suggested settings are in RUNBOOK "8 GB GPUs".
 
 Not done:
 
 - any real-data run
 - any trained adapter or arranger
-- Stage 1 skeleton generator, song-level memory, preference tuning (DESIGN.md "Not done yet")
+- beat-relative time tokens, a full fine-tune option, song-level memory, preference tuning (DESIGN.md "Not done yet")
 - human evaluation (pending)
 
 The current conclusion is to keep V32.

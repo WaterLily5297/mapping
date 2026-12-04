@@ -11,6 +11,7 @@
 #   EVAL_EVERY [50]  REGRESSION_LIMIT [0.05, proposed; fix it before the run]  KEYS [4,7]
 #   PER_KEYS [8 songs per key count]  SEEDS [1,2,3]  BATCH [4]  GRAD_ACC [8]  PRECISION [bf16]
 #   FINAL [0; 1 also runs the held-out final comparison, only once every choice is fixed]
+#   ARRANGER_STEPS [3000]  ARRANGER_ABLATION [1]  STAGE1 [1: train and compare the Stage 1 skeleton model]
 #
 # Each finished step leaves $W/.done/<step>; re-running skips it, and an interrupted
 # training arm resumes from its last checkpoint (the runner refuses a changed setup).
@@ -189,6 +190,18 @@ arranger_run() {  # name, then options
 arranger_run arranger --init v32
 [ "$ARRANGER_ABLATION" = 1 ] && arranger_run arranger-randinit --init random
 
+# 5c. Stage 1: V32 learns rhythm and polyphony on voice-slot charts (lib/slots.py, DESIGN.md)
+STAGE1=${STAGE1:-1}
+if [ "$STAGE1" = 1 ]; then
+  for s in train dev; do
+    [ -e "$W/slot/$s/slot_report.json" ] || python3 "$V33/data/make_slot_split.py" "$W/audit/splits/$s" "$W/slot/$s" \
+      | tee "$W/logs/slot-$s.txt"
+  done
+  # the same runner and settings as the other arms; the later --train/--dev override the real splits.
+  # --no-flip: mirroring would turn slot 0 into the highest column
+  train_arm stage1 --train "$W/slot/train" --dev "$W/slot/dev" --objective full --lora-scope all --no-flip
+fi
+
 # 6. generation comparison -----------------------------------------------------------
 gen() {  # split
   local split=$1
@@ -214,11 +227,16 @@ for run in ("arranger", "arranger-randinit"):
         sel = json.loads(p.read_text())
         print(f"  {run}: selected step {sel['selected_step']} ({sel['rule']})")
         cfg["arrangers"][run] = sel["selected_checkpoint"]
+p = runs / "stage1" / "selection.json"
+if p.exists():
+    sel = json.loads(p.read_text())
+    print(f"  stage1: selected step {sel['selected_step']} ({sel['rule']})")
+    cfg["stage1"] = {"stage1": sel["selected_adapter"]}  # None: step 0, V32 under the slot policy
 cfg_path.write_text(json.dumps(cfg, indent=1))
 EOF
   [ "$TINY" = 1 ] && python3 -c "import json,sys; p=sys.argv[1]; c=json.load(open(p)); c['tiny_metadata_dir']=sys.argv[2]; json.dump(c, open(p,'w'), indent=1)" \
     "$W/diag-$split.json" "$W/audit/splits/dev"
-  local only=(); [ "$TINY" = 1 ] && only=(--only skel-human,metrics --tiny-random-model)
+  local only=(); [ "$TINY" = 1 ] && only=(--only skel-human,stage1,metrics --tiny-random-model)
   (cd "$REPO" && "$PY" "$V33/run/diagnostic_set.py" --config "$W/diag-$split.json" --out "$W/gen-$split" "${only[@]}") \
     2>&1 | tee "$W/logs/gen-$split.txt"
   python3 "$V33/eval/sections.py" --gen "$W/gen-$split" | tee -a "$W/logs/gen-$split.txt"
@@ -231,6 +249,7 @@ if [ "$FINAL" = 1 ]; then gen final; else log "final split not run (FINAL=1 runs
 if [ "$TINY" != 1 ] && [ ! -d "$W/blind-dev" ]; then
   methods=v32_raw,v32_delivered,skel_raw_v32
   [ -d "$W/gen-dev/skel_raw_arranger" ] && methods="$methods,skel_raw_arranger"
+  [ -d "$W/gen-dev/v33_stage1_arranger" ] && methods="$methods,v33_stage1_arranger"
   for run in full-dec arr-dec; do [ -d "$W/gen-dev/adapter-$run" ] && methods="$methods,adapter_$run"; done
   python3 "$V33/eval/blind_review.py" --gen "$W/gen-dev" --out "$W/blind-dev" --methods "$methods" --include-human --osz \
     || log "blind kit not built (see output above)"
@@ -239,6 +258,6 @@ log "7/7 packing results"
 (cd "$W" && tar czf v33-results.tgz --ignore-failed-read settings.json logs/gpu.txt logs/env.txt \
    $(ls base/base_manifest.json audit/audit.json audit/split.json 2>/dev/null) tf \
    $(ls runs/*/run_manifest.json runs/*/init_report.json runs/*/trainable_parameters.json runs/*/dev_history.jsonl runs/*/selection.json runs/*/resources.json 2>/dev/null) \
-   $(ls gen-*/metrics.json gen-*/runs.jsonl gen-*/sections.json gen-*/sections.md 2>/dev/null)) 2>/dev/null || true
+   $(ls slot/*/slot_report.json gen-*/metrics.json gen-*/runs.jsonl gen-*/sections.json gen-*/sections.md 2>/dev/null)) 2>/dev/null || true
 log "done: $W/v33-results.tgz (send this back). Generated .osu files stay in $W/gen-*/."
 log "blind review: give $W/blind-dev/ to players (it contains audio: keep it private); keep $W/blind-dev.key.json away from them"

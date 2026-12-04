@@ -188,6 +188,21 @@ $PY $REPO/experiments/v33/run/train_arranger.py $A --run $W/runs/arranger-randin
 diagnostic config under `"arrangers"` (run_all.sh does this) to get the
 `skel_human_arranger*` and `skel_raw_arranger*` methods in step 6.
 
+### 5c. Stage 1: rhythm and polyphony without layout (see DESIGN.md)
+
+```bash
+python3 $REPO/experiments/v33/data/make_slot_split.py $W/audit/splits/train $W/slot/train
+python3 $REPO/experiments/v33/data/make_slot_split.py $W/audit/splits/dev   $W/slot/dev
+$PY $T train $C --run $W/runs/stage1 --train $W/slot/train --dev $W/slot/dev \
+   --objective full --lora-scope all --no-flip
+```
+
+(`--train`/`--dev` after `$C` replace the real splits.) In step 6 add
+`"stage1": {"stage1": "<selected_adapter from runs/stage1/selection.json, or null>"}` to
+the diagnostic config (run_all.sh does this). That adds `stage1_stage1/` (the Stage 1
+outputs) and the methods `skel_stage1_v32` and `v33_stage1_<arranger>`, which complete the
+2×2 comparison with `v32_raw` and `skel_raw_<arranger>`. `STAGE1=0` skips this step.
+
 ## 6. Generation comparison (raw, delivered, skeleton, adapters)
 
 ```bash

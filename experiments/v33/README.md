@@ -56,6 +56,8 @@ claims of trained weights, verified quality or a changed default model.
 - `model/arranger.py`, `model/arranger_data.py`, `model/arranger_run.py`: the V33 arranger,
   a column model built from V32's encoder and decoder layers (see `DESIGN.md`).
 - `run/train_arranger.py`, `run/arrange_model.py`: train the arranger; arrange a skeleton with it.
+- `lib/slots.py`, `data/make_slot_split.py`, `run/generate_skeleton.py`: Stage 1, V32 trained on
+  layout-free voice-slot charts and decoded under the slot policy (see `DESIGN.md`).
 - `tests/`: stdlib, PyTorch and optional upstream wiring tests.
 - `CONTRIBUTION_PLAN.md`: the original plan; `REPORT.md`: findings and status;
   `RUNBOOK.md`: exact local commands; `run_all.sh`: all of them in one resumable command;

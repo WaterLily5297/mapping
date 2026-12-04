@@ -120,6 +120,8 @@ Every step, with exact commands, is in [RUNBOOK.md](RUNBOOK.md). Each run record
 | V33 arranger, V32 init: shared V32 skeleton (DESIGN.md) | not run | not run | — | not run | | = skeleton | not run | |
 | V33 arranger, V32 init: human skeleton (diagnosis only) | not run | — | — | not run | | = skeleton | not run | |
 | V33 arranger, random init (ablation) | not run | not run | — | not run | | = skeleton | not run | |
+| Stage 1 skeleton + V32 columns | not run | not run | — | not run | | = skeleton | not run | |
+| Stage 1 skeleton + arranger columns (full two-stage V33) | not run | not run | — | not run | | = skeleton | not run | |
 
 Per-song results with seed averages and bootstrap intervals over songs will come
 from `diagnostic_set.py` → `metrics.json`.
@@ -175,6 +177,12 @@ owner's machine. They are not committed.
   - an arranger layer computes the same function as upstream's `VarWhisperDecoderLayer` with copied weights (atol 1e-4)
   - with a random 1-layer V32: training, selection, resume refused after a changed init, and 458 of 458 notes arranged with 0 violations
   - `run_all.sh TINY=1` passed end to end with both arranger arms
+- **Stage 1** (`tests/test_slots.py`, stdlib; wiring test with upstream):
+  - slot charts keep the skeleton, replay cleanly, and are identical for a chart, its mirror and a column permutation
+  - every head takes the lowest legal column
+  - the decoding policy never bans a token of a slot chart (the data rule and the decoding rule agree), and bans heads in held slots, releases of free slots, zero-length holds and layout choices
+  - free generation through upstream's loop (random 1-layer model with a scripted token walk): 88 notes, 34 holds, 0 violations with the policy; 7 violations without it
+  - `run_all.sh TINY=1` passed with Stage 1 training (`--no-flip`, slot splits) and the two-stage methods
 
 ## 9. Limits and open risks
 

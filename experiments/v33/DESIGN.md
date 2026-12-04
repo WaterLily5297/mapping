@@ -1,6 +1,6 @@
-# V33 arranger: a change to V32 itself
+# V33: changes to V32 itself (the arranger and Stage 1)
 
-Status: implemented and tested with synthetic charts and a random 1-layer V32 only.
+Status: the arranger and Stage 1 are implemented and tested with synthetic charts and a random 1-layer V32 only.
 Nothing has been trained on real data. No claim of improvement is made here.
 
 ## Why change the model
@@ -127,10 +127,74 @@ All on the same dev songs, through `run/diagnostic_set.py` and `eval/chart_metri
 the human chart is reported but is not the decision metric, because many arrangements
 are good. The decision uses the rules in REPORT.md §1 and the blind review.
 
+## Stage 1: the skeleton model (run_all.sh step 5c)
+
+The arranger fixes the column decision. Stage 1 changes what V32 itself is trained to
+generate: rhythm and polyphony, without layout.
+
+**Voice slots.** `lib/slots.py` rewrites every training chart so each head takes the
+lowest slot that is legal at its time. A slot is legal when it is not held by an active
+hold, not used by another head of the same chord, and not released at that instant.
+Slots are written where columns go, so the following all stay as they are:
+
+- V32's tokenizer, grammar and vocabulary
+- the pairing of a hold's end with its head (same column token)
+- the upstream training and inference code
+
+But a slot carries no layout. A chart, its mirror and any column permutation give the
+same slot chart (`tests/test_slots.py`). The column tokens become deterministic given
+the rhythm, so the training signal V32 gets is about when notes happen, how many there
+are at once, and how long they are held.
+
+**Data.** `data/make_slot_split.py` copies an audited split. It rewrites the `.osu`
+files, symlinks the audio, and keeps `metadata.parquet`, so star ratings stay those of
+the real charts. It never drops a chart silently.
+
+**Training.** This is the same supervised runner as the other arms (`train_v33.py
+--objective full --lora-scope all`) on the slot splits, with `--no-flip`, because
+mirroring would turn slot 0 into the highest column. Selection is by minimum dev CE on
+the slot dev split, and step 0 can win. On an 8 GB GPU this is LoRA (rank 64), not a full
+fine-tune. V32's own weights are never written.
+
+**Decoding.** `run/generate_skeleton.py` runs upstream's own inference loop with
+`SlotPolicy` as the last logits processor:
+
+- at a column step, only the lowest free slot (for a head) or a held slot (for its
+  sustain or release) is allowed
+- after a held slot, only a sustain or release is allowed
+- after a free slot, a sustain or release is not allowed
+- a hold cannot be released at the time it starts
+
+Holds that started before the prompt are recovered from upstream's decoded context.
+The policy and the data rule agree token by token: the policy never bans a token of any
+slot chart, which `tests/test_slots.py` checks. The output is a legal chart whose
+columns are slots. Only its skeleton is used.
+
+**The 2×2 comparison** on the same songs and seeds:
+
+| skeleton \ columns | V32 | arranger |
+|---|---|---|
+| V32 | `v32_raw` | `skel_raw_arranger` |
+| Stage 1 | `skel_stage1_v32` | `v33_stage1_arranger` (the full two-stage V33) |
+
+Rhythm effects (onset F1, density, hold statistics) are read along the rows. Column
+effects are read along the columns. `stage1_stage1/` holds the Stage 1 outputs
+themselves, which are not candidates because their columns are slots.
+
+Tested so far (CPU, random 1-layer V32, a scripted token walk for the random model):
+
+- the policy kept free generation legal: 88 notes, 34 holds, 0 violations
+- the same run without the policy had 7 violations
+- slot charts replay cleanly and are layout-free
+- `TINY=1 run_all.sh` passed with Stage 1 training and both two-stage methods
+
+None of this says anything about quality.
+
 ## Not done yet
 
-- Stage 1: fine-tuning V32 to emit only the rhythmic skeleton (time, type, LN length)
-  with a beat-relative representation, so that timing is learned without column tokens.
+- A beat-relative time representation. Stage 1 keeps V32's 10 ms time tokens plus its
+  SNAPPING tokens, so the vocabulary is unchanged.
+- A full fine-tune option for Stage 1, for GPUs with more memory than 8 GB.
 - Song-level memory: a summary of the whole song available to every window.
 - Preference tuning from blind-review ratings.
 

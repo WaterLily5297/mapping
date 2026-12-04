@@ -74,6 +74,29 @@ class UpstreamWiring(unittest.TestCase):
     def test_upstream_default_window(self):
         self.run_case("0.5", "0.4")
 
+    def test_stage1_generation_under_the_slot_policy(self):
+        """Free generation through upstream's loop (scripted tiny model): the slot policy keeps it legal."""
+        tmp = Path(tempfile.mkdtemp(prefix="v33-stage1-"))
+        ref = tmp / "ref.osu"
+        ref.write_text(osu(7, [note(0, 7, 1000)]))
+        write_clicks(tmp / "audio.wav", 40)
+        reports = {}
+        for name, extra in (("policy", []), ("ablation", ["--no-slot-policy"])):
+            cmd = [sys.executable, str(HERE.parent / "run" / "generate_skeleton.py"), "--mai-dir", MAI,
+                   "--audio", str(tmp / "audio.wav"), "--keys", "7", "--out", str(tmp / name), "--seed", "1",
+                   "--timing-reference", str(ref), "--tiny-random-model", *extra,
+                   "device=cpu", "precision=fp32", "lookback=0.2", "lookahead=0.7"]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+            reports[name] = json.loads((tmp / name / "report.json").read_text())
+            self.assertEqual(reports[name]["status"], "complete", r.stdout[-2000:] + r.stderr[-4000:])
+        rep = reports["policy"]
+        self.assertGreater(rep["holds"], 0)
+        self.assertTrue(rep["valid"], rep["replay"])
+        self.assertEqual(rep["fallbacks"], 0)
+        self.assertLess(rep["max_slot"], 7)
+        self.assertGreater(rep["policy_stats"]["forced_release_only"], 0)
+        self.assertEqual(reports["ablation"]["policy_stats"], {})
+
 
 if __name__ == "__main__":
     unittest.main()
