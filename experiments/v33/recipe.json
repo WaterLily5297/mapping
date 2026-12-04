@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "experiment": "maniamap-v33",
-  "status": "template",
-  "training_enabled": false,
+  "status": "experimental",
+  "training_enabled": true,
   "base_model": {
     "repository": "OliBomby/Mapperatorinator-v32",
     "revision": "74f22583400d259bf424819e11027c17933efe54",
@@ -23,7 +23,10 @@
     "non_column_events_locked": false
   },
   "initial_scope": {
-    "keys": [4, 7],
+    "keys": [
+      4,
+      7
+    ],
     "human_native_only": true,
     "layout_required": true,
     "ai_teacher": false,
@@ -41,13 +44,27 @@
     "include_untrained_baseline": true,
     "primary_metric": "dev_column_ce",
     "non_column_regression_limit": null,
-    "checkpoint_selector_implemented": false,
+    "checkpoint_selector_implemented": true,
     "final_set_used_for_selection": false
   },
   "integration": {
     "default_model": "v32",
     "v32_pipeline_modified": false,
     "v33_inference_enabled": false,
-    "upstream_trainer_connected": false
+    "upstream_trainer_connected": true,
+    "note": "experiment entrypoints only; maniamap's default model and pipeline are unchanged"
+  },
+  "entrypoints": {
+    "train": "run/train_v33.py",
+    "arrange": "run/skeleton_arrange.py",
+    "audit": "data/audit.py",
+    "diagnostics": "run/diagnostic_set.py",
+    "metrics": "eval/chart_metrics.py",
+    "pinned_base": "lib/pinned_base.py"
+  },
+  "hypothesis": {
+    "main": "B: fixed skeleton, learned column arrangement",
+    "auxiliary": "explicit LN/active-hold state",
+    "status": "provisional until the V32 diagnostics on real data are run"
   }
 }

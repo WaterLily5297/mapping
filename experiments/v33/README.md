@@ -1,59 +1,63 @@
-# maniamap V33 experiment template
+# maniamap V33 experiment
 
-**Status: template. V32 remains the working model.** This is a maniamap research
-template based on Mapperatorinator V32, not an upstream Mapperatorinator release.
-It contains no trained adapter or checkpoint, does not start training, and is not
-connected to the app, CLI AI generator, existing LoRA trainer, or postprocessor.
+**Status: experimental code, no trained candidate. V32 remains the working model.**
+This is a maniamap research experiment based on Mapperatorinator V32, not an
+upstream Mapperatorinator release. Nothing here changes maniamap's default model,
+its AI pipeline or V32's weights. No adapter has been trained and no improvement
+has been measured yet.
 
-The first proposed experiment asks whether additional supervision of column
-events can improve consecutive mania arrangements while retaining the other
-event predictions. Its success has not been measured on generated beatmaps.
-
-The intended next contribution is a change to V32-based generation logic:
-separate a supplied rhythmic skeleton from column assignment, with explicit
-layout and long-note state. The existing loss prototype is an experimental
-baseline for that work, not an implementation of the new task. See the
-[logic improvement and contribution plan](CONTRIBUTION_PLAN.md) for the
-hypotheses, comparisons, attribution and distinction from distillation.
+Main hypothesis (provisional, see [REPORT.md](REPORT.md)): separate the rhythmic
+skeleton (onsets, note types, LN durations) from column assignment, and give the
+decoder an explicit active-hold (LN) state. This is implemented as constrained
+decoding inside upstream's real inference loop. The training runner, data audit and
+generation comparison needed to test it are implemented as well. Real runs need a
+GPU, the V32 weights and paired audio, so they run on the owner's machine with the
+commands in [RUNBOOK.md](RUNBOOK.md).
 
 ## What is available
 
 | Component | State |
 | --- | --- |
-| Pinned base-model and upstream references | Recorded in `recipe.json`; not downloaded by the template |
-| Corpus, chart-provenance and evaluation formats | Templates; no verified training pairs included |
-| Column and column-plus-other-event loss | Isolated PyTorch prototype with offline tests |
-| Decoder attention target discovery | Isolated prototype; no PEFT injection performed |
-| Data collection and audio pairing | Planned |
-| Recording-level train/dev/final split | Planned |
-| Upstream trainer connection and resume checks | Planned |
-| Baseline, checkpoint selection and adapter export | Planned |
-| Free-generation comparison and blind review | Planned |
-| App integration and model selection | Planned; V32 stays selected |
+| Pinned base and upstream | `lib/pinned_base.py` downloads V32 at the recipe revision and records hashes (not run in the cloud: Hub blocked) |
+| Skeleton, LN/chord state machine, human replay | `lib/skeleton.py`, tested on hand-written 4K/7K/10K patterns |
+| Skeleton-constrained decoding in upstream inference | `lib/skeleton_decoding.py`, `run/skeleton_arrange.py`; end-to-end with a random tiny model only |
+| Corpus audit, recording/family grouping, split before windowing | `data/audit.py`, tested on synthetic audio and charts |
+| Training runner (dev split, per-category CE, selection, resume checks) | `run/train_v33.py`, tested with a random tiny model on synthetic data |
+| Column and column-plus-other-event loss | `lib/arrangement_objective.py`, wired into the runner |
+| Teacher-forcing diagnostics (audio shift/swap/silence, prefix, truncation) | `run/train_v33.py eval` |
+| Raw vs delivered vs skeleton vs adapter generation set | `run/make_diag_config.py`, `run/diagnostic_set.py`, `eval/deliver.ts`, `eval/chart_metrics.py` |
+| Real-data audit, V32 diagnostics, trained adapters, comparisons | **Not run** (see RUNBOOK.md) |
+| Blind review kit and scoring | `eval/blind_review.py`, `eval/sections.py`; tested on synthetic charts |
+| Human (blind) evaluation | **Pending** |
+| App integration and model selection | Not planned before results; V32 stays selected |
 
 `python experiments/v33/template.py status` reports this state without importing
-PyTorch, loading model weights, or changing any V32 setting. `validate` checks
-the configuration contract only. Neither command certifies a dataset or model.
-There is deliberately no `train` or `infer` command in this template.
+PyTorch or loading weights. `validate` checks the recipe contract only; it rejects
+claims of trained weights, verified quality or a changed default model.
 
 ## Layout
 
-- `recipe.json`: experiment identity, pinned base references, initial scope and
-  proposed evaluation policies. Numerical settings are trial values, not tuned
-  defaults. An unset regression threshold must be decided before training.
-- `data/corpus.template.json`: an empty corpus and unassigned splits.
-- `data/chart.example.json`: one explicitly unverified example of chart metadata.
-  It is not included in the corpus and does not refer to real training files.
-- `evaluation/result.template.json`: unfilled evaluation results. Unknown
-  results are `null`, not zero or a fabricated success.
-- `lib/arrangement_objective.py`: the isolated training-loss prototype.
-- `CONTRIBUTION_PLAN.md`: proposed V32 logic improvements and the evidence needed
-  to describe their contribution; none of its new generation mechanisms is wired in.
-- `template.py`: read-only status and template-contract validation.
-- `tests/`: configuration, mathematical loss, gradient and small adapter tests.
-- `proposals/multiaudio-dataset.patch`: an unapplied prerequisite proposal for
-  the existing dataset builder. It is retained for later review and is not
-  installed or applied by any command in this directory.
+- `recipe.json`: identity, pinned base, scope, split and selection policy, entry points.
+- `lib/skeleton.py`: column-free skeleton extraction, canonical chord ids, the
+  arrangement state machine (legality only, never preference) and replay.
+- `lib/skeleton_decoding.py`: window planning that mirrors upstream EOS/trim rules,
+  and the logits processor that forces the skeleton and restricts columns to legal ones.
+- `lib/arrangement_objective.py`: separately normalised column and other-event CE.
+- `lib/pinned_base.py`: fetch the pinned V32 snapshot.
+- `data/audit.py`: corpus audit and component-level split; writes per-split manifests.
+- `run/train_v33.py`: supervised LoRA runs and teacher-forcing diagnostics.
+- `run/skeleton_arrange.py`: arrange columns for a fixed skeleton with V32 (+ adapter).
+- `run/make_diag_config.py`, `run/diagnostic_set.py`: the fixed generation comparison.
+- `eval/deliver.ts`: maniamap's `postprocessAiMap` on raw output (the delivered path).
+- `eval/sections.py`: per-song time ranges where methods differ or break rules.
+- `eval/blind_review.py`: anonymous review kit, rating sheet, separate key and scoring.
+- `eval/chart_metrics.py`: completion, legality, onset/release alignment, skeleton
+  preservation, technique statistics, bootstrap over songs.
+- `tests/`: stdlib, PyTorch and optional upstream wiring tests.
+- `CONTRIBUTION_PLAN.md`: the original plan; `REPORT.md`: findings and status;
+  `RUNBOOK.md`: exact local commands; `run_all.sh`: all of them in one resumable command;
+  `HANDOFF.md`: how another assistant or person continues the work.
+- `proposals/multiaudio-dataset.patch`: an unapplied proposal for the dataset builder.
 
 ## Proposed model-level experiment
 
@@ -91,9 +95,9 @@ Important implementation contracts:
 7. Masking a loss does **not** lock timing, density or LN duration during free
    generation. Shared decoder parameters can change all of those predictions.
 
-The prototype exposes a forward-function factory, but nothing installs it into
-the current trainer. A future integration must patch the function actually
-used by the upstream training loop and keep evaluation semantics explicit.
+`run/train_v33.py` installs this objective into the function the upstream training
+loop actually calls (`train_utils.forward`), and reports plain per-category CE for
+every objective so they can be compared on the same numbers.
 
 ## Corpus contract
 
@@ -123,7 +127,8 @@ allowed augmentation happen after this assignment.
 several audio files under one original set ID. The pinned MMRS loader reads
 one audio file per training set; a future builder must create one correctly
 paired audio group per training set and retain the original ID as provenance.
-The proposed patch addresses this prerequisite but is not applied here.
+The proposed patch addresses this prerequisite but is not applied here;
+`data/audit.py` instead excludes charts whose audio differs from their set's.
 It retains some legacy metadata behavior, including a fallback for unknown
 ranked status. It is not a complete V33 importer; adoption must also preserve
 unknown values and implement the provenance contract above.
@@ -134,44 +139,12 @@ No missing audio is substituted with silence or another song.
 
 ## Implementation stages
 
-### 1. Data preparation
-
-Implement actual file/provenance validation and audio pairing. Build stable
-recording/family groups and train/dev/final manifests, recording admitted and
-rejected counts. The current contract checker does not implement these steps.
-
-### 2. Training connection
-
-Connect the decoder LoRA targets and the selected objective to a pinned upstream
-installation. Verify tokenizer identity and parameter scope. Reject resuming
-when the base, objective, split, tokenizer or target modules change. Keep
-checkpoints and an untrained baseline; decide periodic evaluation frequency and
-the tolerated non-column regression before the first run.
-
-### 3. Model selection
-
-Use dev only. Prefer better column CE subject to the declared non-column
-retention gate, retain the untrained baseline if it wins, and store the selected
-adapter separately from rotating resume checkpoints. No selector is implemented
-by this template. A training loss curve is not a generation-quality result.
-
-### 4. Generation evaluation
-
-Fix audio, requested keys/layout/style/difficulty, seeds and candidate budget.
-Compare `v32_raw`, `candidate_raw`, `v32_delivered`, and `candidate_delivered`.
-Evaluate music correspondence, consecutive arrangements, LN connections and
-skill preservation, with blind review by players familiar with the relevant
-layout. Intentional jacks, repetition and hand bias are not automatically errors.
-Report postprocessing edits separately. Final data must not choose checkpoints.
-
-Also distinguish songs held out from this adapter run from songs known to be
-absent from the base model's pretraining. Do not claim the latter without evidence.
-
-### 5. Optional integration
-
-Only after those gates pass, add an explicit experimental candidate choice and
-an independently tested return to V32. A V33 name does not enable default model
-replacement, merging, release publication or overwriting V32 weights.
+Stages 1 to 3 (data audit and split, training connection, dev-only checkpoint
+selection) and the generation-evaluation tooling for stage 4 are implemented and
+tested on synthetic data. Running them on real data is the next step; see
+RUNBOOK.md. Stage 5 (an explicit experimental choice in the app) waits for
+results, and a V33 name never enables default replacement, merging, release
+publication or overwriting V32 weights.
 
 ## Local checks
 
@@ -182,8 +155,9 @@ python experiments/v33/template.py validate
 python -m unittest discover -s experiments/v33/tests -p test_template.py -v
 ```
 
-The isolated objective tests require PyTorch. Use a separate environment; these
-commands do not require a GPU, change drivers, or download pretrained weights:
+The PyTorch tests (objective, decoding controller, runner pieces) need PyTorch.
+Use a separate environment; these commands do not require a GPU, change drivers,
+or download pretrained weights:
 
 ```bash
 python -m venv /tmp/maniamap-v33-tests
@@ -191,10 +165,17 @@ python -m venv /tmp/maniamap-v33-tests
 /tmp/maniamap-v33-tests/bin/python -m unittest discover -s experiments/v33/tests -v
 ```
 
-Without PyTorch, objective tests explicitly report skips. Those skips are not
-successful gradient validation. CI requires a working CPU PyTorch installation.
-The tiny low-rank test verifies gradient flow, frozen base parameters and
-serialization on synthetic tensors. It neither trains V32 nor creates V33 weights.
+Without PyTorch, those tests report skips; skips are not successful validation.
+The upstream wiring test runs only with `MAPPERATORINATOR_DIR` set to an upstream
+checkout at the pinned commit; it drives the real inference code with a random
+1-layer model:
+
+```bash
+MAPPERATORINATOR_DIR=/path/to/Mapperatorinator python -m unittest discover -s experiments/v33/tests -p 'test_upstream_wiring.py' -v
+```
+
+CI runs all of these. Passing CI is software verification only; it says nothing
+about musical quality.
 
 ## Upstream reference
 
@@ -203,5 +184,5 @@ serialization on synthetic tensors. It neither trains V32 nor creates V33 weight
 - [Training and evaluation loop](https://github.com/OliBomby/Mapperatorinator/blob/d31a634710945d74eb8efb72d54c0ea85a6d60c2/osuT5/osuT5/utils/train_utils.py)
 - [MMRS audio grouping](https://github.com/OliBomby/Mapperatorinator/blob/d31a634710945d74eb8efb72d54c0ea85a6d60c2/osuT5/osuT5/dataset/mmrs_dataset.py)
 
-These references identify the inspected interfaces. They are not a claim that
-this template has completed a real upstream training or inference run.
+These references identify the inspected interfaces. They are not a claim that a
+real V32 training or inference run has been completed here.

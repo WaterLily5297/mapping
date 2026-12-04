@@ -1,4 +1,4 @@
-name: V33 experiment template
+name: V33 experiment
 
 on:
   push:
@@ -23,11 +23,40 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Validate the disconnected template
+      - name: Validate the experiment recipe
         run: python experiments/v33/template.py validate
       - name: Install CPU PyTorch for isolated gradient tests
-        run: python -m pip install 'torch==2.10.0+cpu' --index-url https://download.pytorch.org/whl/cpu
+        run: |
+          python -m pip install 'torch==2.10.0+cpu' --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy
+          ffmpeg -version | head -1
       - name: Require PyTorch and run contracts (no pretrained weights or audio)
         run: |
           python -c "import torch; print(torch.__version__)"
           python -m unittest discover -s experiments/v33/tests -v
+
+  upstream-wiring:
+    # Skeleton-constrained decoding through the real upstream inference path, with a
+    # random 1-layer model (no V32 weights, no network model download, no real audio).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: OliBomby/Mapperatorinator
+          ref: d31a634710945d74eb8efb72d54c0ea85a6d60c2
+          path: upstream
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install upstream requirements (CPU, no GUI packages)
+        run: |
+          python -m pip install 'torch==2.10.0+cpu' 'torchaudio==2.10.0+cpu' --index-url https://download.pytorch.org/whl/cpu
+          grep -v -E '^(pywebview|pyqtwebengine)' upstream/requirements.txt > upstream-req.txt
+          python -m pip install -r upstream-req.txt
+      - name: Run the wiring tests
+        env:
+          MAPPERATORINATOR_DIR: ${{ github.workspace }}/upstream
+          HF_HUB_OFFLINE: '1'
+        run: python -m unittest discover -s experiments/v33/tests -p 'test_upstream_wiring.py' -v
