@@ -41,6 +41,7 @@ if "--tiny-random-model" in sys.argv:  # offline wiring test: never contact the 
     os.environ["HF_HUB_OFFLINE"] = "1"
 sys.path.insert(0, str(HERE.parent / "lib"))
 
+from pinned_base import checkpoint_dir  # noqa: E402
 from skeleton import (  # noqa: E402
     StateConfig, extract_skeleton, parse_osu, reconstruct, replace_hitobjects, replay, snapping_of, uninherited_points,
 )
@@ -239,7 +240,7 @@ def main() -> None:
         "export_osz=false", "hitsounded=false", "use_server=false",
         "fast_decoder_loop=false", "parallel=false",
         *([f"lora_path={json.dumps(str(Path(a.lora).resolve()))}"] if a.lora else []),
-        *([f"model_path={json.dumps(str(Path(a.base).expanduser().resolve()))}"] if a.base else []),
+        *([f"model_path={json.dumps(checkpoint_dir(a.base))}"] if a.base else []),
         *hydra_overrides,
     ]
     state = {"skeleton": skeleton, "state_config": cfg}

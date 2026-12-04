@@ -37,6 +37,49 @@ def describe(snapshot: Path, gamemode: int = 3) -> dict:
             "uses_gamemode_subfolder": root == sub, "files": files}
 
 
+def checkpoint_dir(base: str | Path | None, gamemode: int = 3) -> str | None:
+    """The folder to hand upstream as ``model_path`` / ``pretrained_path`` for ``gamemode``.
+
+    For a local snapshot root, upstream's ``resolve_model_checkpoint_path`` finds the
+    ``gamemode=N`` subfolder but returns ``subfolder=None``, which Transformers rejects.
+    Passing the subfolder itself avoids that, and upstream still reads the gamemode from
+    the folder name (LoRA ``ckpt_subfolders`` checks keep working). A path that does not
+    exist locally (a Hub repo id) is returned unchanged.
+    """
+    if not base:
+        return None
+    path = Path(base).expanduser()
+    if not path.exists():
+        return str(base)
+    sub = path / f"gamemode={gamemode}"
+    return str((sub if sub.is_dir() else path).resolve())
+
+
+def verify(base: str | Path, gamemode: int = 3) -> dict:
+    """Hash the checkpoint that ``checkpoint_dir`` resolves to and compare it with base_manifest.json.
+
+    Raises SystemExit when a file listed in the manifest is missing or differs, so every
+    entry point that calls this loads exactly the pinned files.
+    """
+    ckpt = checkpoint_dir(base, gamemode)
+    path = Path(base).expanduser()
+    if not path.exists():
+        return {"checkpoint_dir": ckpt, "manifest": None, "matches_manifest": None}
+    root = path.resolve()
+    files = {str(p.relative_to(root)): sha256_file(p) for p in sorted(Path(ckpt).rglob("*")) if p.is_file()}
+    out = {"checkpoint_dir": ckpt, "files": files, "manifest": None, "matches_manifest": None}
+    manifest = root / "base_manifest.json"
+    if manifest.is_file():
+        m = json.loads(manifest.read_text(encoding="utf-8"))
+        expected = {k: v for k, v in m.get("files", {}).items() if (root / k).resolve().is_relative_to(Path(ckpt))}
+        bad = sorted(k for k, v in expected.items() if files.get(k) != v)
+        if not expected or bad:
+            raise SystemExit(f"{ckpt} does not match {manifest}: " + (", ".join(bad) if bad else "no listed files in it"))
+        out |= {"manifest": str(manifest), "manifest_sha256": sha256_file(manifest), "matches_manifest": True,
+                "revision": m.get("revision")}
+    return out
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--out", required=True)

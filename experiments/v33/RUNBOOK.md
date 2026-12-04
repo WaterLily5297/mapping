@@ -81,7 +81,10 @@ cat $W/base/base_manifest.json | head -20
 
 This downloads `OliBomby/Mapperatorinator-v32` at revision
 `74f22583400d259bf424819e11027c17933efe54` (the mania checkpoint) into `$W/base` and records
-SHA-256 hashes. maniamap's own cache and default model are not touched.
+SHA-256 hashes. maniamap's own cache and default model are not touched. Pass `$W/base`
+(the snapshot root) as `--base` everywhere: training, eval and every generation runner
+load its `gamemode=3` folder and check it against `base_manifest.json` (a changed file
+stops the run).
 
 ## 2. Audit and split the data
 

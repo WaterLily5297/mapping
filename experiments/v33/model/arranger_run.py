@@ -115,7 +115,8 @@ def load_v32(mai: str | Path, base: str, device: str = "cpu", precision: str = "
     if tiny:
         install_tiny_model()
     import osuT5.utils as U
-    cfg = compose_train_config(mai, [f"pretrained_path={q(base)}", "pretrained_gamemode=3", "data.gamemodes=[3]",
+    from pinned_base import checkpoint_dir
+    cfg = compose_train_config(mai, [f"pretrained_path={q(checkpoint_dir(base))}", "pretrained_gamemode=3", "data.gamemodes=[3]",
                                      "logging.mode=disabled", "compile=false",
                                      *([f"data.train_dataset_path={q(tiny_metadata_dir)}", "data.train_dataset_start=0",
                                        "data.train_dataset_end=1", "data.test_dataset_end=0"] if tiny_metadata_dir else [])])

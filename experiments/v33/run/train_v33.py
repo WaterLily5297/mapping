@@ -49,6 +49,9 @@ HERE = Path(__file__).resolve().parent
 LIB = HERE.parent / "lib"
 sys.path.insert(0, str(LIB))
 
+from pinned_base import checkpoint_dir  # noqa: E402
+from pinned_base import verify as verify_base  # noqa: E402
+
 RECIPE = json.loads((HERE.parent / "recipe.json").read_text(encoding="utf-8"))
 CATEGORIES = ("time", "snapping", "column", "type", "hitsound", "volume", "eos", "other")
 
@@ -269,15 +272,6 @@ def split_fingerprint(split_dir: Path) -> dict:
             "manifest_sha256": sha256_file(manifest) if manifest.exists() else None}
 
 
-def base_fingerprint(base: Path) -> dict:
-    files = {}
-    for name in ("config.json", "tokenizer.json", "model.safetensors", "pytorch_model.bin", "generation_config.json"):
-        p = base / name
-        if p.exists():
-            files[name] = sha256_file(p)
-    return {"path": str(base.resolve()), "files": files}
-
-
 RESUME_KEYS = ("base", "tokenizer", "train_split", "dev_split", "objective", "aux_weight", "label_smoothing",
                "lora_scope", "lora_targets", "rank", "added_inputs", "truncated_eos")
 
@@ -299,7 +293,7 @@ def common_overrides(a, base: str, train_dir: Path | None, dev_dir: Path) -> lis
     import pandas as pd
     n_dev = int(pd.read_parquet(dev_dir / "metadata.parquet")["BeatmapSetId"].nunique())
     o = [
-        f"pretrained_path={q(base)}", "pretrained_gamemode=3", f"device={a.device}", "compile=false",
+        f"pretrained_path={q(checkpoint_dir(base))}", "pretrained_gamemode=3", f"device={a.device}", "compile=false",
         f"mixed_precision={a.precision}", f"attn_implementation={a.attn}", "data.dataset_type=mmrs",
         f"data.test_dataset_path={q(dev_dir.resolve())}", "data.test_dataset_start=0", f"data.test_dataset_end={n_dev}",
         "data.gamemodes=[3]", "logging.log_with=wandb", "logging.mode=disabled",
@@ -383,7 +377,8 @@ def run_eval(a) -> None:
     t0 = time.perf_counter()
     res = dev_pass(model, dev_loader, category_ids(tokenizer, EventType), a.seed, device, a.max_batches)
     res |= {"seconds": round(time.perf_counter() - t0, 2), "adapter": a.adapter, "audio_variant": a.audio_variant or "correct",
-            "base": a.base, "tokenizer": tokenizer_fingerprint(tokenizer), "dev_split": split_fingerprint(dev),
+            "base": a.base, "base_files": verify_base(a.base),
+            "tokenizer": tokenizer_fingerprint(tokenizer), "dev_split": split_fingerprint(dev),
             "seed": a.seed, "tiny_random_model": a.tiny_random_model, "extra_overrides": a.hydra, "prefix": a.prefix,
             "peak_cuda_mb": round(torch.cuda.max_memory_allocated() / 2**20, 1) if torch.cuda.is_available() else None}
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
@@ -554,7 +549,7 @@ def run_train(a) -> None:
         manifest = {
             "experiment": RECIPE["experiment"], "kind": "supervised_lora", "targets_from": "human charts + their audio",
             "teacher_outputs_used": False,
-            "base": a.base, "base_files": base_fingerprint(Path(a.base)) if Path(a.base).exists() else None,
+            "base": a.base, "base_files": verify_base(a.base),
             "base_revision": a.base_revision, "upstream_commit": RECIPE["base_model"]["upstream_commit"],
             "tokenizer": tokenizer_fingerprint(tok),
             "train_split": split_fingerprint(train_dir), "dev_split": split_fingerprint(dev_dir),
