@@ -1,0 +1,33 @@
+name: Beat-grid experiment
+
+on:
+  push:
+    paths:
+      - 'experiments/beatgrid/**'
+      - 'experiments/v33/lib/skeleton.py'
+      - 'experiments/v33/data/audit.py'
+      - '.github/workflows/beatgrid.yml'
+  pull_request:
+    paths:
+      - 'experiments/beatgrid/**'
+      - 'experiments/v33/lib/skeleton.py'
+      - 'experiments/v33/data/audit.py'
+      - '.github/workflows/beatgrid.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  codec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Unit and regression tests (standard library only, synthetic fixtures)
+        run: python -m unittest discover -s experiments/beatgrid/tests -v
+      - name: Synthetic audit end to end (exact round-trip gate)
+        run: python experiments/beatgrid/audit.py --synthetic 6 --out "$RUNNER_TEMP/beatgrid-audit"
