@@ -127,6 +127,9 @@ boundaries:
       `npx tsx scripts/bench/vibe-bench.ts v2-suite`
     - Python script changes:
       `python3 scripts/bench/prepare-lane-corpus.py --self-test`
+    - Beat-grid experiment changes (`experiments/beatgrid/`, or the V33 files it
+      imports): `python3 -m unittest discover -s experiments/beatgrid/tests`
+      (CI: `.github/workflows/beatgrid.yml`)
     - UI (`src/ui/`) changes: state whether the local E2E checks
       (`scripts/e2e/studio-smoke.mjs`, `scripts/e2e/editor-timing.mjs`) are
       needed, and whether they were run.
