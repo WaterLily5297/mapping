@@ -1,0 +1,48 @@
+{
+  "articulation": {
+    "dump": 0.4,
+    "ln": -0.3,
+    "space": -0.2
+  },
+  "author": "maniamap",
+  "candidates": 8,
+  "controls": {
+    "chord": null,
+    "hand_balance": null,
+    "jack": null,
+    "ln_inverse": null,
+    "ln_ratio": 0.1,
+    "sr": null,
+    "tech": null
+  },
+  "description": "Rhythm first: kick and snare lead, strong build-ups and drops.",
+  "format": "maniamap.lens",
+  "keys": [
+    4,
+    7
+  ],
+  "license": "MIT",
+  "name": "Drum drive",
+  "priority": {
+    "high": 0.15,
+    "low": 0.25,
+    "mode": "groups",
+    "perc": 0.5,
+    "voice": 0.1
+  },
+  "reference": {
+    "patterns": [],
+    "strength": 0
+  },
+  "stereo": {
+    "follow": 0.6
+  },
+  "tension": {
+    "contrast": 1.4,
+    "floor": 0,
+    "gain": 1,
+    "mode": "auto",
+    "shape": null
+  },
+  "version": 1
+}

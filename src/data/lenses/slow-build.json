@@ -1,0 +1,70 @@
+{
+  "articulation": {
+    "dump": 0,
+    "ln": 0,
+    "space": 0.2
+  },
+  "author": "maniamap",
+  "candidates": 8,
+  "controls": {
+    "chord": null,
+    "hand_balance": null,
+    "jack": null,
+    "ln_inverse": null,
+    "ln_ratio": null,
+    "sr": null,
+    "tech": null
+  },
+  "description": "Song-independent tension shape: calm opening, rising middle, peak near the end.",
+  "format": "maniamap.lens",
+  "keys": [
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "license": "MIT",
+  "name": "Slow build",
+  "priority": {
+    "mode": "auto"
+  },
+  "reference": {
+    "patterns": [],
+    "strength": 0
+  },
+  "stereo": {
+    "follow": 0.5
+  },
+  "tension": {
+    "contrast": 1,
+    "floor": 0,
+    "gain": 1,
+    "mode": "shape",
+    "shape": [
+      [
+        0,
+        0.3
+      ],
+      [
+        0.35,
+        0.6
+      ],
+      [
+        0.75,
+        1
+      ],
+      [
+        0.9,
+        1.2
+      ],
+      [
+        1,
+        0.4
+      ]
+    ]
+  },
+  "version": 1
+}

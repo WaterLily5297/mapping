@@ -1,0 +1,49 @@
+{
+  "articulation": {
+    "dump": 0,
+    "ln": 0,
+    "space": 0
+  },
+  "author": "maniamap",
+  "candidates": 8,
+  "controls": {
+    "chord": null,
+    "hand_balance": null,
+    "jack": null,
+    "ln_inverse": null,
+    "ln_ratio": null,
+    "sr": null,
+    "tech": null
+  },
+  "description": "Neutral starting point: the model decides style; tension follows the song.",
+  "format": "maniamap.lens",
+  "keys": [
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "license": "MIT",
+  "name": "Balanced",
+  "priority": {
+    "mode": "auto"
+  },
+  "reference": {
+    "patterns": [],
+    "strength": 0
+  },
+  "stereo": {
+    "follow": 0.5
+  },
+  "tension": {
+    "contrast": 1,
+    "floor": 0,
+    "gain": 1,
+    "mode": "auto",
+    "shape": null
+  },
+  "version": 1
+}
