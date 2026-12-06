@@ -1006,6 +1006,9 @@ src/automap/attacks.ts   attacks to the millisecond and what each sound is
 src/automap/sounddriven.ts  sound-driven generation (weights, Sound Priority, direction, measured limits)
 src/automap/songmap.ts   named song sections, Sound Priority suggestions
 src/analysis/feel.ts     the Feel panel's measurements
+src/analysis/tension.ts  chart tension per beat (auv1 label definition; independent of feel*)
+src/analysis/lensformat.ts, strictjson.ts  maniamap.lens / maniamap.tension v1 files: strict reading, byte-stable writing
+src/ui/lensstore.ts      Chart Lens / Tension Curve storage (IndexedDB) + built-in lenses in src/data/lenses/
 src/tools/sv.ts, judge.ts, osr.ts  scroll velocity edits, osu!mania judging, replay files
 src/ui/compose.ts, timingdesign.ts  the Compose / Timing & SV / Design & Replay workspaces
 src/ai/separation.ts     voice/background separation bridge (Demucs, installed separately); scripts/sep/separate.py
@@ -1156,6 +1159,11 @@ Completely decoupled from strict Vibe Mapping and chart generation, `scoreFeel(m
 - **Interactive SVG diagram & Web Audio audition:** `referencePatternSvg()` (`src/ui/svgviz.ts`) renders osu! snap-colored beat grids, hand zones, optional kinematic flow arrows, modding flaw highlights, and a live audition playhead driven by zero-asset Web Audio synth hitsounds (`src/ui/refaudition.ts`).
 - **Direct Editor & Studio workflow:** `findSimilarReferences()` matches Editor selections by rhythm-grid cosine similarity, chord weight, and LN ratio; `insertReferenceAtCursor()` snaps and inserts cleanly with undo; `applyArrangementToSelection()` rearranges selected columns while keeping exact original timestamps and LN durations; and `applyReferencePatternToSection()` pins a reference's preset and validated V32 tags onto a Studio Part-by-Part section.
 - **Section SV templates, sustain-aware LN tails, recurring-section continuity & post-process trace:** `applySectionSvTemplate()` (`src/tools/sv.ts`) generates restrained Ranked-readable green-line curves (`subtle-dynamics`, `climax-lift`, `drop-breath`) from Audio Intelligence sections; `alignLnTailsToHarmonicDecay()` (`src/automap/longnotes.ts`) trims LN tails that stretch into harmonic silence onto the 1/4-beat grid; `harmonizeRecurringSections()` (`src/ai/sections.ts`) links recurring musical clusters (`clusterId`, e.g. Chorus B1 → B2) with kinematics-guarded mirrored continuity; and `postprocessAiMap()` returns `trace: PostprocessStepTrace[]` auditing every applied, reverted, or skipped post-process step (surfaced in Studio's result card).
+
+### Chart tension and Chart Lens files (`src/analysis/tension.ts`, `src/analysis/lensformat.ts`, `src/ui/lensstore.ts`)
+
+- **Chart tension τ per beat:** `computeChartTension(map, keys)` measures, for every beat from the first head to the last head or release, the head rate in a window of one bar on each side of the beat (`NPS`), the share of chord heads, the share of jack heads (same lane within 180 ms), and long-note coverage, then normalizes by the chart's own 90th percentile: `τ = clip(raw / p90, 0, 1.5)` with 16 bins. Beats follow the red lines exactly as the beat-grid clock does (48 ticks per beat). The values match the auv1 training labels; `test/fixtures/tension-golden.json` is the shared check (tolerance 1e-9). It is a separate module from the Feel panel's measurements.
+- **Chart Lens (`maniamap.lens` v1) and Tension Curve (`maniamap.tension` v1) files:** song-independent style presets (MIT) and per-song tension edits keyed by the audio SHA-256. Reading is strict: duplicate keys, unknown or missing fields, out-of-range values, a BOM, control characters, a `1.0` where an integer is required, or files over 64 KB are errors; nothing is rounded or corrected. Writing is byte-stable (sorted keys, 2-space indent, LF, integers without a decimal point) so the Python tools write the same bytes (`test/fixtures/lens-golden.json`). Built-in lenses are in `src/data/lenses/`; user lenses and curves stay in the browser's IndexedDB (`maniamap.lenses`, `maniamap.tension`).
 
 ## Related projects worth studying
 
