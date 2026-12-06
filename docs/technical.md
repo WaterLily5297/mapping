@@ -1012,7 +1012,7 @@ src/analysis/tension.ts  chart tension per beat (auv1 label definition; independ
 src/analysis/lensformat.ts, strictjson.ts  maniamap.lens / maniamap.tension v1 files: strict reading, byte-stable writing
 src/ui/lensstore.ts      Chart Lens / Tension Curve storage (IndexedDB) + built-in lenses in src/data/lenses/
 src/ui/lenspanel.ts      Editor Lens tab: lens editing, tension curve, range regeneration with auv1
-src/ai/auv1.ts, auv1server.ts  auv1 workbench protocol (bars, events, range rule, mock) and the /api/auv1/* routes
+src/ai/auv1.ts, auv1server.ts, auv1bridge.ts  auv1 protocol (bars, events, range rule, mock), the /api/auv1/* routes and the serve.py process
 src/ui/auv1client.ts     reads /api/auv1/* event streams (SSE over fetch)
 src/tools/sv.ts, judge.ts, osr.ts  scroll velocity edits, osu!mania judging, replay files
 src/ui/compose.ts, timingdesign.ts  the Compose / Timing & SV / Design & Replay workspaces
@@ -1175,7 +1175,10 @@ Completely decoupled from strict Vibe Mapping and chart generation, `scoreFeel(m
 - **Lens tab (Compose):** pick a built-in or saved lens, change Sound Priority, reference patterns (0–100% strength), articulation and the tension transform, then *Save* (built-ins stay read-only), *Import* / *Paste* / drop a `.lens.json`, *Export* / *Copy*. Only patterns you mark as your own are embedded in a lens; patterns from other charts are never written into it.
 - **Tension curve:** the waveform column shows the target curve (solid) and the chart's own tension (dotted, `src/analysis/tension.ts`). `T` edits the target; *From chart* starts it from the chart, one point per bar. Edits are part of undo and are saved per song (audio SHA-256) in the browser.
 - **Range regeneration:** with a range set, `G` (or *Regenerate*) snaps the range to bars and asks auv1 for candidates. They appear as dashed outlines; `Tab` shows the next, `Enter` adopts one as a single undoable step (notes outside the range are checked to be unchanged), `Esc` discards or cancels. *Whole song* uses the same flow for the full chart.
-- **Server:** `GET /api/auv1/status`, `POST /api/auv1/songs`, `/generate`, `/regenerate` (Server-Sent Events: `request`, `progress`, `song`, `candidate`, `done`, `error`) and `POST /api/auv1/cancel`. Requests are validated first, lens and tension texts with the strict file rules. The inference bridge to `experiments/auv1/serve.py` is not connected yet, so the status says `available: false` and the tab explains why. Started with `MANIAMAP_AUV1_MOCK=1`, the server uses a deterministic mock engine so the workflow can be tested (`scripts/e2e/editor-auv1.mjs`).
+- **Server:** `GET /api/auv1/status`, `POST /api/auv1/songs`, `/generate`, `/regenerate` (Server-Sent Events: `request`, `progress`, `song`, `candidate`, `done`, `error`) and `POST /api/auv1/cancel`. Requests are validated first, lens and tension texts with the strict file rules. The engine is chosen from the environment when the first request arrives:
+  - `MANIAMAP_AUV1_ROOT` (absolute path of the checkout that holds `experiments/auv1/serve.py`): the server starts `python -m experiments.auv1.serve` there once and keeps it running. Python is `MANIAMAP_AUV1_PYTHON` or that folder's `.venv`; `MANIAMAP_AUV1_PHASE_L`, `MANIAMAP_AUV1_PHASE_R`, `MANIAMAP_AUV1_AUDIO_CACHE` (absolute paths) and `MANIAMAP_AUV1_DEVICE` (`cpu` or `cuda`) become `--phase-l`, `--phase-r`, `--audio-cache` and `--device`. Requests and replies are frames on stdin/stdout: a 4-byte big-endian length, then UTF-8 JSON with `op` / `type` and a `request` id; events are base64 little-endian `Int32Array`s of `[time_ms, lane, release_ms or -1]` (`src/ai/auv1bridge.ts`). If the process exits, open requests fail with its exit code and last stderr lines.
+  - `MANIAMAP_AUV1_MOCK=1`: a deterministic mock engine, so the workflow can be tested without a model (`scripts/e2e/editor-auv1.mjs`).
+  - Neither: the status says `available: false` with the reason, and the tab shows it.
 
 ## Related projects worth studying
 

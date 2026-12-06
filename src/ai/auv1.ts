@@ -140,8 +140,11 @@ export function decodeEvents(events: Int32Array, keys: number): Auv1Note[] {
   return out;
 }
 
+/** base64 of the values as little-endian int32 (the wire format, whatever this machine's order). */
 export function int32ToBase64(a: Int32Array): string {
-  const bytes = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+  const bytes = new Uint8Array(a.length * 4);
+  const view = new DataView(bytes.buffer);
+  a.forEach((v, i) => view.setInt32(i * 4, v, true));
   let s = '';
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
@@ -150,9 +153,11 @@ export function int32ToBase64(a: Int32Array): string {
 export function base64ToInt32(b64: string): Int32Array {
   const s = atob(b64);
   if (s.length % 4) throw new Error('event bytes are not a multiple of 4');
-  const bytes = new Uint8Array(s.length);
-  for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
-  return new Int32Array(bytes.buffer);
+  const view = new DataView(new ArrayBuffer(s.length));
+  for (let i = 0; i < s.length; i++) view.setUint8(i, s.charCodeAt(i));
+  const out = new Int32Array(s.length / 4);
+  for (let i = 0; i < out.length; i++) out[i] = view.getInt32(i * 4, true);
+  return out;
 }
 
 // ---------------------------------------------------------------- range rule
