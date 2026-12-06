@@ -102,7 +102,8 @@
 
         <section class="card settings" aria-labelledby="st-settings-tag">
           <h2 class="section-head" id="st-settings-tag">Chart settings</h2>
-          <h3 class="tier-head" id="st-tier-basic"><svg aria-hidden="true"><use href="#i-spark"/></svg><span>1 · Basics</span></h3>
+          <details class="tier" open>
+            <summary class="tier-head" id="st-tier-basic"><svg aria-hidden="true"><use href="#i-spark"/></svg><span>1 · Basics</span></summary>
           <div class="field">
             <div class="field-head"><span>Engine</span><span class="hint" id="st-engine-state"></span></div>
             <div class="seg engine wide" id="st-engine">
@@ -172,7 +173,9 @@
             <div class="mix-rows" id="st-mix"></div>
             <div class="mix-actions"><button class="ghost small" id="st-mix-reset" type="button">Match ranked charts</button><span class="hint" id="st-mix-ai"></span></div>
           </details>
-          <h3 class="tier-head" id="st-tier-strict"><svg aria-hidden="true"><use href="#i-shield"/></svg><span>2 · Strict constraints</span></h3>
+          </details>
+          <details class="tier" open>
+            <summary class="tier-head" id="st-tier-strict"><svg aria-hidden="true"><use href="#i-shield"/></svg><span>2 · Strict constraints</span></summary>
           <div class="param-issues live" id="st-param-issues" aria-live="polite" hidden></div>
           <div class="field">
             <div class="field-head"><span>Generation scope<span class="stage-chips" data-stages="pre-inference post-process"></span></span></div>
@@ -235,7 +238,9 @@
               <div class="sec-tva" id="st-sec-tva" hidden></div>
             </div>
           </div>
-          <h3 class="tier-head" id="st-tier-tune"><svg aria-hidden="true"><use href="#i-sliders"/></svg><span>3 · Fine tuning</span></h3>
+          </details>
+          <details class="tier" open>
+            <summary class="tier-head" id="st-tier-tune"><svg aria-hidden="true"><use href="#i-sliders"/></svg><span>3 · Fine tuning</span></summary>
             <details class="tagpick ai-only" id="st-tags-wrap" hidden>
               <summary title="The AI model's descriptors: click a tag once to ask for it, again to avoid it, a third time to clear it">Style tags <span class="hint" id="st-tags-sum">none</span><span class="stage-chips" data-stages="pre-inference"></span></summary>
               <div id="st-tags"></div>
@@ -289,6 +294,7 @@
               <label class="slider-row">Seed <input id="st-seed" type="number" value="7" /></label>
               <label class="slider-row">Mapper name <input id="st-creator" type="text" placeholder="maniamap" /></label>
             </div>
+          </details>
           </details>
         </section>
 
