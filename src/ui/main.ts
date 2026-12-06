@@ -44,6 +44,7 @@ import { initReferencePanel, renderReferenceMatches } from './refpanel';
 import { suggestReferencesFromAudio } from '../automap/retrieval';
 import { initEditorAnalysis } from './editor-analysis';
 import { initTrainPanel } from './trainpanel';
+import { initLensPanel } from './lenspanel';
 import { followAiJob, type AiJobStatus } from './aijob';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -419,7 +420,9 @@ function tap() {
 $('tap').addEventListener('click', tap);
 window.addEventListener('keydown', (e) => {
   const tag = (e.target as HTMLElement).tagName;
-  if (editor.active && e.key.toLowerCase() === 't' && !e.ctrlKey && !editor.live && tag !== 'INPUT' && !$('tp-list').closest('section')!.hidden) tap();
+  if (!editor.active || e.key.toLowerCase() !== 't' || e.ctrlKey || e.metaKey || e.altKey || editor.live || editor.play || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  if (!$('tp-list').closest('section')!.hidden) tap();
+  else lensPanel.toggleTensionEdit();
 });
 
 function getAnalysis(): Analysis | null {
@@ -766,6 +769,9 @@ function renderRange() {
 $('range-a').addEventListener('click', () => { editor.rangeA = Math.round(audio.now()); renderRange(); });
 $('range-b').addEventListener('click', () => { editor.rangeB = Math.round(audio.now()); renderRange(); });
 $('range-clear').addEventListener('click', () => { editor.rangeA = editor.rangeB = null; renderRange(); });
+
+const lensPanel = initLensPanel({ editor, audio, status, renderRange });
+$$('#tabs button').forEach((b) => b.addEventListener('click', () => { if (b.dataset.tab === 'lens') lensPanel.onShow(); }));
 
 let engine: 'builtin' | 'ai' = 'builtin';
 

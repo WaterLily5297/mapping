@@ -74,6 +74,7 @@ import { generateFromMusic } from './automap/musicchart';
 import { INSTRUMENT_PARTS, instrumentName, separationMode } from './automap/instrumentparts';
 import { defaultSeparationDir, findSeparationInstall, runSeparation, type SeparationJob, type SeparationResult } from './ai/separation';
 import { EventChannel } from './sse';
+import { handleAuv1Api } from './ai/auv1server';
 import { findMugInstall, runMug, mugPatternsForStyle, type MugOptions, type MugJob } from './ai/mug';
 import { runVibe2, type CentreRule } from './vibe';
 
@@ -603,6 +604,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       await handleTrainApi(req, res, path, { readBody, sendJson, aiDir: (a['ai-dir'] as string) || undefined, appRoot: join(dirname(fileURLToPath(import.meta.url)), '..') });
       return;
     }
+    if (path.startsWith('/api/auv1/') && await handleAuv1Api(req, res, path, { readBody, sendJson, mock: process.env.MANIAMAP_AUV1_MOCK === '1' })) return;
     if (path === '/api/doctor' && req.method === 'GET') {
       return sendJson(res, 200, { version: VERSION, checks: runChecks(), setup: setupJob && { id: setupJob.id, what: setupJob.what, state: setupJob.state } });
     }

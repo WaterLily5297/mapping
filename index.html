@@ -488,6 +488,7 @@
           <span class="tab-group-lbl" aria-hidden="true">Compose</span>
           <button data-tab="auto">Auto-map</button>
           <button data-tab="phrases">Phrases</button>
+          <button data-tab="lens">Lens</button>
         </div>
         <div class="tab-group" data-group="analyse">
           <span class="tab-group-lbl" aria-hidden="true">Analyse &amp; Test</span>
@@ -694,6 +695,64 @@
         <div id="ph-list" class="list"></div>
       </section>
 
+      <section data-panel="lens" hidden>
+        <p id="lens-avail" class="muted small"></p>
+        <div class="row wrap">
+          <select id="lens-pick" title="Built-in lenses are read-only: changes go to a copy you can save"></select>
+          <button id="lens-save" title="Save the current settings as your own lens (kept in this browser)">Save</button>
+          <button id="lens-delete" title="Delete this saved lens">Delete</button>
+        </div>
+        <div class="row wrap">
+          <button id="lens-import" title="Open a .lens.json file (or drop one on the window)">Import</button>
+          <button id="lens-paste" title="Read lens JSON from the clipboard">Paste</button>
+          <button id="lens-export" title="Download as name.lens.json">Export</button>
+          <button id="lens-copy" title="Copy the lens JSON to the clipboard">Copy</button>
+          <input id="lens-file" type="file" accept=".json,application/json" hidden />
+        </div>
+        <p id="lens-msg" class="small" hidden></p>
+        <h3>Sound priority</h3>
+        <div class="form">
+          <label>Mode <select id="lens-prio-mode"><option value="auto">auto</option><option value="groups">groups</option></select></label>
+          <label>Low <input id="lens-prio-low" type="range" min="0" max="1" step="0.05" /><span class="val"></span></label>
+          <label>Drums <input id="lens-prio-perc" type="range" min="0" max="1" step="0.05" /><span class="val"></span></label>
+          <label>Vocals <input id="lens-prio-voice" type="range" min="0" max="1" step="0.05" /><span class="val"></span></label>
+          <label>High <input id="lens-prio-high" type="range" min="0" max="1" step="0.05" /><span class="val"></span></label>
+        </div>
+        <h3>Reference</h3>
+        <div class="form">
+          <div id="lens-ref-chips" class="chips"></div>
+          <div class="row wrap"><select id="lens-ref-add"></select><label class="chk" title="Only your own patterns are embedded in a lens; patterns taken from other charts are never shared"><input id="lens-ref-own" type="checkbox" /> my own pattern</label><button id="lens-ref-add-btn">Add</button></div>
+          <label>Strength <input id="lens-ref-strength" type="range" min="0" max="1" step="0.01" /><span class="val"></span></label>
+        </div>
+        <h3>Articulation</h3>
+        <div class="form">
+          <label title="Dense bursts (dump) vs. spread">Dump <input id="lens-art-dump" type="range" min="-1" max="1" step="0.05" /><span class="val"></span></label>
+          <label title="Long notes on sustained sounds">LN <input id="lens-art-ln" type="range" min="-1" max="1" step="0.05" /><span class="val"></span></label>
+          <label title="Intentional rests">Space <input id="lens-art-space" type="range" min="-1" max="1" step="0.05" /><span class="val"></span></label>
+        </div>
+        <h3>Tension</h3>
+        <div class="form">
+          <label>Gain <input id="lens-t-gain" type="range" min="0.5" max="1.5" step="0.05" /><span class="val"></span></label>
+          <label>Contrast <input id="lens-t-contrast" type="range" min="0" max="2" step="0.05" /><span class="val"></span></label>
+          <label>Floor <input id="lens-t-floor" type="range" min="0" max="1" step="0.05" /><span class="val"></span></label>
+          <div class="row wrap">
+            <button id="lens-t-edit" title="Edit the target curve on the waveform column (T)">Edit curve</button>
+            <button id="lens-t-seed" title="Start the target curve from the chart's own tension, one point per bar">From chart</button>
+            <button id="lens-t-clear">Clear curve</button>
+            <label class="chk"><input id="lens-t-show" type="checkbox" checked /> show</label>
+          </div>
+          <span id="lens-t-count" class="muted small">no target curve</span>
+        </div>
+        <h3>Regenerate</h3>
+        <div class="row wrap">
+          <label class="chk"><input type="radio" name="lens-scope" value="range" checked /> selected range</label>
+          <label class="chk"><input type="radio" name="lens-scope" value="song" /> whole song</label>
+          <label>Candidates <input id="lens-cands" type="number" min="1" max="16" /></label>
+          <label>Seed <input id="lens-seed" type="number" min="0" value="1" /></label>
+        </div>
+        <div class="row"><button id="lens-run" class="primary" title="G with a range set">Regenerate</button><button id="lens-cancel" hidden>Cancel</button><span id="lens-status" class="muted"></span></div>
+      </section>
+
       <section data-panel="analysis" hidden>
         <h3>Song analysis</h3>
         <div class="row wrap">
@@ -875,7 +934,8 @@
           <tr><td>Delete</td><td>delete the selection</td></tr>
           <tr><td>Ctrl+Z / Ctrl+Y</td><td>undo / redo</td></tr>
           <tr><td>Tab</td><td>live mapping: press the column keys while the song plays (hold for LN)</td></tr>
-          <tr><td>T</td><td>tap BPM (on the Timing tab)</td></tr>
+          <tr><td>T</td><td>tap BPM (on the Timing tab); elsewhere: edit the tension curve</td></tr>
+          <tr><td>G</td><td>regenerate the range (Lens tab); Tab next candidate, Enter adopt, Esc discard or cancel</td></tr>
           <tr><td>Ctrl+S</td><td>save .osu</td></tr>
         </table>
         <h3>Live-mapping keys</h3>

@@ -55,7 +55,7 @@ export interface ComposeDeps {
 export type EditorMode = 'compose' | 'timing' | 'design';
 /** which sidebar tabs belong to which workspace */
 export const MODE_TABS: Record<EditorMode, string[]> = {
-  compose: ['tools', 'auto', 'patterns', 'phrases', 'analysis', 'sources', 'check', 'help'],
+  compose: ['tools', 'auto', 'patterns', 'phrases', 'lens', 'analysis', 'sources', 'check', 'help'],
   timing: ['timing', 'sv', 'help'],
   design: ['song', 'design', 'help'],
 };
