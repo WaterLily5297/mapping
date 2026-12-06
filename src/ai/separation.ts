@@ -48,7 +48,7 @@ export function parseSeparationLine(line: string): { progress?: number; output?:
   return {};
 }
 
-export function runSeparation(audioPath: string, outDir: string, runner: string, opts: { parts?: SeparationMode; device?: 'auto' | 'cpu' | 'cuda' } = {}, onLog: (line: string) => void = () => {}, install = findSeparationInstall()): SeparationJob {
+export function runSeparation(audioPath: string, outDir: string, runner: string, opts: { parts?: SeparationMode; device?: 'auto' | 'cpu' | 'cuda'; onProgress?: (progress: number) => void } = {}, onLog: (line: string) => void = () => {}, install = findSeparationInstall()): SeparationJob {
   if (!install.available) throw new Error(install.problem);
   if (!existsSync(audioPath)) throw new Error(`audio not found: ${audioPath}`);
   const child = spawn(install.python, [runner, audioPath, '--out', outDir, '--parts', opts.parts ?? 'voice', '--device', opts.device ?? 'auto'], {
@@ -62,7 +62,7 @@ export function runSeparation(audioPath: string, outDir: string, runner: string,
     const line = raw.trimEnd();
     if (!line) return;
     const p = parseSeparationLine(line);
-    if (p.progress !== undefined) { progress = p.progress; return; }
+    if (p.progress !== undefined) { progress = p.progress; opts.onProgress?.(progress); return; }
     if (p.output) files[p.output.part] = p.output.path;
     if (p.info) info = p.info;
     log.push(line);
