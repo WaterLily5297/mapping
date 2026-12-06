@@ -24,6 +24,7 @@ import { rebirthToOfficial } from '../tools/difficultyfit';
 import { lnConvert } from '../tools/lnconvert';
 import type { AudioPlayer } from './audio';
 import { drawPlayfield } from './playfield';
+import { loadNoteSkin } from './noteskin';
 import { starColor, starTextColor, starGradient, tierName } from './stars';
 import type { Report, GenRequest, WorkerIn } from './worker';
 import type { PartInput } from '../automap/musicmap';
@@ -1115,6 +1116,12 @@ export function initStudio(deps: StudioDeps) {
   let lastPreview = { result: null as Result | null, now: -1, speed: '' };
   let lastSectionTick = 0;
   const idleSection = (t: number) => { if (t - lastSectionTick < 250) return false; lastSectionTick = t; return true; };
+  // the note skin decodes in the background: until then the built-in notes are drawn, then the
+  // result preview is redrawn once (the editor and the style cards redraw on their own)
+  loadNoteSkin().then(
+    () => { lastPreview = { ...lastPreview, now: -1 }; },
+    (e: unknown) => console.error('maniamap: the note skin could not be loaded, using the built-in notes', e),
+  );
   const frame = () => {
     requestAnimationFrame(frame);
     if (!deps.isVisible() || !$('st-busy').hidden) return;

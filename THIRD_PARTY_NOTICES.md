@@ -23,6 +23,14 @@ The **model weights and the charts they create are non-commercial** (MuG Diffusi
 `scripts/mug/mug_generate.py` reproduces the generation steps of MuG Diffusion's `webui.py`
 (MIT) without its web UI.
 
+## Personal Jade - All Modes osu! skin (MIT) — bundled
+
+The note images in `src/ui/skin/personal-jade/` (`note1.png`, `note2.png`, `noteS.png`,
+`noteL.png`) are unchanged files from the osu! skin **Personal Jade - All Modes** by LN_Yonya, the
+maintainer of this project, included with the author's permission under the project's MIT licence.
+`src/ui/noteskin.ts` uses them to draw notes in the result preview and the editor, following the
+skin's `skin.ini` column layout and note height. The rest of the skin is not included.
+
 ## LZMA-JS (MIT) — bundled
 
 Design & Replay reads osu! replay files (.osr), whose key data is LZMA-compressed, with the decoder
