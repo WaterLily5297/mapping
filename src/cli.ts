@@ -537,6 +537,8 @@ function pushSetupStatus(job: SetupJob) {
   else job.events.end('status', setupStatus(job));
 }
 let setupJob: SetupJob | null = null;
+/** a cancelled setup's processes get this long to stop on SIGTERM before SIGKILL */
+const SETUP_KILL_AFTER_MS = 5000;
 
 /** the latest voice/background separation (one at a time; its files stay until the next one) */
 interface SepServerJob { id: string; state: 'running' | 'done' | 'error' | 'cancelled'; log: string[]; started: number; work: string; job?: SeparationJob; result?: SeparationResult; error?: string; events: EventChannel }
@@ -564,7 +566,8 @@ function startSetup(what: SetupWhat, cpu: boolean): SetupJob {
   // install where maniamap looks (environment, settings file or default) and remember it
   const dir = S.dir();
   const dirVar = S.dirVar;
-  const child = spawn(script.cmd, script.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, [dirVar]: dir, PYTHONUNBUFFERED: '1' } });
+  // its own process group on Linux, so Cancel also stops what the script started (uv, pip, git)
+  const child = spawn(script.cmd, script.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: !IS_WINDOWS, env: { ...process.env, [dirVar]: dir, PYTHONUNBUFFERED: '1' } });
   job.child = child;
   const push = (chunk: Buffer) => {
     // progress bars rewrite one line with \r: keep the latest state of each line
@@ -619,7 +622,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const sm = /^\/api\/setup\/(\w+)(\/cancel|\/events)?$/.exec(path);
     if (sm) {
       if (!setupJob || setupJob.id !== sm[1]) return sendJson(res, 404, { error: 'no such setup' });
-      if (sm[2] === '/cancel' && req.method === 'POST') { if (setupJob.state === 'running') { setupJob.state = 'cancelled'; killTree(setupJob.child); pushSetupStatus(setupJob); } return sendJson(res, 200, { state: setupJob.state }); }
+      if (sm[2] === '/cancel' && req.method === 'POST') { if (setupJob.state === 'running') { setupJob.state = 'cancelled'; killTree(setupJob.child, 'SIGTERM', SETUP_KILL_AFTER_MS); pushSetupStatus(setupJob); } return sendJson(res, 200, { state: setupJob.state }); }
       if (sm[2] === '/events' && req.method === 'GET') return setupJob.events.subscribe(req, res);
       const since = Number(new URL(req.url ?? '', 'http://x').searchParams.get('since') ?? 0);
       return sendJson(res, 200, { ...setupStatus(setupJob), since });
@@ -1103,6 +1106,8 @@ async function startEditor(a: Args) {
     res.end(readFileSync(file));
   });
   editorServer = server;
+  // a setup runs in its own process group, out of reach of the terminal's Ctrl+C: stop it as Quit does
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, quitEditor);
   let port = first;
   server.on('error', (e: NodeJS.ErrnoException) => {
     if (e.code === 'EADDRINUSE' && port < first + 20) server.listen(++port, '127.0.0.1');
