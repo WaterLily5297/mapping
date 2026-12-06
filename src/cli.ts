@@ -482,8 +482,29 @@ interface ServerJob {
   /** the star fit was limited to keep most of the model's chart */
   fitPartial?: boolean;
   error?: string;
+  /** status pushes for GET /api/ai/jobs/:id/events */
+  events: EventChannel;
 }
 let currentJob: ServerJob | null = null;
+function newAiJob(): ServerJob {
+  return { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now(), events: new EventChannel() };
+}
+function aiStatus(sj: ServerJob) {
+  return {
+    state: sj.state, seconds: Math.round((Date.now() - sj.started) / 1000), log: sj.log.slice(-12),
+    osu: sj.osu, styleCheck: sj.styleCheck, removedOverlaps: sj.removedOverlaps, stars: sj.stars, fitFrom: sj.fitFrom, fitPartial: sj.fitPartial, candidates: sj.candidates, advanced: sj.advanced, seamFixes: sj.seamFixes, sectionSummary: sj.sectionSummary, issues: sj.issues, postTrace: sj.postTrace, error: sj.error,
+  };
+}
+/** push the job's status to its event streams, closing them once the job has ended */
+function pushAiStatus(sj: ServerJob) {
+  if (sj.state === 'running') sj.events.publish('status', aiStatus(sj));
+  else sj.events.end('status', aiStatus(sj));
+}
+function aiLog(sj: ServerJob, line: string) {
+  sj.log.push(line);
+  if (sj.log.length > 200) sj.log.shift();
+  pushAiStatus(sj);
+}
 
 function sendJson(res: ServerResponse, code: number, body: unknown) {
   res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(body));
@@ -505,7 +526,15 @@ function readBody(req: IncomingMessage, limit = 120 * 1024 * 1024): Promise<stri
 
 /** an engine setup started from the app (one at a time) */
 type SetupWhat = 'ai' | 'mug' | 'separation';
-interface SetupJob { id: string; what: SetupWhat; state: 'running' | 'done' | 'error' | 'cancelled'; log: string[]; started: number; child?: ReturnType<typeof spawn>; exit?: number | null }
+interface SetupJob { id: string; what: SetupWhat; state: 'running' | 'done' | 'error' | 'cancelled'; log: string[]; started: number; child?: ReturnType<typeof spawn>; exit?: number | null; events: EventChannel }
+function setupStatus(job: SetupJob) {
+  return { state: job.state, exit: job.exit, what: job.what, seconds: Math.round((Date.now() - job.started) / 1000), log: job.log.slice(-60), total: job.log.length };
+}
+/** push the setup's status to its event streams, closing them once it has ended */
+function pushSetupStatus(job: SetupJob) {
+  if (job.state === 'running') job.events.publish('status', setupStatus(job));
+  else job.events.end('status', setupStatus(job));
+}
 let setupJob: SetupJob | null = null;
 
 /** the latest voice/background separation (one at a time; its files stay until the next one) */
@@ -530,7 +559,7 @@ const SETUPS: Record<SetupWhat, { script: string; dir: () => string; dirVar: str
 function startSetup(what: SetupWhat, cpu: boolean): SetupJob {
   const S = SETUPS[what];
   const script = scriptCommand(scriptsDir(dirname(fileURLToPath(import.meta.url))), S.script, cpu ? ['--cpu'] : []);
-  const job: SetupJob = { id: Math.random().toString(36).slice(2), what, state: 'running', log: [], started: Date.now() };
+  const job: SetupJob = { id: Math.random().toString(36).slice(2), what, state: 'running', log: [], started: Date.now(), events: new EventChannel() };
   // install where maniamap looks (environment, settings file or default) and remember it
   const dir = S.dir();
   const dirVar = S.dirVar;
@@ -544,6 +573,7 @@ function startSetup(what: SetupWhat, cpu: boolean): SetupJob {
       job.log.push(line.slice(0, 300));
       if (job.log.length > 400) job.log.shift();
     }
+    pushSetupStatus(job);
   };
   child.stdout?.on('data', push);
   child.stderr?.on('data', push);
@@ -551,8 +581,9 @@ function startSetup(what: SetupWhat, cpu: boolean): SetupJob {
     job.exit = code;
     if (job.state === 'running') job.state = code === 0 ? 'done' : 'error';
     if (code === 0) saveConfig({ [S.key]: dir });
+    pushSetupStatus(job);
   });
-  child.on('error', (e) => { job.log.push(String(e)); job.state = 'error'; });
+  child.on('error', (e) => { job.log.push(String(e)); job.state = 'error'; pushSetupStatus(job); });
   console.log(`setup ${what} started from the app`);
   return job;
 }
@@ -583,12 +614,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       setupJob = startSetup(what, !!body.cpu);
       return sendJson(res, 200, { id: setupJob.id });
     }
-    const sm = /^\/api\/setup\/(\w+)(\/cancel)?$/.exec(path);
+    const sm = /^\/api\/setup\/(\w+)(\/cancel|\/events)?$/.exec(path);
     if (sm) {
       if (!setupJob || setupJob.id !== sm[1]) return sendJson(res, 404, { error: 'no such setup' });
-      if (sm[2] && req.method === 'POST') { if (setupJob.state === 'running') { setupJob.state = 'cancelled'; killTree(setupJob.child); } return sendJson(res, 200, { state: setupJob.state }); }
+      if (sm[2] === '/cancel' && req.method === 'POST') { if (setupJob.state === 'running') { setupJob.state = 'cancelled'; killTree(setupJob.child); pushSetupStatus(setupJob); } return sendJson(res, 200, { state: setupJob.state }); }
+      if (sm[2] === '/events' && req.method === 'GET') return setupJob.events.subscribe(req, res);
       const since = Number(new URL(req.url ?? '', 'http://x').searchParams.get('since') ?? 0);
-      return sendJson(res, 200, { state: setupJob.state, exit: setupJob.exit, what: setupJob.what, seconds: Math.round((Date.now() - setupJob.started) / 1000), log: setupJob.log.slice(-60), total: setupJob.log.length, since });
+      return sendJson(res, 200, { ...setupStatus(setupJob), since });
     }
     if (path === '/api/separation/status' && req.method === 'GET') {
       const sp = findSeparationInstall();
@@ -676,7 +708,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         writeFileSync(audioPath, Buffer.from(String(body.audioBase64 || ''), 'base64'));
         const target = Number(body.stars ?? 3.5);
         const ln = Number(body.ln ?? 0.05);
-        const sj: ServerJob = { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now() };
+        const sj = newAiJob();
         currentJob = sj;
         let job;
         try {
@@ -686,10 +718,11 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
             steps: Number(body.steps ?? 50), cfg: Number(body.cfgMug ?? 5), seed: body.seed !== undefined ? Number(body.seed) : undefined,
             bpm: Number(body.bpm) > 0 ? Number(body.bpm) : undefined, offset: Number(body.offset ?? 0),
             title: typeof body.title === 'string' ? body.title : undefined, artist: typeof body.artist === 'string' ? body.artist : undefined,
-          }, mugRunner(), (line) => { sj.log.push(line); if (sj.log.length > 200) sj.log.shift(); }, mug);
+          }, mugRunner(), (line) => aiLog(sj, line), mug);
         } catch (e) {
           rmSync(work, { recursive: true, force: true });
           sj.state = 'error'; sj.error = (e as Error).message;
+          pushAiStatus(sj);
           return sendJson(res, 400, { error: sj.error });
         }
         sj.job = job;
@@ -707,7 +740,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         }).catch((e: Error) => {
           sj.state = sj.state === 'cancelled' ? 'cancelled' : 'error';
           sj.error = e.message;
-        }).finally(() => rmSync(work, { recursive: true, force: true }));
+        }).finally(() => { pushAiStatus(sj); rmSync(work, { recursive: true, force: true }); });
         return sendJson(res, 200, { id: sj.id });
       }
       const inst = findAiInstall((a['ai-dir'] as string) || undefined);
@@ -731,9 +764,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       if (Array.isArray(body.sections) && body.sections.length > 0) {
         const sections = body.sections as SectionSpec[];
         const onlyId = typeof body.onlySectionId === 'string' ? body.onlySectionId : undefined;
-        const sj: ServerJob = { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now() };
+        const sj = newAiJob();
         currentJob = sj;
-        const pushLog = (line: string) => { sj.log.push(line); if (sj.log.length > 200) sj.log.shift(); };
+        const pushLog = (line: string) => aiLog(sj, line);
         const baseMap = typeof body.baseOsu === 'string' && body.baseOsu.trim()
           ? parseOsu(body.baseOsu)
           : typeof body.timingOsu === 'string' && body.timingOsu.trim()
@@ -871,7 +904,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         })().catch((e: Error) => {
           sj.state = sj.state === 'cancelled' ? 'cancelled' : 'error';
           sj.error = e.message;
-        }).finally(() => rmSync(work, { recursive: true, force: true }));
+        }).finally(() => { pushAiStatus(sj); rmSync(work, { recursive: true, force: true }); });
         console.log(`AI section job ${sj.id}: ${keys}K ${toRun.length} section(s)${onlyId ? ` (regen ${onlyId})` : ''}`);
         return sendJson(res, 200, { id: sj.id });
       }
@@ -904,9 +937,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       };
       opts.stars = modelStars(keys, opts.stars!, !!opts.mapperId);
       // style/dump (notes on nearly every sound) is sent as asked; resolveGenerationParams reports it when it goes past the ceiling
-      const sj: ServerJob = { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now() };
+      const sj = newAiJob();
       currentJob = sj;
-      const pushLog = (line: string) => { sj.log.push(line); if (sj.log.length > 200) sj.log.shift(); };
+      const pushLog = (line: string) => aiLog(sj, line);
       sj.issues = [...resolvedWhole.issues];
       for (const iss of resolvedWhole.issues) pushLog(formatIssue(iss));
       const candidates = mode ? requestedCandidates : Math.max(1, Math.min(6, Math.round(Number(body.candidates) || 1)));
@@ -990,22 +1023,20 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       }).catch((e: Error) => {
         sj.state = sj.state === 'cancelled' ? 'cancelled' : 'error';
         sj.error = e.message;
-      }).finally(() => rmSync(work, { recursive: true, force: true }));
+      }).finally(() => { pushAiStatus(sj); rmSync(work, { recursive: true, force: true }); });
       console.log(`AI job ${sj.id}: ${keys}K ${opts.stars}*${opts.descriptors ? ' ' + opts.descriptors.join(',') : ''}`);
       return sendJson(res, 200, { id: sj.id });
     }
-    const m = /^\/api\/ai\/jobs\/(\w+)$/.exec(path);
+    const m = /^\/api\/ai\/jobs\/(\w+)(\/events)?$/.exec(path);
     if (m) {
       const sj = currentJob && currentJob.id === m[1] ? currentJob : null;
       if (!sj) return sendJson(res, 404, { error: 'no such job' });
+      if (m[2]) return req.method === 'GET' ? sj.events.subscribe(req, res) : sendJson(res, 405, { error: 'GET only' });
       if (req.method === 'DELETE') {
-        if (sj.state === 'running') { sj.state = 'cancelled'; sj.job?.cancel(); }
+        if (sj.state === 'running') { sj.state = 'cancelled'; sj.job?.cancel(); pushAiStatus(sj); }
         return sendJson(res, 200, { state: sj.state });
       }
-      return sendJson(res, 200, {
-        state: sj.state, seconds: Math.round((Date.now() - sj.started) / 1000), log: sj.log.slice(-12),
-        osu: sj.osu, styleCheck: sj.styleCheck, removedOverlaps: sj.removedOverlaps, stars: sj.stars, fitFrom: sj.fitFrom, fitPartial: sj.fitPartial, candidates: sj.candidates, advanced: sj.advanced, seamFixes: sj.seamFixes, sectionSummary: sj.sectionSummary, issues: sj.issues, postTrace: sj.postTrace, error: sj.error,
-      });
+      return sendJson(res, 200, aiStatus(sj));
     }
     return sendJson(res, 404, { error: 'unknown endpoint' });
   } catch (e) {
@@ -2166,12 +2197,12 @@ async function main() {
       const parts = separationMode(a.parts);
       const device = a.device === 'cpu' || a.device === 'cuda' ? a.device : 'auto';
       let last = -1;
-      const job = runSeparation(input, out, sepRunner(), { parts, device }, (line) => { if (!/Warning: You are sending/.test(line)) console.log(line); });
-      const tick = setInterval(() => { const p = Math.floor(job.progress() * 10); if (p !== last) { last = p; process.stdout.write(`  ${p * 10}%\r`); } }, 500);
+      const onProgress = (progress: number) => { const p = Math.floor(progress * 10); if (p !== last) { last = p; process.stdout.write(`  ${p * 10}%\r`); } };
+      const job = runSeparation(input, out, sepRunner(), { parts, device, onProgress }, (line) => { if (!/Warning: You are sending/.test(line)) console.log(line); });
       try {
         const r = await job.done;
         console.log(`\nwrote ${Object.values(r.files).join(', ')}${r.info.seconds ? ` in ${r.info.seconds} s on the ${r.info.device}` : ''}`);
-      } catch (e) { die((e as Error).message); } finally { clearInterval(tick); }
+      } catch (e) { die((e as Error).message); }
       return;
     }
     case 'mug-status': {

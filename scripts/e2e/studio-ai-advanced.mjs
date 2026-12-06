@@ -52,9 +52,11 @@ const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 const bodies = [];
+// the app follows AI jobs over SSE: answer with the final status event (the stream then closes)
+const sseStatus = (status) => `event: status\ndata: ${JSON.stringify(status)}\n\n`;
 await page.route('**/api/ai/status', (r) => r.fulfill({ json: { available: true, dir: '/fake', loras: [] } }));
 await page.route('**/api/ai/jobs', (r) => { bodies.push(JSON.parse(r.request().postData())); r.fulfill({ json: { id: `j${bodies.length}` } }); });
-await page.route(/\/api\/ai\/jobs\/j\d+$/, (r) => r.fulfill({ json: { state: 'done', seconds: 1, log: [], osu, stars: 2, styleCheck: [], advanced: bodies[bodies.length - 1].advanced ? report : undefined } }));
+await page.route(/\/api\/ai\/jobs\/j\d+\/events$/, (r) => r.fulfill({ contentType: 'text/event-stream', body: sseStatus({ state: 'done', seconds: 1, log: [], osu, stars: 2, styleCheck: [], advanced: bodies[bodies.length - 1].advanced ? report : undefined }) }));
 const ok = (c, m) => { if (!c) throw new Error(m); console.log(`ok  ${m}`); };
 
 await page.goto(`${url}/#generate`);

@@ -44,6 +44,7 @@ import { initReferencePanel, renderReferenceMatches } from './refpanel';
 import { suggestReferencesFromAudio } from '../automap/retrieval';
 import { initEditorAnalysis } from './editor-analysis';
 import { initTrainPanel } from './trainpanel';
+import { followAiJob, type AiJobStatus } from './aijob';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const $$ = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)];
@@ -954,33 +955,32 @@ async function runAiMap() {
   $('ai-progress').hidden = false;
   $('ai-check').innerHTML = '';
   status(`AI generating ${keys}K${tags.length ? ` (${tags.join(', ')})` : ''}…`);
-  const poll = async () => {
-    if (!aiJobId) return;
-    let s;
-    try { s = await (await fetch(`api/ai/jobs/${aiJobId}`, { headers: API_HEADERS })).json(); } catch { setTimeout(poll, 2000); return; }
-    $('ai-progress').textContent = `${s.seconds}s\n${(s.log ?? []).slice(-8).join('\n')}`;
-    $('am-status').textContent = s.state === 'running' ? `${s.seconds}s…` : '';
-    if (s.state === 'running') { setTimeout(poll, 1500); return; }
-    aiJobId = null;
-    $('ai-cancel').hidden = true;
-    $<HTMLButtonElement>('am-run').disabled = false;
-    if (s.state !== 'done') { status(`AI ${s.state}: ${(s.error ?? '').split('\n')[0]}`); return; }
-    const gen = parseOsu(s.osu);
-    const starNote = s.stars !== undefined ? ` ${Number(s.stars).toFixed(2)}★${s.fitFrom !== undefined ? ` (adjusted from ${Number(s.fitFrom).toFixed(2)}★)` : ''}` : '';
-    if (applyGenerated(gen, keys, useTiming, `AI-mapped${starNote}`)) {
-      const check = $('ai-check');
-      check.innerHTML = '';
-      for (const c of (s.styleCheck ?? []) as { tag: string; matched: boolean; score?: number; judgedOn?: 'rhythm' }[]) {
-        const d = document.createElement('div');
-        d.className = `tag ${c.matched ? 'ok' : 'miss'}`;
-        d.innerHTML = `<code></code><span class="score">${c.score !== undefined ? c.score.toFixed(2) : ''}</span><span class="why">${c.matched ? 'found in the generated map' : c.judgedOn === 'rhythm' ? 'not clearly found: judged on rhythm variety, which forced patterns keep from the AI' : 'not clearly found: try a higher style strength or another seed'}</span>`;
-        d.querySelector('code')!.textContent = c.tag;
-        check.append(d);
-      }
-      $('ai-progress').hidden = true;
-    }
+  const show = (st: AiJobStatus) => {
+    $('ai-progress').textContent = `${st.seconds}s\n${(st.log ?? []).slice(-8).join('\n')}`;
+    $('am-status').textContent = st.state === 'running' ? `${st.seconds}s…` : '';
   };
-  setTimeout(poll, 1000);
+  // the server pushes the job's status as it changes and closes the stream when it ends
+  let s: AiJobStatus;
+  try { s = await followAiJob(j.id, API_HEADERS, show); } catch (e) { s = { state: 'error', seconds: 0, error: `lost the app server: ${(e as Error).message}` }; }
+  show(s);
+  aiJobId = null;
+  $('ai-cancel').hidden = true;
+  $<HTMLButtonElement>('am-run').disabled = false;
+  if (s.state !== 'done' || !s.osu) { status(`AI ${s.state}: ${(s.error ?? '').split('\n')[0]}`); return; }
+  const gen = parseOsu(s.osu);
+  const starNote = s.stars !== undefined ? ` ${Number(s.stars).toFixed(2)}★${s.fitFrom !== undefined ? ` (adjusted from ${Number(s.fitFrom).toFixed(2)}★)` : ''}` : '';
+  if (applyGenerated(gen, keys, useTiming, `AI-mapped${starNote}`)) {
+    const check = $('ai-check');
+    check.innerHTML = '';
+    for (const c of s.styleCheck ?? []) {
+      const d = document.createElement('div');
+      d.className = `tag ${c.matched ? 'ok' : 'miss'}`;
+      d.innerHTML = `<code></code><span class="score">${c.score !== undefined ? c.score.toFixed(2) : ''}</span><span class="why">${c.matched ? 'found in the generated map' : c.judgedOn === 'rhythm' ? 'not clearly found: judged on rhythm variety, which forced patterns keep from the AI' : 'not clearly found: try a higher style strength or another seed'}</span>`;
+      d.querySelector('code')!.textContent = c.tag;
+      check.append(d);
+    }
+    $('ai-progress').hidden = true;
+  }
 }
 
 $('ai-cancel').addEventListener('click', async () => {

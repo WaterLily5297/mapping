@@ -60,3 +60,19 @@ export async function readEvents(url: string, init: Omit<RequestInit, 'headers'>
     if (hit.stop) { await reader.cancel(); return hit.stop; }
   }
 }
+
+/**
+ * Follow a job's `status` events (the server's EventChannel pattern) until its state is no longer
+ * "running"; that final status is returned. Throws if the stream closes before the job ends.
+ */
+export async function followStatus<T extends { state: string }>(url: string, headers: Record<string, string>, onRunning: (status: T) => void): Promise<T> {
+  const last = await readEvents(url, { headers }, (e) => {
+    if (e.event !== 'status') return false;
+    const status = JSON.parse(e.data) as T;
+    if (status.state !== 'running') return true;
+    onRunning(status);
+    return false;
+  });
+  if (!last) throw new Error(`the progress stream closed before the job finished (${url})`);
+  return JSON.parse(last.data) as T;
+}
