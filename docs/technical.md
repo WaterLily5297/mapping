@@ -989,7 +989,9 @@ The result screen ("Shapes & movement") and `maniamap info` show both. `scripts/
 | Right click | delete note (or the whole selection) |
 | Ctrl+A/C/X/V, Ctrl+H, Del | select all, copy, cut, paste at the current time, mirror the selection, delete |
 | Ctrl+Z / Ctrl+Y | undo / redo |
-| Tab | live mapping: press the column keys while the song plays (hold for an LN). Change the key layout on the *Keys* tab |
+| Tab | live mapping: press the column keys while the song plays (hold for an LN). Change the key layout on the *Keys* tab. While regeneration candidates are shown: the next candidate |
+| T | on the *Timing* tab: tap BPM; elsewhere: edit the target tension curve (drag a point, double-click adds, Del removes) |
+| G | with a range set: regenerate it with auv1 (*Lens* tab); Enter adopts the shown candidate, Esc discards (or cancels a running request) |
 | Ctrl+S | save .osu |
 
 The map is autosaved to the browser's localStorage. The audio is not saved, so reopen it after a reload.
@@ -1009,6 +1011,9 @@ src/analysis/feel.ts     the Feel panel's measurements
 src/analysis/tension.ts  chart tension per beat (auv1 label definition; independent of feel*)
 src/analysis/lensformat.ts, strictjson.ts  maniamap.lens / maniamap.tension v1 files: strict reading, byte-stable writing
 src/ui/lensstore.ts      Chart Lens / Tension Curve storage (IndexedDB) + built-in lenses in src/data/lenses/
+src/ui/lenspanel.ts      Editor Lens tab: lens editing, tension curve, range regeneration with auv1
+src/ai/auv1.ts, auv1server.ts  auv1 workbench protocol (bars, events, range rule, mock) and the /api/auv1/* routes
+src/ui/auv1client.ts     reads /api/auv1/* event streams (SSE over fetch)
 src/tools/sv.ts, judge.ts, osr.ts  scroll velocity edits, osu!mania judging, replay files
 src/ui/compose.ts, timingdesign.ts  the Compose / Timing & SV / Design & Replay workspaces
 src/ai/separation.ts     voice/background separation bridge (Demucs, installed separately); scripts/sep/separate.py
@@ -1164,6 +1169,13 @@ Completely decoupled from strict Vibe Mapping and chart generation, `scoreFeel(m
 
 - **Chart tension τ per beat:** `computeChartTension(map, keys)` measures, for every beat from the first head to the last head or release, the head rate in a window of one bar on each side of the beat (`NPS`), the share of chord heads, the share of jack heads (same lane within 180 ms), and long-note coverage, then normalizes by the chart's own 90th percentile: `τ = clip(raw / p90, 0, 1.5)` with 16 bins. Beats follow the red lines exactly as the beat-grid clock does (48 ticks per beat). The values match the auv1 training labels; `test/fixtures/tension-golden.json` is the shared check (tolerance 1e-9). It is a separate module from the Feel panel's measurements.
 - **Chart Lens (`maniamap.lens` v1) and Tension Curve (`maniamap.tension` v1) files:** song-independent style presets (MIT) and per-song tension edits keyed by the audio SHA-256. Reading is strict: duplicate keys, unknown or missing fields, out-of-range values, a BOM, control characters, a `1.0` where an integer is required, or files over 64 KB are errors; nothing is rounded or corrected. Writing is byte-stable (sorted keys, 2-space indent, LF, integers without a decimal point) so the Python tools write the same bytes (`test/fixtures/lens-golden.json`). Built-in lenses are in `src/data/lenses/`; user lenses and curves stay in the browser's IndexedDB (`maniamap.lenses`, `maniamap.tension`).
+
+### auv1 workbench in the Editor (`src/ui/lenspanel.ts`, `src/ai/auv1server.ts`)
+
+- **Lens tab (Compose):** pick a built-in or saved lens, change Sound Priority, reference patterns (0–100% strength), articulation and the tension transform, then *Save* (built-ins stay read-only), *Import* / *Paste* / drop a `.lens.json`, *Export* / *Copy*. Only patterns you mark as your own are embedded in a lens; patterns from other charts are never written into it.
+- **Tension curve:** the waveform column shows the target curve (solid) and the chart's own tension (dotted, `src/analysis/tension.ts`). `T` edits the target; *From chart* starts it from the chart, one point per bar. Edits are part of undo and are saved per song (audio SHA-256) in the browser.
+- **Range regeneration:** with a range set, `G` (or *Regenerate*) snaps the range to bars and asks auv1 for candidates. They appear as dashed outlines; `Tab` shows the next, `Enter` adopts one as a single undoable step (notes outside the range are checked to be unchanged), `Esc` discards or cancels. *Whole song* uses the same flow for the full chart.
+- **Server:** `GET /api/auv1/status`, `POST /api/auv1/songs`, `/generate`, `/regenerate` (Server-Sent Events: `request`, `progress`, `song`, `candidate`, `done`, `error`) and `POST /api/auv1/cancel`. Requests are validated first, lens and tension texts with the strict file rules. The inference bridge to `experiments/auv1/serve.py` is not connected yet, so the status says `available: false` and the tab explains why. Started with `MANIAMAP_AUV1_MOCK=1`, the server uses a deterministic mock engine so the workflow can be tested (`scripts/e2e/editor-auv1.mjs`).
 
 ## Related projects worth studying
 

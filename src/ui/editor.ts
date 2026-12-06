@@ -9,6 +9,8 @@ import type { KinematicsReport } from '../analysis/kinematics';
 import { ZOOM_DEFAULT, clampZoom } from './zoom';
 import { SIGNAL, AMBER, COOL, rgba } from './palette';
 import { noteSkin, noteImageFor, noteHeightRatio, drawNoteBody } from './noteskin';
+import { computeChartTension, TensionError, TAU_MAX, type ChartTension } from '../analysis/tension';
+import { replaceRange, outsideUnchanged } from '../ai/auv1';
 
 export type Mode = 'select' | 'note' | 'hold';
 
@@ -49,7 +51,13 @@ export function defaultLayout(keys: number): string {
   return 'qwertyuiopasdfghjkl;'.slice(0, keys);
 }
 
-interface Snapshot { map: Beatmap }
+/** A target tension point: [ms, τ], τ in 0..1.5 (auv1 `maniamap.tension` points). */
+export type TensionPoint = [number, number];
+
+/** One regeneration candidate for the range (auv1 workbench), shown as outlines until adopted. */
+export interface RangeCandidate { notes: Note[]; score: number; warnings: string[]; ms: number }
+
+interface Snapshot { map: Beatmap; tension: TensionPoint[] }
 
 export class Editor {
   map: Beatmap;
@@ -92,6 +100,29 @@ export class Editor {
   /** range for range-based tools (auto-map into range) */
   rangeA: number | null = null;
   rangeB: number | null = null;
+  /** auv1 workbench: the target tension curve (solid) over the waveform column; part of undo */
+  tensionTarget: TensionPoint[] = [];
+  /** draw the target and the chart's own tension (dotted) over the waveform column */
+  showTension = true;
+  /** T: edit the target curve (drag a point, double-click adds, Delete removes) */
+  tensionEdit = false;
+  /** why the chart's own tension cannot be computed (no red line, ...), or null */
+  tensionProblem: string | null = null;
+  private tensionSel = -1;
+  private tensionCache: ChartTension | null | undefined = undefined;
+  /** called after the target curve changed (edit, undo, redo) */
+  onTensionChange: () => void = () => {};
+  /** auv1 workbench: candidates for [lo, hi), one shown at a time (Tab next, Enter adopt, Esc discard) */
+  candidates: RangeCandidate[] = [];
+  candidateIndex = 0;
+  candidateRange: [number, number] | null = null;
+  /** performance.now() when the running regeneration started, or null */
+  regenStarted: number | null = null;
+  /** G with a range set: ask for candidates; Esc while one runs: cancel it */
+  onRegenerate: () => void = () => {};
+  onRegenCancel: () => void = () => {};
+  /** called when the shown candidates change (added, next, adopted, discarded) */
+  onCandidates: () => void = () => {};
 
   private undoStack: Snapshot[] = [];
   private redoStack: Snapshot[] = [];
@@ -100,6 +131,7 @@ export class Editor {
     | { kind: 'move'; startT: number; startCol: number; before: Beatmap; orig: Map<Note, { time: number; endTime?: number; column: number }>; anchor: Note }
     | { kind: 'box'; t0: number; c0: number; t1: number; c1: number; additive: boolean }
     | { kind: 'hold'; note: Note; before: Beatmap }
+    | { kind: 'tension'; idx: number; before: TensionPoint[] }
     | null = null;
   private hover: { t: number; col: number } | null = null;
   private liveDown = new Map<string, Note>();
@@ -131,7 +163,7 @@ export class Editor {
 
   /** Replace the map (e.g. after a tool). Pushes undo. */
   commit(next: Beatmap, label = 'edit'): void {
-    this.undoStack.push({ map: this.map });
+    this.undoStack.push({ map: this.map, tension: this.tensionTarget });
     if (this.undoStack.length > 200) this.undoStack.shift();
     this.redoStack = [];
     this.map = next;
@@ -141,7 +173,7 @@ export class Editor {
 
   /** Snapshot before an in-place mutation, then call afterChange. */
   private checkpoint(): void {
-    this.undoStack.push({ map: cloneBeatmap(this.map) });
+    this.undoStack.push({ map: cloneBeatmap(this.map), tension: this.tensionTarget });
     if (this.undoStack.length > 200) this.undoStack.shift();
     this.redoStack = [];
   }
@@ -149,6 +181,7 @@ export class Editor {
   private afterChange(label: string): void {
     if (this.layout.length !== this.keys) this.layout = defaultLayout(this.keys);
     this.overviewCache = null;
+    this.tensionCache = undefined;
     this.onStatus(label);
     this.onChange();
   }
@@ -156,19 +189,25 @@ export class Editor {
   undo(): void {
     const s = this.undoStack.pop();
     if (!s) return;
-    this.redoStack.push({ map: this.map });
-    this.map = s.map;
-    this.selected.clear();
-    this.afterChange('undo');
+    this.redoStack.push({ map: this.map, tension: this.tensionTarget });
+    this.restore(s, 'undo');
   }
 
   redo(): void {
     const s = this.redoStack.pop();
     if (!s) return;
-    this.undoStack.push({ map: this.map });
+    this.undoStack.push({ map: this.map, tension: this.tensionTarget });
+    this.restore(s, 'redo');
+  }
+
+  private restore(s: Snapshot, label: string): void {
+    const tensionChanged = s.tension !== this.tensionTarget;
     this.map = s.map;
+    this.tensionTarget = s.tension;
+    this.tensionSel = -1;
     this.selected.clear();
-    this.afterChange('redo');
+    this.afterChange(label);
+    if (tensionChanged) this.onTensionChange();
   }
 
   /** how many times a different map was loaded (results computed for an older map can tell) */
@@ -181,6 +220,7 @@ export class Editor {
     this.undoStack = [];
     this.redoStack = [];
     this.selected.clear();
+    this.clearCandidates();
     this.afterChange('loaded');
   }
 
@@ -321,10 +361,30 @@ export class Editor {
       else this.step(e.deltaY < 0 ? 1 : -1, e.shiftKey ? 4 : 1);
     }, { passive: false });
 
+    c.addEventListener('dblclick', (e) => {
+      if (this.play || !this.tensionEdit) return;
+      const { x, y } = this.pos(e);
+      if (!this.inWaveColumn(x)) return;
+      const pts = [...this.tensionTarget];
+      const t0 = this.tensionTime(y, -1, []);
+      const at = pts.findIndex((p) => p[0] >= t0);
+      const point: TensionPoint = [t0, this.xToTau(x)];
+      if (at >= 0 && pts[at][0] === t0) pts[at] = point;
+      else pts.splice(at < 0 ? pts.length : at, 0, point);
+      this.setTensionTarget(pts, 'tension point added');
+      this.tensionSel = pts.indexOf(point);
+    });
+
     c.addEventListener('mousedown', (e) => {
       c.focus();
       if (this.play) return;
       const { x, y } = this.pos(e);
+      if (this.tensionEdit && e.button === 0 && this.inWaveColumn(x)) {
+        this.tensionSel = this.tensionPointAt(x, y);
+        if (this.tensionSel >= 0) this.drag = { kind: 'tension', idx: this.tensionSel, before: this.tensionTarget };
+        this.onChange();
+        return;
+      }
       const now = this.audio.now();
       const t = this.yToTime(y, now);
       const col = this.xToCol(x);
@@ -382,7 +442,11 @@ export class Editor {
       this.hover = col >= 0 && col < this.keys && y > 0 && y < this.H ? { t: this.snapped(t), col } : null;
       const d = this.drag;
       if (!d) return;
-      if (d.kind === 'box') {
+      if (d.kind === 'tension') {
+        const pts = d.before.map((p) => [...p] as TensionPoint);
+        pts[d.idx] = [this.tensionTime(y, d.idx, pts), this.xToTau(x)];
+        this.tensionTarget = pts;
+      } else if (d.kind === 'box') {
         d.t1 = t;
         d.c1 = col;
       } else if (d.kind === 'hold') {
@@ -406,6 +470,15 @@ export class Editor {
       const d = this.drag;
       this.drag = null;
       if (!d) return;
+      if (d.kind === 'tension') {
+        const moved = this.tensionTarget;
+        if (moved !== d.before) {
+          this.tensionTarget = d.before;
+          this.setTensionTarget(moved, 'tension point moved');
+          this.tensionSel = d.idx;
+        }
+        return;
+      }
       if (d.kind === 'box') {
         const [ta, tb] = [Math.min(d.t0, d.t1), Math.max(d.t0, d.t1)];
         const [ca, cb] = [Math.min(d.c0, d.c1), Math.max(d.c0, d.c1)];
@@ -434,8 +507,122 @@ export class Editor {
   }
 
   private pushUndo(before: Beatmap): void {
-    this.undoStack.push({ map: before });
+    this.undoStack.push({ map: before, tension: this.tensionTarget });
     this.redoStack = [];
+  }
+
+  // ------------------------------------------------------------ auv1 workbench: tension and candidates
+
+  /** The chart's own tension per beat (cached until the chart changes); null when it cannot be computed. */
+  chartTension(): ChartTension | null {
+    if (this.tensionCache !== undefined) return this.tensionCache;
+    try {
+      this.tensionCache = computeChartTension(this.map, this.keys);
+      this.tensionProblem = null;
+    } catch (err) {
+      if (!(err instanceof TensionError)) throw err;
+      this.tensionCache = null;
+      this.tensionProblem = err.message;
+    }
+    return this.tensionCache;
+  }
+
+  /** Replace the target curve as one undoable step (points sorted by ms, τ clipped to 0..1.5 by the caller). */
+  setTensionTarget(points: TensionPoint[], label = 'tension curve'): void {
+    this.undoStack.push({ map: cloneBeatmap(this.map), tension: this.tensionTarget });
+    if (this.undoStack.length > 200) this.undoStack.shift();
+    this.redoStack = [];
+    this.tensionTarget = points;
+    this.tensionSel = -1;
+    this.onStatus(label);
+    this.onTensionChange();
+  }
+
+  toggleTensionEdit(): void {
+    this.tensionEdit = !this.tensionEdit;
+    this.tensionSel = -1;
+    if (this.tensionEdit) this.showTension = true;
+    this.onStatus(this.tensionEdit ? 'tension edit ON: drag a point, double-click adds, Delete removes, T ends' : 'tension edit off');
+    this.onChange();
+  }
+
+  /** x of the waveform column (where the tension curve is drawn) */
+  get waveX(): number { return this.fieldX + this.colW * this.keys + 8; }
+  private static readonly WAVE_W = 80;
+  private tauToX(tau: number): number { return this.waveX + 4 + (Math.min(TAU_MAX, Math.max(0, tau)) / TAU_MAX) * (Editor.WAVE_W - 8); }
+  private xToTau(x: number): number { return Math.min(TAU_MAX, Math.max(0, ((x - this.waveX - 4) / (Editor.WAVE_W - 8)) * TAU_MAX)); }
+  private inWaveColumn(x: number): boolean { return this.showWaveform && x >= this.waveX && x <= this.waveX + Editor.WAVE_W; }
+
+  /** beat-snapped time for a tension point, kept between its neighbours and inside the song */
+  private tensionTime(y: number, idx: number, pts: TensionPoint[]): number {
+    const raw = this.yToTime(y);
+    let t = redLineAt(this.map, raw) ? snapTime(this.map, raw, 1) : Math.round(raw);
+    const lo = idx > 0 ? pts[idx - 1][0] + 1 : 0;
+    const dur = this.audio.durationMs || this.lastNoteTime();
+    const hi = idx + 1 < pts.length ? pts[idx + 1][0] - 1 : dur;
+    t = Math.max(lo, Math.min(hi, t));
+    return t;
+  }
+
+  private tensionPointAt(x: number, y: number): number {
+    const now = this.audio.now();
+    let best = -1;
+    let bestD = 7;
+    this.tensionTarget.forEach(([ms, tau], i) => {
+      const d = Math.hypot(this.tauToX(tau) - x, this.timeToY(ms, now) - y);
+      if (d < bestD) { bestD = d; best = i; }
+    });
+    return best;
+  }
+
+  /** Show candidates for [lo, hi) as outlines (replaces any shown before). */
+  showCandidates(range: [number, number], list: RangeCandidate[]): void {
+    this.candidateRange = range;
+    this.candidates = list;
+    this.candidateIndex = 0;
+    this.onCandidates();
+  }
+
+  addCandidate(c: RangeCandidate): void {
+    this.candidates.push(c);
+    this.onCandidates();
+  }
+
+  clearCandidates(): void {
+    this.candidates = [];
+    this.candidateIndex = 0;
+    this.candidateRange = null;
+    this.onCandidates();
+  }
+
+  nextCandidate(): void {
+    if (!this.candidates.length) return;
+    this.candidateIndex = (this.candidateIndex + 1) % this.candidates.length;
+    this.onCandidates();
+  }
+
+  /** one line about the shown candidate (for the Lens tab), or '' */
+  candidateSummary(): string {
+    const c = this.candidates[this.candidateIndex];
+    if (!c) return '';
+    return `candidate ${this.candidateIndex + 1}/${this.candidates.length} · score ${c.score.toFixed(3)} · ${c.ms} ms${c.warnings.length ? ` · ${c.warnings.join('; ')}` : ''}`;
+  }
+
+  /** Adopt the shown candidate: replace the notes in the range as one undoable step. */
+  adoptCandidate(): void {
+    const c = this.candidates[this.candidateIndex];
+    const range = this.candidateRange;
+    if (!c || !range) return;
+    const [lo, hi] = range;
+    const next = cloneBeatmap(this.map);
+    next.notes = replaceRange(next.notes, lo, hi, c.notes.map((n) => makeNote(n.time, n.column, n.endTime)));
+    if (!outsideUnchanged(this.map.notes, next.notes, lo, hi)) throw new Error('the candidate would change notes outside the range');
+    const label = `adopted candidate ${this.candidateIndex + 1}`;
+    this.candidates = [];
+    this.candidateRange = null;
+    this.candidateIndex = 0;
+    this.commit(next, label);
+    this.onCandidates();
   }
 
   private pos(e: MouseEvent) {
@@ -477,6 +664,20 @@ export class Editor {
       }
     }
     if (!down) return;
+
+    // auv1 workbench: candidates and the tension curve take these keys while they are active
+    if (this.candidates.length && !ctrl) {
+      if (k === 'tab') { e.preventDefault(); this.nextCandidate(); return; }
+      if (k === 'enter') { e.preventDefault(); this.adoptCandidate(); return; }
+      if (k === 'escape' && this.regenStarted === null) { this.clearCandidates(); this.onStatus('candidates discarded'); return; }
+    }
+    if (k === 'escape' && this.regenStarted !== null) { this.onRegenCancel(); return; }
+    if (k === 'g' && !ctrl && (this.rangeA !== null || this.rangeB !== null)) { e.preventDefault(); this.onRegenerate(); return; }
+    if (this.tensionEdit && (k === 'delete' || k === 'backspace') && this.tensionSel >= 0) {
+      e.preventDefault();
+      this.setTensionTarget(this.tensionTarget.filter((_, i) => i !== this.tensionSel), 'tension point removed');
+      return;
+    }
 
     if (k === ' ') { e.preventDefault(); void this.audio.toggle(); return; }
     if (k === 'tab') { e.preventDefault(); this.live = !this.live; this.onStatus(this.live ? `live mapping ON — keys: ${this.layout}` : 'live mapping off'); this.onChange(); return; }
@@ -689,6 +890,8 @@ export class Editor {
       }
     }
 
+    if (this.showWaveform && this.showTension) this.drawTension(ctx, now, tBottom, tTop, H);
+
     // read-only Hand Kinematics & Cyclic Geometric Flow overlay (drawn behind notes so readability stays crisp)
     const nh = this.noteH;
     if (this.showKinematics && this.kinematics) {
@@ -856,6 +1059,23 @@ export class Editor {
       ctx.lineWidth = 1;
     }
 
+    // auv1 workbench: the shown candidate, dashed outlines inside its range
+    const cand = this.candidates[this.candidateIndex];
+    if (cand && this.candidateRange) {
+      ctx.save();
+      ctx.strokeStyle = rgba(COOL, 0.95);
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 3]);
+      for (const n of cand.notes) {
+        const end = n.endTime ?? n.time;
+        if (end < tBottom - 50 || n.time > tTop + 50) continue;
+        const x = fx + n.column * cw + pad + 1, w = cw - pad * 2 - 2;
+        const y = this.timeToY(n.time, now), y0 = n.endTime !== undefined ? this.timeToY(n.endTime, now) : y - nh;
+        ctx.strokeRect(x, Math.min(y0, y - nh), w, Math.abs(y - y0));
+      }
+      ctx.restore();
+    }
+
     // judgement line + key labels
     ctx.fillStyle = '#0a0c11';
     ctx.fillRect(fx, jy + 2, cw * K, H - jy);
@@ -892,9 +1112,68 @@ export class Editor {
     ctx.fillStyle = '#8b93a7';
     ctx.font = '12px "JetBrains Mono", ui-monospace, monospace';
     const sv = svAt(this.map, now);
-    ctx.fillText(`${fmtTime(now)}  ${Math.round(now)}ms  1/${this.divisor}  ${this.mode}${this.live ? '  LIVE' : ''}${sv !== 1 ? `  SV ${sv.toFixed(2)}x` : ''}`, 10, H - 14);
+    ctx.fillText(`${fmtTime(now)}  ${Math.round(now)}ms  1/${this.divisor}  ${this.mode}${this.live ? '  LIVE' : ''}${this.tensionEdit ? '  TENSION' : ''}${sv !== 1 ? `  SV ${sv.toFixed(2)}x` : ''}`, 10, H - 14);
+    const regenLine = this.regenLine();
+    if (regenLine) ctx.fillText(regenLine, 10, H - 30);
 
     this.drawOverview(now, tBottom, tTop);
+  }
+
+  /** status line for the running regeneration or the shown candidate (drawn above the time readout) */
+  private regenLine(): string {
+    const parts: string[] = [];
+    if (this.regenStarted !== null) parts.push(`regenerating ${((performance.now() - this.regenStarted) / 1000).toFixed(1)} s  (Esc cancels)`);
+    const c = this.candidates[this.candidateIndex];
+    if (c) {
+      parts.push(`candidate ${this.candidateIndex + 1}/${this.candidates.length}  score ${c.score.toFixed(3)}  ${c.ms} ms${c.warnings.length ? `  ! ${c.warnings.join('; ')}` : ''}`);
+      if (this.regenStarted === null) parts.push('Tab next  Enter adopt  Esc discard');
+    }
+    return parts.join('   ');
+  }
+
+  /** target tension (solid) and the chart's own tension (dotted) over the waveform column, behind the notes */
+  private drawTension(ctx: CanvasRenderingContext2D, now: number, tBottom: number, tTop: number, H: number): void {
+    const wx = this.waveX;
+    ctx.save();
+    if (this.tensionEdit) {
+      ctx.fillStyle = 'rgba(255,255,255,0.04)';
+      ctx.fillRect(wx, 0, Editor.WAVE_W, H);
+    }
+    const cur = this.chartTension();
+    if (cur && cur.times.length) {
+      ctx.strokeStyle = rgba(COOL, 0.85);
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      let started = false;
+      for (let b = 0; b < cur.times.length; b++) {
+        const t = cur.times[b];
+        if (t < tBottom - 2000 || t > tTop + 2000) continue;
+        const x = this.tauToX(cur.tau[b]), y = this.timeToY(t, now);
+        if (started) ctx.lineTo(x, y); else { ctx.moveTo(x, y); started = true; }
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    const pts = this.tensionTarget;
+    if (pts.length) {
+      ctx.strokeStyle = AMBER;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      pts.forEach(([ms, tau], i) => {
+        const x = this.tauToX(tau), y = this.timeToY(ms, now);
+        if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+      });
+      ctx.stroke();
+      if (this.tensionEdit) {
+        pts.forEach(([ms, tau], i) => {
+          if (ms < tBottom - 50 || ms > tTop + 50) return;
+          ctx.fillStyle = i === this.tensionSel ? SIGNAL : AMBER;
+          ctx.fillRect(this.tauToX(tau) - 3, this.timeToY(ms, now) - 3, 6, 6);
+        });
+      }
+    }
+    ctx.restore();
   }
 
   private drawOverview(now: number, tBottom: number, tTop: number): void {
