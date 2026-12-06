@@ -73,6 +73,7 @@ import { buildMusicMap } from './automap/musicmap';
 import { generateFromMusic } from './automap/musicchart';
 import { INSTRUMENT_PARTS, instrumentName, separationMode } from './automap/instrumentparts';
 import { defaultSeparationDir, findSeparationInstall, runSeparation, type SeparationJob, type SeparationResult } from './ai/separation';
+import { EventChannel } from './sse';
 import { findMugInstall, runMug, mugPatternsForStyle, type MugOptions, type MugJob } from './ai/mug';
 import { runVibe2, type CentreRule } from './vibe';
 
@@ -508,7 +509,15 @@ interface SetupJob { id: string; what: SetupWhat; state: 'running' | 'done' | 'e
 let setupJob: SetupJob | null = null;
 
 /** the latest voice/background separation (one at a time; its files stay until the next one) */
-interface SepServerJob { id: string; state: 'running' | 'done' | 'error' | 'cancelled'; log: string[]; started: number; work: string; job?: SeparationJob; result?: SeparationResult; error?: string }
+interface SepServerJob { id: string; state: 'running' | 'done' | 'error' | 'cancelled'; log: string[]; started: number; work: string; job?: SeparationJob; result?: SeparationResult; error?: string; events: EventChannel }
+function sepStatus(j: SepServerJob) {
+  return { state: j.state, progress: j.job?.progress() ?? 0, seconds: Math.round((Date.now() - j.started) / 1000), parts: j.result ? Object.keys(j.result.files) : [], info: j.result?.info, error: j.error, log: j.log.slice(-8) };
+}
+/** push the job's status to its event streams, closing them once the job has ended */
+function pushSepStatus(j: SepServerJob) {
+  if (j.state === 'running') j.events.publish('status', sepStatus(j));
+  else j.events.end('status', sepStatus(j));
+}
 let sepJob: SepServerJob | null = null;
 
 /** each engine's setup script, where it installs, the variable that says so, and the settings key */
@@ -595,26 +604,29 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       const audioName = basename(String(body.audioName || 'audio.mp3')).replace(/[^\w.\- ]/g, '_') || 'audio.mp3';
       const audioPath = join(work, audioName);
       writeFileSync(audioPath, Buffer.from(String(body.audioBase64 || ''), 'base64'));
-      const j: SepServerJob = { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now(), work };
+      const j: SepServerJob = { id: Math.random().toString(36).slice(2), state: 'running', log: [], started: Date.now(), work, events: new EventChannel() };
       try {
-        j.job = runSeparation(audioPath, join(work, 'out'), sepRunner(), { parts: separationMode(body.parts) }, (line) => { j.log.push(line); if (j.log.length > 200) j.log.shift(); }, sp);
+        j.job = runSeparation(audioPath, join(work, 'out'), sepRunner(), { parts: separationMode(body.parts), onProgress: () => pushSepStatus(j) }, (line) => { j.log.push(line); if (j.log.length > 200) j.log.shift(); pushSepStatus(j); }, sp);
       } catch (e) { rmSync(work, { recursive: true, force: true }); return sendJson(res, 400, { error: (e as Error).message }); }
       sepJob = j;
-      j.job.done.then((r) => { j.result = r; j.state = 'done'; }, (e: Error) => { if (j.state === 'running') { j.state = e.message === 'cancelled' ? 'cancelled' : 'error'; j.error = e.message; } });
+      pushSepStatus(j);
+      j.job.done.then((r) => { j.result = r; j.state = 'done'; }, (e: Error) => { if (j.state === 'running') { j.state = e.message === 'cancelled' ? 'cancelled' : 'error'; j.error = e.message; } })
+        .then(() => pushSepStatus(j));
       return sendJson(res, 200, { id: j.id });
     }
-    const spm = /^\/api\/separation\/jobs\/(\w+)(?:\/(cancel|vocals|background|drums|bass|piano|guitar|other))?$/.exec(path);
+    const spm = /^\/api\/separation\/jobs\/(\w+)(?:\/(cancel|events|vocals|background|drums|bass|piano|guitar|other))?$/.exec(path);
     if (spm) {
       if (!sepJob || sepJob.id !== spm[1]) return sendJson(res, 404, { error: 'no such separation' });
       const j = sepJob;
-      if (spm[2] === 'cancel' && req.method === 'POST') { if (j.state === 'running') { j.state = 'cancelled'; j.job?.cancel(); } return sendJson(res, 200, { state: j.state }); }
+      if (spm[2] === 'cancel' && req.method === 'POST') { if (j.state === 'running') { j.state = 'cancelled'; j.job?.cancel(); pushSepStatus(j); } return sendJson(res, 200, { state: j.state }); }
+      if (spm[2] === 'events' && req.method === 'GET') return j.events.subscribe(req, res);
       if (spm[2] && spm[2] !== 'cancel') {
         const f = j.result?.files[spm[2]];
         if (!f || !existsSync(f)) return sendJson(res, 404, { error: `no ${spm[2]} stem` });
         res.writeHead(200, { 'content-type': 'audio/flac', 'cache-control': 'no-store' }).end(readFileSync(f));
         return;
       }
-      return sendJson(res, 200, { state: j.state, progress: j.job?.progress() ?? 0, seconds: Math.round((Date.now() - j.started) / 1000), parts: j.result ? Object.keys(j.result.files) : [], info: j.result?.info, error: j.error, log: j.log.slice(-8) });
+      return sendJson(res, 200, sepStatus(j));
     }
     if (path === '/api/ai/status' && req.method === 'GET') {
       const inst = findAiInstall((a['ai-dir'] as string) || undefined);
