@@ -8,6 +8,7 @@
  * before the job starts, but they are never changed.
  */
 import { GATE_FIELDS, LORA_PRESETS, V33_SETTINGS, type Warning } from '../train/plan';
+import { readEvents } from './sseclient';
 
 const H = { 'x-maniamap': '1', 'content-type': 'application/json' };
 const STORE = 'maniamap.train.v1';
@@ -211,7 +212,7 @@ export function initTrainPanel(root: HTMLElement) {
     $('trv-repo').placeholder = status.defaults.v33Repo;
     $('trv-work').placeholder = status.defaults.v33Work;
     // a job started earlier (e.g. before the page was reloaded): show it
-    if (status.job && !job) { job = status.job; showJob(true); since = 0; void poll(); }
+    if (status.job && !job) { job = status.job; showJob(true); void follow(); }
   }
   // the preset changes the placeholders (the command's own defaults)
   $<HTMLSelectElement>('trl-preset').addEventListener('change', () => {
@@ -233,8 +234,7 @@ export function initTrainPanel(root: HTMLElement) {
       const r = await fetch(`/api/train/${kind}/start`, { method: 'POST', headers: H, body: JSON.stringify({ form, acknowledged: ack }) });
       const body = await r.json();
       if (!r.ok) { alertBox(kind, body.error ?? `failed (${r.status})`); return; }
-      clearTimeout(timer);
-      job = body; showJob(true); void poll();
+      job = body; showJob(true); void follow();
     };
     if (!plan.warnings.length) { await go(); return; }
     $('tr-confirm-cmd').textContent = plan.display;
@@ -262,7 +262,6 @@ export function initTrainPanel(root: HTMLElement) {
   interface JobView { id: string; kind: Kind; state: string; exit?: number | null; display: string; target?: string; seconds: number; log: string[]; next: number; dropped: number }
   let job: JobView | null = null;
   let since = 0;
-  let timer = 0;
   const logEl = () => $<HTMLPreElement>('tr-job-log');
   function showJob(reset: boolean) {
     if (!job) return;
@@ -271,40 +270,53 @@ export function initTrainPanel(root: HTMLElement) {
     $('tr-job-cmd').textContent = job.display;
     if (reset) { logEl().textContent = ''; since = 0; }
   }
-  async function poll() {
-    clearTimeout(timer);
-    if (!job) return;
-    const id = job.id, from = since;
-    let v: JobView;
-    try { v = await (await fetch(`/api/train/jobs/${id}?since=${from}`, { headers: H })).json(); } catch { if (job?.id === id) timer = window.setTimeout(poll, 3000); return; }
-    // a newer job started, or another poll already read these lines, while this request was in flight
-    if (!v.id || job?.id !== id || since !== from) return;
+  function render(v: JobView) {
     job = v;
     const atBottom = logEl().scrollTop + logEl().clientHeight >= logEl().scrollHeight - 30;
     if (v.dropped) logEl().textContent += `… ${v.dropped} lines not shown (V33 keeps full logs in W/logs/)\n`;
-    if (v.log.length) logEl().textContent += v.log.join('\n') + '\n';
+    // each event carries the lines from (next - log.length); skip any this page already shows
+    const fresh = v.log.slice(Math.max(0, since - (v.next - v.log.length)));
+    if (fresh.length) logEl().textContent += fresh.join('\n') + '\n';
     // keep the page light: the last ~3000 lines
     const lines = logEl().textContent!.split('\n');
     if (lines.length > 3000) logEl().textContent = lines.slice(-3000).join('\n');
     if (atBottom) logEl().scrollTop = logEl().scrollHeight;
-    since = v.next;
+    since = Math.max(since, v.next);
     const st = $('tr-job-state');
     st.textContent = v.state === 'running' ? 'running' : v.state === 'done' ? 'finished' : v.state === 'stopped' ? 'stopped' : `failed (exit ${v.exit ?? '?'})`;
     st.className = `pill st-${v.state}`;
     $('tr-job-time').textContent = fmtSecs(v.seconds);
     $<HTMLButtonElement>('tr-job-stop').disabled = v.state !== 'running';
-    if (v.state === 'running') timer = window.setTimeout(poll, 1500);
-    else {
-      // the job ended: show what it made
-      if (v.kind === 'dataset') { $('trd-out').value ||= v.target ?? ''; void inspectDataset(v.target ?? val('trd-out')); }
-      if (v.kind === 'lora') void refreshStatus();
-    }
     if (v.kind === 'v33' && Date.now() - lastV33 > 15000) void refreshV33();
+  }
+  /** follow the current job's output as the server pushes it, until its process exits */
+  let following = '';
+  async function follow() {
+    if (!job || following === job.id) return;
+    const id = job.id;
+    following = id;
+    try {
+      // returns when the server closes the stream (the process exited) or a newer job replaced this one
+      await readEvents(`/api/train/jobs/${id}/events?since=${since}`, { headers: H }, (e) => {
+        if (job?.id !== id) return true;
+        render(JSON.parse(e.data) as JobView);
+        return false;
+      });
+    } catch (e) {
+      if (job?.id === id) $('tr-job-state').textContent = `lost the app server: ${(e as Error).message}`;
+      return;
+    } finally {
+      if (following === id) following = '';
+    }
+    if (job?.id !== id) return;
+    // the job ended: show what it made
+    if (job.kind === 'dataset') { $('trd-out').value ||= job.target ?? ''; void inspectDataset(job.target ?? val('trd-out')); }
+    if (job.kind === 'lora') void refreshStatus();
+    if (job.kind === 'v33') void refreshV33();
   }
   $<HTMLButtonElement>('tr-job-stop').addEventListener('click', async () => {
     if (!job) return;
     await fetch(`/api/train/jobs/${job.id}/stop`, { method: 'POST', headers: H });
-    void poll();
   });
   $<HTMLButtonElement>('tr-job-copy').addEventListener('click', () => { if (job) void navigator.clipboard?.writeText(job.display); });
 

@@ -36,9 +36,11 @@ export class EventChannel {
 
   get closed() { return this.ended; }
 
-  subscribe(req: IncomingMessage, res: ServerResponse) {
+  /** `first` replaces the latest frame for this stream, e.g. a log backlog from the position it asks for */
+  subscribe(req: IncomingMessage, res: ServerResponse, first?: { event: string; data: unknown }) {
     const stream = openEventStream(res);
-    if (this.last) res.write(this.last);
+    if (first) stream.send(first.event, first.data);
+    else if (this.last) res.write(this.last);
     if (this.ended) { stream.end(); return; }
     this.streams.add(stream);
     req.on('close', () => this.streams.delete(stream));

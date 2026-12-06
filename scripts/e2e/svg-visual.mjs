@@ -44,9 +44,11 @@ page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
 await page.route('**/api/ai/status', (r) => r.fulfill({ json: { available: true, dir: '/fake', loras: [] } }));
 await page.route('**/api/ai/jobs', (r) => r.fulfill({ json: { id: 'j1' } }));
-await page.route(/\/api\/ai\/jobs\/j\d+$/, (r) => r.fulfill({ json: { state: 'done', seconds: 1, log: [], osu, stars: 2.4, styleCheck: [], issues: [
+// the app follows AI jobs over SSE: answer with the final status event (the stream then closes)
+const sseStatus = (status) => `event: status\ndata: ${JSON.stringify(status)}\n\n`;
+await page.route(/\/api\/ai\/jobs\/j\d+\/events$/, (r) => r.fulfill({ contentType: 'text/event-stream', body: sseStatus({ state: 'done', seconds: 1, log: [], osu, stars: 2.4, styleCheck: [], issues: [
   { code: 'min-gt-max-nps', severity: 'warn', stage: 'post-process', params: ['minNps', 'maxNps'], message: 'Min NPS is above Max NPS.', resolution: 'Max wins.' },
-] } }));
+] }) }));
 const ok = (c, m) => { if (!c) throw new Error(m); console.log(`ok  ${m}`); };
 const shot = async (name, sel) => { if (shots) await (sel ? page.locator(sel) : page).screenshot({ path: join(shots, `${name}.png`) }); };
 

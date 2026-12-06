@@ -17,6 +17,7 @@ import type { Beatmap } from '../core/beatmap';
 import { instrumentName } from '../automap/instrumentparts';
 import type { PartInput } from '../automap/musicmap';
 import { separateSong, separationStatus, SEPARATION_HEADERS as API, type SeparationStatus } from './separationclient';
+import { followStatus } from './sseclient';
 import { iconEl } from './icons';
 
 export interface SourcesDeps {
@@ -208,7 +209,6 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
   let stems: { song: string; audio: Uint8Array; tracks: SongTrack[]; files: Record<string, Uint8Array> } | null = null;
   let sepState: SeparationStatus | null = null;
   let running = '';
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   const refreshSep = async () => {
     sepState = await separationStatus();
@@ -228,12 +228,11 @@ export function initSourcesPanel(d: SourcesDeps): { refresh(): void; exportSet()
   const followSetup = async (id: string) => {
     running = 'setup'; disableSeparation(true);
     try {
-      for (;;) {
-        const j = await (await fetch(`api/setup/${id}`, { headers: API })).json() as { state: string; seconds: number; log: string[] };
-        jobNote(`Setting up separation… ${j.seconds} s. ${j.log[j.log.length - 1] ?? ''}`);
-        if (j.state !== 'running') { d.status(j.state === 'done' ? 'Voice and background separation is set up.' : `Separation setup ${j.state}: ${j.log.slice(-2).join(' ')}`); break; }
-        await wait(1500);
-      }
+      // the server pushes the setup's output as it is written and closes the stream when it ends
+      const j = await followStatus<{ state: string; seconds: number; log: string[] }>(`api/setup/${id}/events`, API, (st) => {
+        jobNote(`Setting up separation… ${st.seconds} s. ${st.log[st.log.length - 1] ?? ''}`);
+      });
+      d.status(j.state === 'done' ? 'Voice and background separation is set up.' : `Separation setup ${j.state}: ${j.log.slice(-2).join(' ')}`);
     } finally { running = ''; disableSeparation(false); workbenchNote(''); await refreshSep(); }
   };
   let setupId = '';

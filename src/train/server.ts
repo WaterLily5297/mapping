@@ -13,6 +13,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { IS_WINDOWS, killTree } from '../paths';
+import { EventChannel } from '../sse';
 import { findAiInstall, listLoras, loraStoreDir } from '../ai/mapperatorinator';
 import {
   confirmed, datasetPlan, loraPlan, parseDevHistory, summarizeQualityReport, v33Plan, V33_STEPS,
@@ -24,6 +25,8 @@ interface TrainJob {
   id: string; kind: Kind; state: 'running' | 'done' | 'error' | 'stopped';
   started: number; ended?: number; exit?: number | null; log: string[]; total: number;
   display: string; child?: ChildProcess; target?: string;
+  /** each event carries the lines added since the previous one; the streams close when the process exits */
+  events: EventChannel;
 }
 let job: TrainJob | null = null;
 const MAX_LOG = 2000;
@@ -43,6 +46,7 @@ function hasGpu(): boolean {
 }
 
 function pushLog(j: TrainJob, chunk: Buffer) {
+  const before = j.total;
   // progress bars rewrite one line with \r: keep the latest state of each line
   for (const part of chunk.toString('utf8').split('\n')) {
     const line = part.split('\r').filter(Boolean).pop() ?? '';
@@ -51,10 +55,11 @@ function pushLog(j: TrainJob, chunk: Buffer) {
     j.total++;
     if (j.log.length > MAX_LOG) j.log.shift();
   }
+  if (j.total > before) j.events.publish('job', jobView(j, before));
 }
 
 function startProcess(kind: Kind, plan: CommandPlan, cmd: string, args: string[], cwd: string | undefined, env: Record<string, string>, target?: string): TrainJob {
-  const j: TrainJob = { id: Math.random().toString(36).slice(2), kind, state: 'running', started: Date.now(), log: [], total: 0, display: plan.display, target };
+  const j: TrainJob = { id: Math.random().toString(36).slice(2), kind, state: 'running', started: Date.now(), log: [], total: 0, display: plan.display, target, events: new EventChannel() };
   // its own process group, so Stop reaches python children too (Ctrl+C semantics)
   const child = spawn(cmd, args, { cwd, env: { ...process.env, ...env, PYTHONUNBUFFERED: '1' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: !IS_WINDOWS });
   j.child = child;
@@ -65,8 +70,13 @@ function startProcess(kind: Kind, plan: CommandPlan, cmd: string, args: string[]
     j.exit = code; j.ended = Date.now();
     if (j.state === 'running') j.state = code === 0 ? 'done' : 'error';
     j.child = undefined;
+    j.events.end('job', jobView(j, j.total));
   });
-  child.on('error', (e) => { j.log.push(String(e)); j.state = 'error'; j.ended = Date.now(); });
+  child.on('error', (e) => {
+    const before = j.total;
+    j.log.push(String(e)); j.total++; j.state = 'error'; j.ended = Date.now();
+    j.events.end('job', jobView(j, before));
+  });
   console.log(`training job ${j.id} (${kind}) started from the app`);
   return j;
 }
@@ -263,10 +273,20 @@ export async function handleTrainApi(req: IncomingMessage, res: ServerResponse, 
     return true;
   }
 
-  const jm = /^\/api\/train\/jobs\/(\w+)(\/stop)?$/.exec(path);
+  const jm = /^\/api\/train\/jobs\/(\w+)(\/stop|\/events)?$/.exec(path);
   if (jm) {
     if (!job || job.id !== jm[1]) { sendJson(res, 404, { error: 'no such job' }); return true; }
-    if (jm[2] && req.method === 'POST') { stopJob(job); sendJson(res, 200, jobView(job, job.total)); return true; }
+    if (jm[2] === '/stop' && req.method === 'POST') {
+      stopJob(job);
+      job.events.publish('job', jobView(job, job.total));
+      sendJson(res, 200, jobView(job, job.total));
+      return true;
+    }
+    // the backlog from ?since= first, then every new line as it is written, until the process exits
+    if (jm[2] === '/events' && req.method === 'GET') {
+      job.events.subscribe(req, res, { event: 'job', data: jobView(job, Number(url.searchParams.get('since') ?? 0)) });
+      return true;
+    }
     sendJson(res, 200, jobView(job, Number(url.searchParams.get('since') ?? 0)));
     return true;
   }
