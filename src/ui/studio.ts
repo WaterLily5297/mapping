@@ -30,6 +30,8 @@ import type { Report, GenRequest, WorkerIn } from './worker';
 import type { PartInput } from '../automap/musicmap';
 import { INSTRUMENT_PARTS, instrumentName } from '../automap/instrumentparts';
 import { separateSong, separationStatus } from './separationclient';
+import { followAiJob } from './aijob';
+import { followStatus } from './sseclient';
 import { rebirthToMsd, msdToRebirth, type DifficultyScale } from '../analysis/msd';
 import type { AudioProfile } from '../automap/audiofeatures';
 import { estimateSongCeiling, type SongCeilingProfile } from '../automap/songceiling';
@@ -591,51 +593,60 @@ export function initStudio(deps: StudioDeps) {
       const blockers = d.checks.filter((c) => (c.id === 'git' || c.id === 'ffmpeg' || c.id === 'disk') && c.state !== 'ok');
       $('st-setup-blockers').innerHTML = blockers.map((c) => `<li>${c.label}: ${c.detail}${c.fix ? ` — in a terminal: <code>${c.fix}</code>` : ''}</li>`).join('');
       $<HTMLButtonElement>('st-setup-go').disabled = blockers.some((c) => c.id !== 'disk' && c.state === 'missing');
-      if (d.setup?.state === 'running') followSetup(d.setup.id);
+      if (d.setup?.state === 'running') void followSetup(d.setup.id);
     } catch { /* not served by maniamap editor */ }
   }
-  let setupTimer = 0, lastLogLength = -1, lastLogAt = Date.now();
-  const followSetup = (id: string) => {
+  interface SetupStatus { state: string; seconds: number; log: string[] }
+  let followingSetup = '';
+  const followSetup = async (id: string) => {
     $('st-setup-progress').hidden = false;
     $('st-setup-cancel').hidden = false;
     $<HTMLButtonElement>('st-setup-go').disabled = true;
-    clearInterval(setupTimer);
-    const tick = async () => {
-      try {
-        const j = await (await fetch(`api/setup/${id}`, { headers: API_HEADERS })).json() as { state: string; seconds: number; log: string[] };
-        const pre = $('st-setup-log');
-        pre.textContent = j.log.slice(-14).join('\n');
-        pre.scrollTop = pre.scrollHeight;
-        const last = [...j.log].reverse().find((l) => l.startsWith('==>'))?.replace(/^==>\s*/, '') ?? 'working';
-        const mins = `${Math.floor(j.seconds / 60)}:${String(j.seconds % 60).padStart(2, '0')}`;
-        // big downloads (PyTorch, the model) print nothing for a while: say it is still going
-        if (j.log.length !== lastLogLength) { lastLogLength = j.log.length; lastLogAt = Date.now(); }
-        const quiet = Date.now() - lastLogAt > 20000 ? ' · still working: large downloads show no progress here, this is normal' : '';
-        $('st-setup-state').textContent = j.state === 'running' ? `${last} (${mins})${quiet}`
-          : j.state === 'done' ? 'Done.'
-          : j.state === 'cancelled' ? 'Cancelled. Set up the AI again to continue where it stopped (finished downloads are kept).'
-          : 'The setup stopped. The log above says why; "maniamap doctor" in a terminal lists what is missing. Running it again continues where it stopped.';
-        $('st-setup-spin').hidden = j.state !== 'running';
-        if (j.state === 'running') return;
-        clearInterval(setupTimer);
-        $('st-setup-cancel').hidden = true;
-        $<HTMLButtonElement>('st-setup-go').disabled = false;
-        if (j.state === 'done') {
-          const s = await (await fetch('api/ai/status', { headers: API_HEADERS })).json();
-          aiReady = !!s.available;
-          aiProblem = s.problem ?? '';
-          installedLoras = (s.loras ?? []).map((l: { name: string }) => l.name);
-          if (aiReady) { setEngine('ai'); toast('The AI mapper is ready. Generate again for a real-quality chart.'); }
-        }
-      } catch { /* keep polling */ }
+    if (followingSetup === id) return;
+    followingSetup = id;
+    // the server pushes the setup's output as it is written; a 1 s clock only redraws the elapsed time
+    let latest: SetupStatus = { state: 'running', seconds: 0, log: [] }, receivedAt = Date.now();
+    const paint = () => {
+      const j = latest;
+      const pre = $('st-setup-log');
+      pre.textContent = j.log.slice(-14).join('\n');
+      pre.scrollTop = pre.scrollHeight;
+      const last = [...j.log].reverse().find((l) => l.startsWith('==>'))?.replace(/^==>\s*/, '') ?? 'working';
+      const secs = j.seconds + Math.floor((Date.now() - receivedAt) / 1000);
+      const mins = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+      // big downloads (PyTorch, the model) print nothing for a while: say it is still going
+      const quiet = Date.now() - receivedAt > 20000 ? ' · still working: large downloads show no progress here, this is normal' : '';
+      $('st-setup-state').textContent = j.state === 'running' ? `${last} (${mins})${quiet}`
+        : j.state === 'done' ? 'Done.'
+        : j.state === 'cancelled' ? 'Cancelled. Set up the AI again to continue where it stopped (finished downloads are kept).'
+        : 'The setup stopped. The log above says why; "maniamap doctor" in a terminal lists what is missing. Running it again continues where it stopped.';
+      $('st-setup-spin').hidden = j.state !== 'running';
     };
-    void tick();
-    setupTimer = window.setInterval(tick, 1500);
+    const clock = window.setInterval(paint, 1000);
+    const take = (j: SetupStatus) => { latest = j; receivedAt = Date.now(); paint(); };
+    try {
+      take(await followStatus<SetupStatus>(`api/setup/${id}/events`, API_HEADERS, take));
+    } catch (e) {
+      $('st-setup-state').textContent = `Lost the app server: ${(e as Error).message}. Reload the page to follow the setup again.`;
+      return;
+    } finally {
+      clearInterval(clock);
+      followingSetup = '';
+    }
+    $('st-setup-cancel').hidden = true;
+    $<HTMLButtonElement>('st-setup-go').disabled = false;
+    if (latest.state === 'done') {
+      const s = await (await fetch('api/ai/status', { headers: API_HEADERS })).json();
+      aiReady = !!s.available;
+      aiProblem = s.problem ?? '';
+      installedLoras = (s.loras ?? []).map((l: { name: string }) => l.name);
+      if (aiReady) { setEngine('ai'); toast('The AI mapper is ready. Generate again for a real-quality chart.'); }
+    }
   };
   $('st-setup-go').addEventListener('click', async () => {
     const r = await fetch('api/setup', { method: 'POST', headers: { ...API_HEADERS, 'content-type': 'application/json' }, body: JSON.stringify({ what: 'ai', cpu: $<HTMLInputElement>('st-setup-cpu').checked }) });
     const j = await r.json();
-    if (j.id) followSetup(j.id); else toast(j.error ?? 'could not start the setup', 'warn');
+    if (j.id) void followSetup(j.id); else toast(j.error ?? 'could not start the setup', 'warn');
   });
   $('st-setup-cancel').addEventListener('click', async () => {
     if (!confirm('Stop the AI setup? You can start it again later; it continues where it stopped.')) return;
@@ -945,26 +956,24 @@ export function initStudio(deps: StudioDeps) {
     if (!r) throw new Error('the AI engine needs the local server: start the app with "maniamap editor"');
     const j = await r.json();
     if (!r.ok) throw new Error(j.error);
-    for (;;) {
-      await new Promise((res) => setTimeout(res, 1500));
-      const s = await (await fetch(`api/ai/jobs/${j.id}`, { headers: API_HEADERS })).json();
-      if (s.state === 'running') { busy(true, mug ? 'MuG Diffusion is charting…' : partOpts ? 'AI is mapping sections…' : 'AI is mapping…', `${s.seconds}s · ${(s.log ?? []).slice(-1)[0] ?? ''}`.slice(0, 120)); continue; }
-      if (s.state !== 'done') throw new Error(`AI ${s.state}: ${(s.error ?? '').split('\n')[0]}`);
-      const m = parseOsu(s.osu);
-      m.metadata.set('Version', req.metadata.version ?? 'AI');
-      m.metadata.set('Creator', req.metadata.creator ?? 'maniamap');
-      const rep = await call<{ report: Report }>({ type: 'report', osu: writeOsu(m) });
-      const secs = Math.round((performance.now() - t0) / 1000);
-      const lora = mug ? undefined : defaultLora(req.keys, installedLoras);
-      if (partOpts && Array.isArray(s.sectionSummary)) sectionPanel.updateGeneratedStats(s.sectionSummary);
-      const sf = s.seamFixes as SeamFixReport | undefined;
-      const partLabel = partOpts ? ` · ${partOpts.onlySectionId ? '1 section regenerated' : `${partOpts.sections.length} sections stitched`}${sf && (sf.lnsTrimmed || sf.seamJacksMoved) ? ` (${sf.lnsTrimmed} LNs, ${sf.seamJacksMoved} seam jacks fixed)` : ''}` : '';
-      const engine = mug ? `AI · MuG Diffusion v1 (4K, non-commercial) · ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s` : `AI · Mapperatorinator ${$<HTMLSelectElement>('st-model').value === 'v32-mini' ? 'V32-mini' : 'V32'} mania model${lora ? ` + LoRA ${lora}` : ''}${mapperId ? ` · style of ${mapperName(mapperId)}` : ''}${s.candidates ? ` · best of ${s.candidates.scores.length}` : ''}${partLabel} · ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s`;
-      const tagCheck = Array.isArray(s.styleCheck) ? (s.styleCheck as { tag: string; matched: boolean }[]).map((c) => ({ tag: c.tag.trim(), matched: !!c.matched })) : undefined;
-      if (dumpPastCeiling) toast('style/dump was sent as you asked: it puts notes on nearly every sound, past the song ceiling.', 'warn');
-      if (autoMapperSkipped) toast('No reference mapper this time: you asked for a style, and Auto picks a mapper by keys and stars only (their style would override yours). Pick one by hand to use it.', 'info');
-      return { report: rep.report, req, reached: Math.abs(rep.report.stars - req.stars) <= 0.15, notes: m.notes, engine, ai: true, tagCheck, advanced: s.advanced, issues: Array.isArray(s.issues) ? s.issues as ParamIssue[] : undefined, fitPartial: !!s.fitPartial, postTrace: Array.isArray(s.postTrace) ? s.postTrace as PostprocessStepTrace[] : undefined };
-    }
+    // the server pushes the job's status as it changes and closes the stream when it ends
+    const s = await followAiJob(j.id, API_HEADERS, (st) => busy(true, mug ? 'MuG Diffusion is charting…' : partOpts ? 'AI is mapping sections…' : 'AI is mapping…', `${st.seconds}s · ${(st.log ?? []).slice(-1)[0] ?? ''}`.slice(0, 120)));
+    if (s.state !== 'done') throw new Error(`AI ${s.state}: ${(s.error ?? '').split('\n')[0]}`);
+    if (!s.osu) throw new Error('the AI job finished without a chart');
+    const m = parseOsu(s.osu);
+    m.metadata.set('Version', req.metadata.version ?? 'AI');
+    m.metadata.set('Creator', req.metadata.creator ?? 'maniamap');
+    const rep = await call<{ report: Report }>({ type: 'report', osu: writeOsu(m) });
+    const secs = Math.round((performance.now() - t0) / 1000);
+    const lora = mug ? undefined : defaultLora(req.keys, installedLoras);
+    if (partOpts && Array.isArray(s.sectionSummary)) sectionPanel.updateGeneratedStats(s.sectionSummary);
+    const sf = s.seamFixes as SeamFixReport | undefined;
+    const partLabel = partOpts ? ` · ${partOpts.onlySectionId ? '1 section regenerated' : `${partOpts.sections.length} sections stitched`}${sf && (sf.lnsTrimmed || sf.seamJacksMoved) ? ` (${sf.lnsTrimmed} LNs, ${sf.seamJacksMoved} seam jacks fixed)` : ''}` : '';
+    const engine = mug ? `AI · MuG Diffusion v1 (4K, non-commercial) · ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s` : `AI · Mapperatorinator ${$<HTMLSelectElement>('st-model').value === 'v32-mini' ? 'V32-mini' : 'V32'} mania model${lora ? ` + LoRA ${lora}` : ''}${mapperId ? ` · style of ${mapperName(mapperId)}` : ''}${s.candidates ? ` · best of ${s.candidates.scores.length}` : ''}${partLabel} · ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s`;
+    const tagCheck = Array.isArray(s.styleCheck) ? (s.styleCheck as { tag: string; matched: boolean }[]).map((c) => ({ tag: c.tag.trim(), matched: !!c.matched })) : undefined;
+    if (dumpPastCeiling) toast('style/dump was sent as you asked: it puts notes on nearly every sound, past the song ceiling.', 'warn');
+    if (autoMapperSkipped) toast('No reference mapper this time: you asked for a style, and Auto picks a mapper by keys and stars only (their style would override yours). Pick one by hand to use it.', 'info');
+    return { report: rep.report, req, reached: Math.abs(rep.report.stars - req.stars) <= 0.15, notes: m.notes, engine, ai: true, tagCheck, advanced: s.advanced, issues: Array.isArray(s.issues) ? s.issues as ParamIssue[] : undefined, fitPartial: !!s.fitPartial, postTrace: Array.isArray(s.postTrace) ? s.postTrace as PostprocessStepTrace[] : undefined };
   };
 
   const run = async (seed = state.seed, onlySectionId?: string) => {

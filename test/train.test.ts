@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { confirmed, datasetPlan, loraPlan, parseDevHistory, summarizeQualityReport, v33Plan } from '../src/train/plan';
 import { handleTrainApi, v33Results, expandPath } from '../src/train/server';
+import { readEvents } from '../src/ui/sseclient';
 
 describe('dataset plan', () => {
   it('passes every value exactly, in the lora-dataset syntax', () => {
@@ -141,8 +142,14 @@ describe('/api/train endpoints', () => {
       const ack = refused.body.warnings.filter((x: { level: string }) => x.level === 'confirm').map((x: { message: string }) => x.message);
       const started = await call('/api/train/v33/start', { form, acknowledged: ack });
       expect(started.status).toBe(200);
-      let view = started.body;
-      for (let i = 0; i < 50 && view.state === 'running'; i++) { await new Promise((ok) => setTimeout(ok, 100)); view = (await call(`/api/train/jobs/${view.id}`)).body; }
+      // follow the job's event stream until the process exits (the server closes it then)
+      const views: { state: string; log: string[] }[] = [];
+      const closed = await readEvents(`http://127.0.0.1:${port}/api/train/jobs/${started.body.id}/events?since=0`, {}, (e) => { views.push(JSON.parse(e.data)); return false; });
+      expect(closed).toBeNull();
+      expect(views.at(-1)!.state).toBe('done');
+      expect(views.flatMap((v) => v.log).join('\n')).toContain(`W=${w} DATASET=${ds} STEPS=7 FINAL=1 REGRESSION_LIMIT=unset`);
+      // the one-shot GET still answers with the whole log
+      const view = (await call(`/api/train/jobs/${started.body.id}`)).body;
       expect(view.state).toBe('done');
       expect(view.log.join('\n')).toContain(`W=${w} DATASET=${ds} STEPS=7 FINAL=1 REGRESSION_LIMIT=unset`);
       const st = await call('/api/train/status');
