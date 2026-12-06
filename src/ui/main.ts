@@ -912,8 +912,8 @@ $$('#am-engine button').forEach((b) => b.addEventListener('click', () => {
   $('am-builtin').hidden = engine !== 'builtin';
   $('am-ai').hidden = engine !== 'ai';
   $('am-engine-help').textContent = engine === 'ai'
-    ? 'Mapperatorinator (OliBomby, MIT) is an AI trained on ranked maps. It runs on your computer through "maniamap editor"; on a CPU a 1-minute song takes a few minutes. Always disclose AI use when you share a map.'
-    : 'Creates notes from the loaded audio using onset detection, beat-grid snapping, pitch-to-column mapping and pattern rules. Works for any key count.';
+    ? 'Mapperatorinator (OliBomby, MIT), via "maniamap editor". Disclose AI use when you share a map.'
+    : 'Onset detection, beat-grid snapping and pattern rules. Any key count.';
   if (engine === 'ai') void checkAi();
 }));
 

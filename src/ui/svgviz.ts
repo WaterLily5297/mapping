@@ -358,22 +358,6 @@ export function handSplitSvg(keys: number, o: { width?: number; height?: number 
   return parts.join('');
 }
 
-// ------------------------------------------------------------------ decoration
-
-/** the empty state: a quiet playfield with a few notes falling (decorative) */
-export function emptyStateSvg(): string {
-  const lanes = 7, W = 160, H = 96, cw = 18, x0 = (W - lanes * cw) / 2;
-  const notes: [number, number, number?][] = [[1, 18], [4, 30], [2, 46, 70], [6, 52], [0, 64], [5, 78], [3, 86]];
-  const parts = [`<svg class="viz viz-empty" viewBox="0 0 ${W} ${H}" aria-hidden="true">`];
-  for (let c = 0; c < lanes; c++) parts.push(`<rect class="es-lane" x="${x0 + c * cw}" y="6" width="${cw - 2}" height="${H - 16}" rx="4"/>`);
-  for (const [c, y, end] of notes) {
-    if (end !== undefined) parts.push(`<rect class="es-ln" x="${x0 + c * cw + 4}" y="${y}" width="${cw - 10}" height="${end - y}" rx="2"/>`);
-    parts.push(`<rect class="es-note es-n${c % 3}" x="${x0 + c * cw + 1}" y="${end ?? y}" width="${cw - 4}" height="5" rx="2.5"/>`);
-  }
-  parts.push(`<rect class="es-judge" x="${x0}" y="${H - 12}" width="${lanes * cw - 2}" height="2" rx="1"/></svg>`);
-  return parts.join('');
-}
-
 // ------------------------------------------------------------------ reference arrangement diagram
 
 export interface ReferencePatternSvgOpts {

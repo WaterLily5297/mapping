@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { makeNote } from '../src/core/beatmap';
 import {
   handOf, isCoop, patternPreviewSvg, difficultyCurveSvg, radarSvg, barsSvg, targetVsActualSvg, withinTarget,
-  sectionTimelineSvg, timeAtX, handSplitSvg, emptyStateSvg,
+  sectionTimelineSvg, timeAtX, handSplitSvg,
 } from '../src/ui/svgviz';
 import { ICONS, icon, starTextHtml, starBadgeHtml } from '../src/ui/icons';
 import { stageChipsHtml, issueSummary } from '../src/ui/paramui';
@@ -153,7 +153,6 @@ describe('hand split + decoration', () => {
       expect(count(svg, /class="hs-lane/g)).toBe(K);
       expect(count(svg, /hs-coop/g)).toBe(K > 10 ? 1 : 0);
     }
-    expect(balanced(emptyStateSvg())).toBe(true);
   });
 });
 

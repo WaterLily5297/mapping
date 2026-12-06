@@ -39,9 +39,8 @@ function template(): string {
   <div class="tr-shell">
     <div class="tr-head">
       <div>
-        <span class="ja" lang="ja" aria-hidden="true">学習</span>
-        <h2>Train <span class="hint">datasets and LoRAs for the AI mapper, on this computer</span></h2>
-        <p class="muted small">Make a dataset from your own osu!mania maps, then train a style LoRA for the default V32 model. Trained LoRAs appear in Generate's LoRA list. Every value is passed exactly as you type it; empty fields use the command's default (shown greyed out).</p>
+        <h2>Train</h2>
+        <p class="muted small">Every value is passed exactly as you type it; empty fields use the command's default (shown greyed out).</p>
       </div>
       <div class="chips" id="tr-status"></div>
     </div>
@@ -58,8 +57,8 @@ function template(): string {
     </section>
 
     <div class="tr-grid">
-      <section class="card panel" aria-labelledby="tr-ds-tag">
-        <span class="nametag" id="tr-ds-tag">1 · Dataset <span class="ja" lang="ja" aria-hidden="true">データセット</span></span>
+      <section class="card" aria-labelledby="tr-ds-tag">
+        <h3 class="section-head" id="tr-ds-tag">1 · Dataset</h3>
         <label class="tr-f wide"><span>Maps: .osz files, map folders or .osu files, one per line (each needs its audio)</span>
           <textarea id="trd-inputs" rows="4" spellcheck="false" placeholder="~/osu/Songs/123456 Artist - Title&#10;~/maps/my-pack.osz"></textarea></label>
         ${field('trd-out', 'Output folder', '~/maniamap-datasets/my-style', 'class="wide-in"')}
@@ -84,8 +83,8 @@ function template(): string {
         <div id="trd-info" class="tr-info"></div>
       </section>
 
-      <section class="card panel" aria-labelledby="tr-lo-tag">
-        <span class="nametag alt" id="tr-lo-tag">2 · Style LoRA (V32) <span class="ja" lang="ja" aria-hidden="true">スタイル学習</span></span>
+      <section class="card" aria-labelledby="tr-lo-tag">
+        <h3 class="section-head" id="tr-lo-tag">2 · Style LoRA (V32)</h3>
         ${field('trl-dataset', 'Dataset folder (with metadata.parquet)', '~/maniamap-datasets/my-style', 'class="wide-in"')}
         <div class="tr-row">
           ${field('trl-name', 'LoRA name', 'my-style', '')}
@@ -109,8 +108,8 @@ function template(): string {
       </section>
     </div>
 
-    <details class="card panel tr-v33" id="tr-v33">
-      <summary><span class="nametag alt">Optional · V33 experiment <span class="ja" lang="ja" aria-hidden="true">実験</span></span><span class="hint">runs experiments/v33/run_all.sh from a checkout of the v33 branch; V32 and maniamap's default model are not touched</span></summary>
+    <details class="card tr-v33" id="tr-v33">
+      <summary><span class="section-head">Optional · V33 experiment</span><span class="hint">runs experiments/v33/run_all.sh from a checkout of the v33 branch; V32 and maniamap's default model are not touched</span></summary>
       <div class="tr-row">
         ${field('trv-repo', 'V33 checkout (git clone of the v33 branch)', '~/mapping', 'class="wide-in"')}
         ${field('trv-dataset', 'Dataset (from panel 1)', '~/v33/dataset', 'class="wide-in"')}

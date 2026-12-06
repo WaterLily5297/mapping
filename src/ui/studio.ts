@@ -35,7 +35,7 @@ import { estimateSongCeiling, type SongCeilingProfile } from '../automap/songcei
 import { bindAudioDashboardSeek, drawAudioDashboard, renderAudioChips, renderAudioSections } from './audiopanel';
 import { initSectionPanel, issuesHtml, type SectionPanelApi } from './sectionpanel';
 import { resolveGenerationParams, type ParamIssue } from '../ai/resolve';
-import { handSplitSvg, emptyStateSvg } from './svgviz';
+import { handSplitSvg } from './svgviz';
 import { initStudioResult, type Result } from './studio-result';
 import { setPlayState, starBadgeHtml, icon, setStarText } from './icons';
 import { decorateStageChips } from './paramui';
@@ -347,14 +347,14 @@ export function initStudio(deps: StudioDeps) {
     const hint = $('st-engine-hint');
     hint.classList.toggle('warn', e === 'builtin');
     hint.textContent = e === 'ai'
-      ? 'Mapperatorinator V32, the osu!mania model trained on ranked maps (OliBomby, MIT). On a CPU a 1-minute song takes a few minutes. Disclose AI use when you share a map.'
+      ? 'Mapperatorinator V32 (OliBomby, MIT). Disclose AI use when you share a map.'
       : e === 'sound'
-      ? 'Sound-driven: every note is a sound of the song, at its own time to the millisecond (no beat grid), in a lane that follows the sound: up in pitch or brightness moves right, down moves left, the same sound stays. Holds last as long as the sound does. Made for unusual music: odd meters, free rhythm, noise. Not trained on any chart.'
+      ? 'Every note is a sound of the song, to the millisecond, with no beat grid.'
       : e === 'mug'
-      ? 'MuG Diffusion (Keytoyze): a diffusion model for osu!mania 4K, steered by stars, style (stream / jumpstream / chordjack / tech) and LN amount. Its weights and the charts it makes are non-commercial; charts keep its AIMode tag.'
+      ? 'MuG Diffusion (Keytoyze), 4K only. Non-commercial weights and charts; charts keep its AIMode tag.'
       : aiReady
-        ? 'Quick rules: instant drafts from onset detection and pattern rules. Much lower quality than the AI model.'
-        : 'Quick rules only: the AI mapper is not set up yet, so maps are drafts. Set it up below for real-quality charts.';
+        ? 'Instant drafts from onset detection and pattern rules.'
+        : 'Drafts only until the AI mapper is set up below.';
     $('st-engine-state').textContent = aiReady ? 'AI model installed' : 'AI model not installed';
     $('st-setup').hidden = aiReady || !serverOk;
     renderMappers();
@@ -556,7 +556,7 @@ export function initStudio(deps: StudioDeps) {
       mugReady = !!s.mug?.available;
       installedLoras = (s.loras ?? []).map((l: { name: string }) => l.name);
       (document.querySelector('#st-engine button[data-engine="mug"]') as HTMLElement).hidden = !mugReady;
-      if (s.version) $('app-version').textContent = `maniamap ${s.version} · osu!mania 1K–18K · runs on your computer`;
+      if (s.version) $('app-version').textContent = `maniamap ${s.version}`;
       $('app-quit').hidden = false;
     } catch {
       aiReady = false;
@@ -791,11 +791,6 @@ export function initStudio(deps: StudioDeps) {
     try { renderParamIssues(); } catch { /* the panel is informative only */ }
   };
   decorateStageChips($('view-studio'));
-  {
-    const empty = $('art-empty');
-    const deco = empty?.querySelector('svg.sp');
-    if (deco) { const wrap = document.createElement('div'); wrap.className = 'empty-illus'; wrap.innerHTML = emptyStateSvg(); deco.replaceWith(wrap); }
-  }
   for (const id of ['st-diff-tol', 'st-allow-overmap', 'st-ln', 'st-mix-on', 'st-adv-force', 'st-adv-cfg', 'st-adv-temp', 'st-adv-tsb', 'st-adv-jack']) $(id)?.addEventListener('change', updateCta);
   $('st-tags')?.addEventListener('click', () => setTimeout(updateCta, 0));
   $('st-engine')?.addEventListener('click', () => setTimeout(updateCta, 0));
@@ -1047,7 +1042,7 @@ export function initStudio(deps: StudioDeps) {
   const renderMapset = () => {
     const box = $('ms-list');
     $<HTMLButtonElement>('ms-download').disabled = !state.mapset.length;
-    if (!state.mapset.length) { box.innerHTML = '<div class="hint">Add difficulties here to export them together.</div>'; return; }
+    if (!state.mapset.length) { box.innerHTML = '<div class="hint">No difficulties added.</div>'; return; }
     box.innerHTML = '';
     state.mapset.sort((a, b) => a.report.stars - b.report.stars).forEach((r, i) => {
       const row = document.createElement('div');
