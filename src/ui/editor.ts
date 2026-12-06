@@ -8,6 +8,7 @@ import { type FeelSummary, feelColor, HOTSPOT_LABEL } from '../analysis/feelsumm
 import type { KinematicsReport } from '../analysis/kinematics';
 import { ZOOM_DEFAULT, clampZoom } from './zoom';
 import { SIGNAL, AMBER, COOL, rgba } from './palette';
+import { noteSkin, noteImageFor, noteHeightRatio, drawNoteBody } from './noteskin';
 
 export type Mode = 'select' | 'note' | 'hold';
 
@@ -184,7 +185,8 @@ export class Editor {
     const total = this.colW * this.keys + (this.showWaveform ? 90 : 0);
     return Math.max(20, Math.floor((this.W - total) / 2));
   }
-  get noteH() { return Math.max(8, Math.min(18, this.colW * 0.32)); }
+  /** note height in px: the note skin's proportions once it is loaded, the built-in size before */
+  get noteH() { return noteSkin() ? Math.max(6, this.colW * noteHeightRatio(this.keys)) : Math.max(8, Math.min(18, this.colW * 0.32)); }
 
   timeToY(t: number, now = this.audio.now()): number { return this.judgeY - (t - now) * this.pxPerMs; }
   yToTime(y: number, now = this.audio.now()): number { return now + (this.judgeY - y) / this.pxPerMs; }
@@ -746,6 +748,8 @@ export class Editor {
 
     // notes
     const pad = Math.max(1, Math.floor(cw * 0.06));
+    // the note skin draws the notes, except in snap-colour mode, which needs coloured notes
+    const skin = this.colorBySnap ? null : noteSkin();
     for (const n of this.map.notes) {
       const end = n.endTime ?? n.time;
       if (end < tBottom - 50 || n.time > tTop + 50) continue;
@@ -754,25 +758,31 @@ export class Editor {
       const y = this.timeToY(n.time, now);
       const color = this.colorBySnap ? snapColor(this.map, n.time) : columnColor(n.column, K);
       const sel = this.selected.has(n);
-      if (isLN(n)) {
-        const ye = this.timeToY(n.endTime!, now);
-        ctx.fillStyle = color;
-        ctx.globalAlpha = 0.32;
-        roundRect(ctx, x + w * 0.14, ye, w * 0.72, Math.max(0, y - ye - nh / 2), 4);
+      if (skin) {
+        const lx = fx + n.column * cw;
+        if (isLN(n)) drawNoteBody(ctx, skin.body, lx, this.timeToY(n.endTime!, now), cw, y - nh / 2);
+        ctx.drawImage(skin.notes[noteImageFor(n.column, K)], lx, y - nh, cw, nh);
+      } else {
+        if (isLN(n)) {
+          const ye = this.timeToY(n.endTime!, now);
+          ctx.fillStyle = color;
+          ctx.globalAlpha = 0.32;
+          roundRect(ctx, x + w * 0.14, ye, w * 0.72, Math.max(0, y - ye - nh / 2), 4);
+          ctx.fill();
+          ctx.globalAlpha = 0.95;
+          roundRect(ctx, x + 2, ye - 3, w - 4, 4, 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+        const grad = ctx.createLinearGradient(0, y - nh, 0, y);
+        grad.addColorStop(0, color);
+        grad.addColorStop(1, shadeHex(color, -0.28));
+        ctx.fillStyle = grad;
+        roundRect(ctx, x, y - nh, w, nh, Math.min(4, nh / 2));
         ctx.fill();
-        ctx.globalAlpha = 0.95;
-        roundRect(ctx, x + 2, ye - 3, w - 4, 4, 2);
-        ctx.fill();
-        ctx.globalAlpha = 1;
+        ctx.fillStyle = 'rgba(255,255,255,0.5)';
+        ctx.fillRect(x + 3, y - nh + 1.5, w - 6, 1);
       }
-      const grad = ctx.createLinearGradient(0, y - nh, 0, y);
-      grad.addColorStop(0, color);
-      grad.addColorStop(1, shadeHex(color, -0.28));
-      ctx.fillStyle = grad;
-      roundRect(ctx, x, y - nh, w, nh, Math.min(4, nh / 2));
-      ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.5)';
-      ctx.fillRect(x + 3, y - nh + 1.5, w - 6, 1);
       if (sel) {
         ctx.save();
         ctx.strokeStyle = SIGNAL;
@@ -790,9 +800,12 @@ export class Editor {
     if (this.hover && !this.drag && this.mode !== 'select' && !this.audio.playing) {
       const { t, col } = this.hover;
       ctx.globalAlpha = 0.35;
-      ctx.fillStyle = columnColor(col, K);
-      roundRect(ctx, fx + col * cw + pad, this.timeToY(t, now) - nh, cw - pad * 2, nh, 3);
-      ctx.fill();
+      if (skin) ctx.drawImage(skin.notes[noteImageFor(col, K)], fx + col * cw, this.timeToY(t, now) - nh, cw, nh);
+      else {
+        ctx.fillStyle = columnColor(col, K);
+        roundRect(ctx, fx + col * cw + pad, this.timeToY(t, now) - nh, cw - pad * 2, nh, 3);
+        ctx.fill();
+      }
       ctx.globalAlpha = 1;
     }
 

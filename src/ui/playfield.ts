@@ -2,6 +2,7 @@
 import type { Note } from '../core/beatmap';
 import { columnColor } from './editor';
 import { SIGNAL, COOL, rgba } from './palette';
+import { noteSkin, noteImageFor, noteHeightRatio, drawNoteBody } from './noteskin';
 
 export interface PlayfieldView {
   notes: Note[];
@@ -73,6 +74,8 @@ export function drawPlayfield(canvas: HTMLCanvasElement, v: PlayfieldView): void
   const pad = Math.max(1.5, lane * 0.06);
   const noteH = Math.max(6, Math.min(16, lane * 0.26));
   const lit = new Array<number>(K).fill(0);
+  const skin = noteSkin();
+  const skinH = lane * noteHeightRatio(K);
   for (let i = firstVisible(notes, v.time - 2000); i < notes.length; i++) {
     const n = notes[i];
     if (n.time > tTop + 50) break;
@@ -86,6 +89,18 @@ export function drawPlayfield(canvas: HTMLCanvasElement, v: PlayfieldView): void
     const col = columnColor(n.column, K);
     const since = v.time - n.time;
     if (since >= 0 && since < 140) lit[n.column] = Math.max(lit[n.column], 1 - since / 140);
+    if (skin) {
+      // the skin's images fill the whole lane; their transparent margins give the gap
+      const lx = x0 + n.column * lane;
+      if (n.endTime !== undefined && n.endTime > n.time) {
+        const yTail = hitY - (n.endTime - v.time) * v.speed;
+        if (v.time >= n.time && v.time <= n.endTime) lit[n.column] = 1;
+        drawNoteBody(ctx, skin.body, lx, yTail, lane, Math.min(hitY, yHead) - skinH / 2);
+        if (v.time > n.time) continue;
+      } else if (since > 0) continue;
+      ctx.drawImage(skin.notes[noteImageFor(n.column, K)], lx, yHead - skinH, lane, skinH);
+      continue;
+    }
     if (n.endTime !== undefined && n.endTime > n.time) {
       const yTail = hitY - (n.endTime - v.time) * v.speed;
       const yH = Math.min(hitY, yHead);
