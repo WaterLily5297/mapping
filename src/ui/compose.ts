@@ -114,7 +114,6 @@ export function initCompose(d: ComposeDeps) {
     const active = document.querySelector<HTMLElement>('#tabs [data-tab].active');
     if (!active || active.hidden) d.showTab(MODE_TABS[m][0]);
     $('rightpanel').hidden = workbenchToggle.hidden = m !== 'compose';
-    $('mode-hint').textContent = m === 'compose' ? 'Charting, the song\'s structure and sound' : m === 'timing' ? 'Red lines, meter, snap and scroll speed' : 'Song setup, background, playtest and replays';
     document.body.dataset.workspace = m;
     try { localStorage.setItem('maniamap.editorMode', m); } catch { /* none */ }
   };
@@ -671,9 +670,7 @@ export function initCompose(d: ComposeDeps) {
     workbench.setPreview(sc, trace ?? null, r.keys);
     $('vibe-cmp-draft').hidden = !compareSlot.draft;
     $('draft-save').hidden = !compareSlot.draft;
-    const j325 = $('vibe-jump-325'), j346 = $('vibe-jump-346'), expBtn = $('vibe-export-json');
-    if (j325) j325.hidden = (d.audio.durationMs || 0) < 205170;
-    if (j346) j346.hidden = (d.audio.durationMs || 0) < 226000;
+    const expBtn = $('vibe-export-json');
     // Lightweight A/B preference review is strictly for non-strict playable previews (never Strict Vibe v2)
     const pb = $('gen-pair-box');
     if (pb) {
@@ -787,8 +784,6 @@ export function initCompose(d: ComposeDeps) {
     URL.revokeObjectURL(a.href);
     d.status(`Saved the playable draft as a new difficulty (${map.metadata.get('Version')}). The open chart is unchanged.`);
   });
-  $('vibe-jump-325')?.addEventListener('click', () => { ed.seek(205170); });
-  $('vibe-jump-346')?.addEventListener('click', () => { ed.seek(226000); });
   $('vibe-export-json')?.addEventListener('click', () => {
     const tr = preview?.trace ?? compareSlot.v2?.vibe2?.trace;
     if (!tr) return;
