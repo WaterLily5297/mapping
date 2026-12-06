@@ -1,11 +1,8 @@
 /**
- * Small pieces of the parameter UI: "where does this act" chips (before the model / when picking
+ * Small pieces of the parameter UI: "where does this act" labels (before the model / when picking
  * the candidate / after generation) and the live conflict summary.
  */
 import { STAGE_LABEL, type ParamIssue, type ParamStage } from '../ai/resolve';
-import { icon, type IconName } from './icons';
-
-const STAGE_ICON: Record<ParamStage, IconName> = { 'pre-inference': 'spark', selection: 'funnel', 'post-process': 'edit' };
 const STAGE_SHORT: Record<ParamStage, string> = { 'pre-inference': 'Model', selection: 'Pick', 'post-process': 'Post' };
 const STAGE_ABOUT: Record<ParamStage, string> = {
   'pre-inference': 'Acts before the model runs: it changes what V32 (or the rules engine) is asked for.',
@@ -15,9 +12,9 @@ const STAGE_ABOUT: Record<ParamStage, string> = {
 
 export const isStage = (x: string): x is ParamStage => x === 'pre-inference' || x === 'selection' || x === 'post-process';
 
-/** chips for the stages a setting acts in (pure markup) */
+/** short text labels for the stages a setting acts in (pure markup) */
 export function stageChipsHtml(stages: readonly ParamStage[]): string {
-  return stages.map((st) => `<span class="stage-chip stage-${st}" title="${STAGE_ABOUT[st]}">${icon(STAGE_ICON[st])}${STAGE_SHORT[st]}</span>`).join('');
+  return stages.map((st) => `<span class="stage-chip stage-${st}" title="${STAGE_ABOUT[st]}">${STAGE_SHORT[st]}</span>`).join('');
 }
 
 /** fill every `.stage-chips[data-stages="a b"]` placeholder under root */
