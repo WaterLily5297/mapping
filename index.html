@@ -83,10 +83,10 @@
             </div>
             <canvas id="st-wave" title="Click to seek"></canvas>
             <div class="tempo">
-              <span class="pill" id="st-dur">0:00</span>
+              <span class="pill mono" id="st-dur">0:00</span>
               <label class="pill input">BPM <input id="st-bpm" type="number" step="0.01" /></label>
-              <button class="pill btn" id="st-bpm-x2" title="Double the tempo">×2</button>
-              <button class="pill btn" id="st-bpm-half" title="Halve the tempo">÷2</button>
+              <button class="small" id="st-bpm-x2" title="Double the tempo">×2</button>
+              <button class="small" id="st-bpm-half" title="Halve the tempo">÷2</button>
               <label class="pill input">Offset <input id="st-offset" type="number" step="1" /> ms</label>
               <span class="pill" id="st-timing-note" hidden></span>
               <span class="analysing" id="st-analysing" hidden><span class="spinner"></span>analysing</span>
@@ -794,12 +794,12 @@
           <summary><span id="kin-ed-row" class="small">Hand kinematics &amp; flow</span></summary>
           <div class="row wrap"><label class="chk"><input id="kin-ed-show" type="checkbox" /> show anchors, squeeze &amp; geometric flows on lanes</label></div>
           <div class="kin-legend" aria-hidden="true">
-            <span><i style="background:#38bdf8"></i>linear</span>
-            <span><i style="background:#c084fc"></i>parabolic</span>
-            <span><i style="background:#34d399"></i>log</span>
-            <span><i style="background:#fbbf24"></i>parallel</span>
-            <span><i style="background:#f59e0b"></i>anchor</span>
-            <span><i style="background:#ff5f7e"></i>squeeze</span>
+            <span><i class="k-linear"></i>linear</span>
+            <span><i class="k-parabolic"></i>parabolic</span>
+            <span><i class="k-log"></i>log</span>
+            <span><i class="k-parallel"></i>parallel</span>
+            <span><i class="k-anchor"></i>anchor</span>
+            <span><i class="k-squeeze"></i>squeeze</span>
           </div>
           <div id="kin-ed-spots" class="feel-spots" aria-label="Kinematic squeeze and anchor spots"></div>
         </details>
