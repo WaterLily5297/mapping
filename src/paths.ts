@@ -10,7 +10,7 @@
  */
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 
 export const IS_WINDOWS = process.platform === 'win32';
 
@@ -63,14 +63,38 @@ export function installHint(tool: 'node' | 'ffmpeg' | 'git'): string {
   if (IS_WINDOWS) return { node: 'winget install OpenJS.NodeJS.LTS (version 20 or newer)', ffmpeg: 'winget install Gyan.FFmpeg', git: 'winget install Git.Git' }[tool];
   return { node: 'sudo apt install nodejs (version 20 or newer)', ffmpeg: 'sudo apt install ffmpeg', git: 'sudo apt install git' }[tool];
 }
-/** stop a child process and everything it started (on Windows `kill` would stop only the child itself) */
-export function killTree(child: { pid?: number; kill: (sig?: NodeJS.Signals) => boolean } | undefined, signal: NodeJS.Signals = 'SIGTERM'): void {
+/**
+ * stop a child process and everything it started. On Windows `taskkill /T` walks the tree. On Linux a child
+ * spawned with `detached: true` leads its own process group and the signal goes to the whole group, so
+ * grandchildren (pip, uv, Python workers) stop too; with `killAfterMs`, whatever is still in the group by
+ * then gets SIGKILL. A child that leads no group of its own gets the signal alone, as before.
+ */
+export function killTree(child: ChildProcess | undefined, signal: NodeJS.Signals = 'SIGTERM', killAfterMs?: number): void {
   if (!child) return;
-  if (IS_WINDOWS && child.pid) {
-    const r = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  const pid = child.pid;
+  if (IS_WINDOWS && pid) {
+    const r = spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
     if (r.status === 0) return;
   }
+  if (!IS_WINDOWS && pid && signalGroup(pid, signal)) {
+    if (killAfterMs !== undefined) {
+      // a deadline, not a wait: cleared as soon as every process holding the child's output has exited
+      const deadline = setTimeout(() => signalGroup(pid, 'SIGKILL'), killAfterMs).unref();
+      child.once('close', () => clearTimeout(deadline));
+    }
+    return;
+  }
   try { child.kill(signal); } catch { /* gone */ }
+}
+/** signal process group `pgid`; false when no such group exists (not a group leader, or all exited) */
+function signalGroup(pgid: number, signal: NodeJS.Signals): boolean {
+  try {
+    process.kill(-pgid, signal);
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw e;
+  }
 }
 /** the installer that comes with the app: install.sh on Linux, install.ps1 on Windows */
 export function installerCommand(appRoot: string): { cmd: string; args: string[] } {
