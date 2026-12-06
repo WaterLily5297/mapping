@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.17.0 — 2026-12-06
+
+Chart generation is unchanged from 1.16.0; this release changes how the app looks and adds test play to the Editor.
+
+- **Test play in the Editor.** Play the chart from the cursor with **Test play**, **Ctrl+Enter** or the Design & Replay button, using the live-mapping keys (4K: DFJK); **Esc** stops and returns the cursor. Every key press is judged as it happens (MAX/300/200/100/50/MISS) with combo, accuracy and recent hit errors drawn over the field; hit notes disappear, missed notes fade and a held LN's head stays on the judgement line. An **Offset (ms)** input next to OD shifts the play clock for late audio and is remembered in the browser. Each run still lands in the Design & Replay run list and heatmap. Batch judging gives the same results as before (`LiveJudge` in `src/tools/judge.ts`). Real keyboard play with real audio latency has not been checked yet (#65).
+- **Notes use the Personal Jade skin.** The result preview, the style cards and the Editor draw notes with the maintainer's own osu! skin "Personal Jade - All Modes" (four bundled images, column layout from its `skin.ini`, 1K–18K). Snap-colour mode keeps the coloured built-in notes, and the built-in notes are drawn until the images load. Credited in `THIRD_PARTY_NOTICES.md` (#63).
+- **A quieter interface.** The decorative HUD look is gone; the palette stays (#61, #62, #64, #66):
+  - Removed the hidden Japanese labels, the hero title, the yellow name plates with hazard stripes, corner ticks and brackets, and the grid background. Long explanatory copy is shortened or moved into tooltips. The app bar shows only `maniamap <version>`.
+  - Nested boxes inside cards became hairline-separated rows; pills and badges became plain text. Uppercase condensed type remains only in the logo and the view tabs.
+  - Spacing follows a 4px grid, the app bar is 48px, and the Studio settings tiers (Basics, Strict constraints, Fine tuning) can be folded (they start open). Editor tabs are flat with an accent underline.
+  - Controls no longer move or glow; numbers use tabular figures so they don't shift while sliders move.
+  - Fixed: the Difficulty slider's track was invisible.
+  - Removed the Workbench quick-jump buttons `3:25.17` / `3:46.00`, which were debug leftovers for one song.
+
 ## 1.16.0 — 2026-12-04
 
 Charts made with the default settings are the same as in 1.15.1; everything below is opt-in or outside the app.
