@@ -434,6 +434,7 @@
         <button data-mode="hold" title="3">Hold</button>
       </div>
       <button id="live" title="Tab: place notes with the keyboard while the song plays">Live</button>
+      <button id="test-play" title="Ctrl+Enter: play the chart from the cursor and get judged; Esc stops">Test play</button>
     </div>
     <div class="group">
       <button id="undo" title="Ctrl+Z" aria-label="Undo"><svg aria-hidden="true"><use href="#i-undo"/></svg></button>
@@ -764,7 +765,7 @@
         <h3>Background</h3>
         <div class="row wrap"><label class="btn" title="Saved in the .osz on export; an existing storyboard is kept">Choose image<input id="bg-file" type="file" accept="image/png,image/jpeg" hidden /></label><span id="bg-name" class="muted small"></span></div>
         <h3>Playtest</h3>
-        <div class="row wrap"><button id="pt-start" class="primary" title="Play with the live-mapping keys; every run is judged like osu!mania and kept below">Playtest from the cursor</button><button id="pt-stop" hidden>Stop (Esc)</button><label>OD <input id="pt-od" type="number" min="0" max="10" step="0.5" value="8" /></label></div>
+        <div class="row wrap"><button id="pt-start" class="primary" title="Ctrl+Enter. Play with the live-mapping keys, judged as you play like osu!mania; every run is kept below">Playtest from the cursor</button><button id="pt-stop" hidden>Stop (Esc)</button><label>OD <input id="pt-od" type="number" min="0" max="10" step="0.5" value="8" /></label><label title="Raise it if your hits come out late because the audio is heard late; kept in this browser">Offset <input id="pt-offset" type="number" min="-300" max="300" step="1" value="0" /> ms</label></div>
         <h3>Replays</h3>
         <div class="row wrap"><label class="btn">Load .osr<input id="rp-file" type="file" accept=".osr" hidden /></label></div>
         <div id="pt-runs" class="list"></div>

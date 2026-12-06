@@ -12,6 +12,17 @@ import { noteSkin, noteImageFor, noteHeightRatio, drawNoteBody } from './noteski
 
 export type Mode = 'select' | 'note' | 'hold';
 
+/** How test play shows a note: gone once hit, faded once missed or let go, head held at the line. */
+export type PlayLook = 'hidden' | 'dim' | 'held';
+
+/** Test play (src/ui/testplay.ts) while it runs: its clock, how notes look, what it draws on top. */
+export interface PlayOverlay {
+  /** the play clock in ms (the song time minus the player's offset) */
+  now(): number;
+  look(n: Note): PlayLook | undefined;
+  draw(ctx: CanvasRenderingContext2D, f: { x: number; colW: number; keys: number; judgeY: number; H: number; now: number }): void;
+}
+
 const SNAP_DIVS = [1, 2, 3, 4, 6, 8, 12, 16];
 const SNAP_COLORS: Record<number, string> = {
   1: '#ff4d4d', 2: '#4d8dff', 3: '#b25dff', 4: '#ffd84d', 6: '#ff7ad9', 8: '#ff9b3d', 12: '#3de0ff', 16: '#5dff7a',
@@ -76,6 +87,8 @@ export class Editor {
   sourceMarks: { t0: number; t1: number; color: string; dim?: boolean }[] = [];
   live = false;
   layout = defaultLayout(4);
+  /** set while a test play runs: editing is off and the play draws its own state */
+  play: PlayOverlay | null = null;
   /** range for range-based tools (auto-map into range) */
   rangeA: number | null = null;
   rangeB: number | null = null;
@@ -303,12 +316,14 @@ export class Editor {
     c.addEventListener('contextmenu', (e) => e.preventDefault());
     c.addEventListener('wheel', (e) => {
       e.preventDefault();
+      if (this.play) return;
       if (e.ctrlKey || e.metaKey) this.zoom(e.deltaY < 0 ? 1.1 : 1 / 1.1);
       else this.step(e.deltaY < 0 ? 1 : -1, e.shiftKey ? 4 : 1);
     }, { passive: false });
 
     c.addEventListener('mousedown', (e) => {
       c.focus();
+      if (this.play) return;
       const { x, y } = this.pos(e);
       const now = this.audio.now();
       const t = this.yToTime(y, now);
@@ -431,6 +446,7 @@ export class Editor {
   private onKey(e: KeyboardEvent, down: boolean): void {
     const tag = (e.target as HTMLElement)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (this.play) return;
     const k = e.key.toLowerCase();
     const ctrl = e.ctrlKey || e.metaKey;
 
@@ -514,7 +530,7 @@ export class Editor {
   private draw(): void {
     const ctx = this.resize(this.canvas);
     const W = this.W, H = this.H;
-    const now = this.audio.now();
+    const now = this.play?.now() ?? this.audio.now();
     const K = this.keys;
     const cw = this.colW;
     const fx = this.fieldX;
@@ -523,7 +539,7 @@ export class Editor {
     const tBottom = this.yToTime(H, now);
 
     // hit ticks while playing
-    if (this.audio.playing && this.hitTicks && now > this.lastNow) {
+    if (this.audio.playing && this.hitTicks && !this.play && now > this.lastNow) {
       const prev = this.lastNow;
       if (this.map.notes.some((n) => n.time > prev && n.time <= now)) this.audio.tick();
     }
@@ -753,11 +769,15 @@ export class Editor {
     for (const n of this.map.notes) {
       const end = n.endTime ?? n.time;
       if (end < tBottom - 50 || n.time > tTop + 50) continue;
+      const look = this.play?.look(n);
+      if (look === 'hidden') continue;
+      const fade = look === 'dim' ? 0.3 : 1;
       const x = fx + n.column * cw + pad;
       const w = cw - pad * 2;
-      const y = this.timeToY(n.time, now);
+      const y = look === 'held' ? Math.min(jy, this.timeToY(n.time, now)) : this.timeToY(n.time, now);
       const color = this.colorBySnap ? snapColor(this.map, n.time) : columnColor(n.column, K);
       const sel = this.selected.has(n);
+      ctx.globalAlpha = fade;
       if (skin) {
         const lx = fx + n.column * cw;
         if (isLN(n)) drawNoteBody(ctx, skin.body, lx, this.timeToY(n.endTime!, now), cw, y - nh / 2);
@@ -766,13 +786,13 @@ export class Editor {
         if (isLN(n)) {
           const ye = this.timeToY(n.endTime!, now);
           ctx.fillStyle = color;
-          ctx.globalAlpha = 0.32;
+          ctx.globalAlpha = 0.32 * fade;
           roundRect(ctx, x + w * 0.14, ye, w * 0.72, Math.max(0, y - ye - nh / 2), 4);
           ctx.fill();
-          ctx.globalAlpha = 0.95;
+          ctx.globalAlpha = 0.95 * fade;
           roundRect(ctx, x + 2, ye - 3, w - 4, 4, 2);
           ctx.fill();
-          ctx.globalAlpha = 1;
+          ctx.globalAlpha = fade;
         }
         const grad = ctx.createLinearGradient(0, y - nh, 0, y);
         grad.addColorStop(0, color);
@@ -783,6 +803,7 @@ export class Editor {
         ctx.fillStyle = 'rgba(255,255,255,0.5)';
         ctx.fillRect(x + 3, y - nh + 1.5, w - 6, 1);
       }
+      ctx.globalAlpha = 1;
       if (sel) {
         ctx.save();
         ctx.strokeStyle = SIGNAL;
@@ -863,6 +884,8 @@ export class Editor {
       ctx.fillStyle = '#c9d1e0';
       ctx.fillText(this.live ? (this.layout[c] ?? '').toUpperCase() : String(c + 1), fx + c * cw + cw / 2, jy + 25);
     }
+
+    this.play?.draw(ctx, { x: fx, colW: cw, keys: K, judgeY: jy, H, now });
 
     // time readout
     ctx.textAlign = 'left';
@@ -956,6 +979,7 @@ export class Editor {
         this.seek(((r.bottom - e.clientY) / r.height) * tot);
       };
       cv.addEventListener('mousedown', (e) => {
+        if (this.play) return;
         seekTo(e);
         const mv = (ev: MouseEvent) => seekTo(ev);
         window.addEventListener('mousemove', mv);

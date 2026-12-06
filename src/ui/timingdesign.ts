@@ -5,8 +5,8 @@
  *   the beat grid), remove it in the range, and list the green lines (src/tools/sv.ts). Each edit is
  *   one undoable step; red lines and notes stay.
  * - Design: the background image (written into the .osz and the chart's [Events]).
- * - Playtest: play the chart from the cursor with the live-mapping keys; each run is judged like
- *   osu!mania (src/tools/judge.ts) and kept for comparison.
+ * - Playtest: test play from the cursor with the live-mapping keys, judged live (src/ui/testplay.ts);
+ *   each run is kept for comparison.
  * - Replays: an osu!mania .osr of this chart is judged the same way (src/tools/osr.ts).
  * - Heatmap: mean hit error per lane over the song (early blue, late red, misses dark), for one run,
  *   or the difference between two.
@@ -15,10 +15,11 @@ import type { Editor } from './editor';
 import type { AudioPlayer } from './audio';
 import { setSvAt, svRamp, removeSvIn, svPoints } from '../tools/sv';
 import { svAt } from '../core/timing';
-import { judge, errorGrid, type KeyEvent, type JudgeSummary } from '../tools/judge';
+import { judge, errorGrid, type JudgeSummary } from '../tools/judge';
 import { parseOsr } from '../tools/osr';
 import { getKeys } from '../core/beatmap';
 import { setButtonIcon } from './icons';
+import { initTestPlay, loadOffset, saveOffset } from './testplay';
 
 export interface TimingDesignDeps {
   editor: Editor;
@@ -89,43 +90,25 @@ export function initTimingDesign(d: TimingDesignDeps) {
 
   // ------------------------------------------------------------------ playtest
   const runs: Run[] = [];
-  let test: { t0: number; events: KeyEvent[]; down: Set<number> } | null = null;
-  const laneOf = (key: string) => ed.layout.indexOf(key.toLowerCase());
-  const onKey = (e: KeyboardEvent) => {
-    if (!test) return;
-    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); stopTest(); return; }
-    const lane = laneOf(e.key);
-    if (lane < 0) return;
-    e.preventDefault(); e.stopImmediatePropagation();
-    const down = e.type === 'keydown';
-    if (down && test.down.has(lane)) return; // key repeat
-    if (down) test.down.add(lane); else test.down.delete(lane);
-    test.events.push({ time: d.audio.now(), lane, down });
-  };
-  window.addEventListener('keydown', onKey, true);
-  window.addEventListener('keyup', onKey, true);
-  const startTest = () => {
-    if (!d.audio.loaded) { d.status('Open the song\'s audio first.'); return; }
-    ed.live = false;
-    test = { t0: d.audio.now(), events: [], down: new Set() };
-    if (!d.audio.playing) void d.audio.toggle();
-    $('pt-start').hidden = true; $('pt-stop').hidden = false;
-    d.status(`Playtest from ${d.fmtTime(test.t0)}: keys ${ed.layout.toUpperCase()}. Esc stops.`);
-  };
-  const stopTest = () => {
-    if (!test) return;
-    const t1 = d.audio.now();
-    if (d.audio.playing) d.audio.pause();
-    const notes = ed.map.notes.filter((n) => n.time >= test!.t0 + 50 && n.time <= t1);
-    const s = judge(notes, test.events, Number($<HTMLInputElement>('pt-od').value));
-    runs.unshift({ name: `Playtest ${runs.filter((r) => r.name.startsWith('Playtest')).length + 1} (${d.fmtTime(test.t0)}–${d.fmtTime(t1)})`, summary: s, t0: test.t0, t1 });
-    test = null;
-    $('pt-start').hidden = false; $('pt-stop').hidden = true;
-    renderRuns(0);
-  };
-  $('pt-start').addEventListener('click', startTest);
-  $('pt-stop').addEventListener('click', stopTest);
-  d.audio.el.addEventListener('ended', () => stopTest());
+  const offsetEl = $<HTMLInputElement>('pt-offset');
+  offsetEl.value = String(loadOffset());
+  offsetEl.addEventListener('change', () => saveOffset(Number(offsetEl.value)));
+  const play = initTestPlay({
+    editor: ed, audio: d.audio, status: d.status, fmtTime: d.fmtTime,
+    od: () => Number($<HTMLInputElement>('pt-od').value),
+    onState: (running) => {
+      $('pt-start').hidden = running; $('pt-stop').hidden = !running;
+      $('test-play').classList.toggle('on', running);
+    },
+    onRun: (s, t0, t1) => {
+      runs.unshift({ name: `Playtest ${runs.filter((r) => r.name.startsWith('Playtest')).length + 1} (${d.fmtTime(t0)}–${d.fmtTime(t1)})`, summary: s, t0, t1 });
+      renderRuns(0);
+      d.status(`Test play: ${(s.accuracy * 100).toFixed(2)}%, ${s.counts.miss} miss. The run is in Design & Replay.`);
+    },
+  });
+  $('pt-start').addEventListener('click', () => void play.start());
+  $('pt-stop').addEventListener('click', () => play.stop());
+  $('test-play').addEventListener('click', () => { if (play.running) play.stop(); else void play.start(); });
 
   $<HTMLInputElement>('rp-file').addEventListener('change', async (e) => {
     const f = (e.target as HTMLInputElement).files?.[0];

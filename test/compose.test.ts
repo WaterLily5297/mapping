@@ -117,6 +117,31 @@ describe('judging and replays', async () => {
     expect(g[0][1]).toBe(5);
     expect(Number.isNaN(g[3][3])).toBe(true);
   });
+  it('judges live one event at a time with the same results as judging the whole run', async () => {
+    const { LiveJudge } = await import('../src/tools/judge');
+    const ev = [
+      { time: 1005, lane: 0, down: true }, { time: 1050, lane: 0, down: false },
+      { time: 1470, lane: 1, down: true }, { time: 1500, lane: 1, down: false },
+      { time: 2010, lane: 2, down: true }, { time: 2580, lane: 2, down: false },
+      { time: 3300, lane: 3, down: true },
+    ];
+    const live = new LiveJudge(notes, 8);
+    const seen: string[] = [];
+    // frames between the presses, as the editor's draw loop advances the clock
+    for (let t = 0, i = 0; t <= 4000; t += 16) {
+      while (i < ev.length && ev[i].time <= t) seen.push(...live.feed(ev[i++]).map((r) => `${r.time}:${r.judgement}`));
+      seen.push(...live.advance(t).map((r) => `${r.time}:${r.judgement}`));
+      if (t === 2304) expect(live.heldIn(2)).toBe(notes[2]);
+    }
+    expect(seen).toEqual(['1000:MAX', '1500:300', '2000:MAX', '3000:miss', '3500:miss']);
+    expect(live.heldIn(2)).toBeUndefined();
+    expect(live.resultOf(notes[3])?.judgement).toBe('miss');
+    expect(live.finish()).toEqual(judge(notes, ev, 8));
+    // a run stopped at 3200 never reached the note at 3500, so it is left out
+    const stopped = new LiveJudge(notes, 8);
+    for (const e of ev.filter((x) => x.time <= 3200)) stopped.feed(e);
+    expect(stopped.finish(3200).results.map((x) => x.time)).toEqual([1000, 1500, 2000, 3000]);
+  });
   it('reads an osu!mania replay: header and key presses', async () => {
     // build a small .osr: mode 3, frames pressing lane 0 at 1000 ms and lane 1 at 1500 ms
     const frames = '0|0|0|0,1000|1|0|0,50|0|0|0,450|2|0|0,40|0|0|0,-12345|0|0|0';

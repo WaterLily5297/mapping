@@ -508,7 +508,7 @@ The overview draws the speed as a line. Only green lines change.
 **Design & Replay** holds song setup and testing:
 
 - **Background:** written into the `.osz` and `[Events]`; an existing storyboard is kept.
-- **Playtest:** from the cursor, with the live-mapping keys.
+- **Playtest (test play):** from the cursor, with the live-mapping keys. Start it with the toolbar's **Test play** button, Ctrl+Enter or the button here; Esc stops it and puts the cursor back where it started. Every press is judged as it happens (`LiveJudge` in `src/tools/judge.ts`, driven by `src/ui/testplay.ts`): hit notes disappear, missed ones fade, a held LN's head stays on the line, and the judgement, combo, accuracy and recent hit errors are drawn over the field. Editing is off while it runs. With hit ticks on, each key press clicks. **Offset (ms)** moves the play clock (what is drawn and what is judged) earlier by that much, for audio that is heard late; it is kept in this browser.
 - **Replays:** `.osr` import, decompressed with LZMA-JS (MIT).
 
 Playtests and replays are judged like osu!mania by OD (`src/tools/judge.ts`): MAX 16 ms, 300 at 64−3·OD, 200 at 97−3·OD, 100 at 127−3·OD, 50 at 151−3·OD, miss at 188−3·OD, with hold releases. Each run shows accuracy, mean error and UR. The heatmap shows the mean hit error per lane over time (blue early, red late, dark for misses), for one run or the difference between two.

@@ -9,7 +9,8 @@
  * over the chorus. Checks: each workspace shows its own sidebar tabs; the song bar finds named
  * sections; Sound Priority can be suggested and added; a sound-driven preview and Regenerate change
  * notes only inside the scope (one undoable step); candidates are made and one is used; Feel shows
- * numbers; SV set and ramp make green lines, undoable; a playtest and an imported .osr become judged
+ * numbers; SV set and ramp make green lines, undoable; a playtest (also started with Ctrl+Enter and
+ * stopped with Esc, with editor shortcuts off meanwhile) and an imported .osr become judged
  * runs with a heatmap; a background image and the Compose state travel in the exported .osz.
  */
 import { createRequire } from 'node:module';
@@ -213,6 +214,18 @@ for (const keys of KEYS) {
   await page.waitForTimeout(300);
   await page.click('#pt-stop');
   check((await page.$$('#pt-runs .run')).length === 1 && /Playtest 1/.test(await page.textContent('#pt-runs')), 'a playtest becomes a judged run');
+  // test play from the keyboard: Ctrl+Enter starts it with editing off, Esc stops it
+  await page.mouse.click(box.x + box.width * (15.6 / LEN), box.y + 30);
+  await page.keyboard.press('Control+Enter');
+  await page.waitForFunction(() => document.getElementById('test-play').classList.contains('on'));
+  check(/Test play from/.test(await status()) && await page.isVisible('#pt-stop'), 'Ctrl+Enter starts a test play');
+  await page.keyboard.press((layout || 'd')[0]);
+  await page.keyboard.press('Tab'); // would turn live mapping on if editing were not off
+  await page.waitForTimeout(300);
+  check(/Test play from/.test(await status()), 'editor shortcuts do nothing during a test play');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('test-play').classList.contains('on'));
+  check((await page.$$('#pt-runs .run')).length === 2 && /Playtest 2/.test(await page.textContent('#pt-runs')) && /Test play: [\d.]+%/.test(await status()), 'Esc stops it and the run is judged');
   await page.setInputFiles('#rp-file', join(dir, `r-${keys}k.osr`));
   await page.waitForFunction(() => /Replay of/.test(document.getElementById('status').textContent) || /Could not/.test(document.getElementById('status').textContent));
   const runText = await page.textContent('#pt-runs');
