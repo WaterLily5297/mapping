@@ -14,7 +14,7 @@ import {
   outsideUnchanged,
   replaceRange,
 } from '../src/ai/auv1';
-import { handleAuv1Api } from '../src/ai/auv1server';
+import { handleAuv1Api, mockEngine } from '../src/ai/auv1server';
 import { builtinLensTexts } from '../src/ui/lensstore';
 import { readEvents, type StreamEvent } from '../src/ui/sseclient';
 
@@ -80,7 +80,7 @@ describe('/api/auv1 routes', () => {
   const start = async (mock: boolean) => {
     server = createServer((req, res) => {
       const path = new URL(req.url ?? '/', 'http://x').pathname;
-      void handleAuv1Api(req, res, path, { readBody, sendJson, mock }).then((handled) => { if (!handled) sendJson(res, 404, { error: 'not found' }); });
+      void handleAuv1Api(req, res, path, { readBody, sendJson, engine: mock ? mockEngine() : { problem: 'auv1 is not set up here (MANIAMAP_AUV1_ROOT is not set).' } }).then((handled) => { if (!handled) sendJson(res, 404, { error: 'not found' }); });
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -92,7 +92,7 @@ describe('/api/auv1 routes', () => {
     const base = await start(false);
     const status = await (await fetch(`${base}/api/auv1/status`)).json();
     expect(status.available).toBe(false);
-    expect(status.problem).toMatch(/not connected/);
+    expect(status.problem).toMatch(/not set up/);
     const r = await fetch(`${base}/api/auv1/regenerate`, post({}));
     expect(r.status).toBe(503);
   });

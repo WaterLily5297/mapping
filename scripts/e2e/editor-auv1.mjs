@@ -6,6 +6,9 @@
  *   node scripts/e2e/editor-auv1.mjs [http://127.0.0.1:4196] [--keys 4,7] [--shots DIR]
  *     [--not-installed http://127.0.0.1:4197]   (a second editor started without MANIAMAP_AUV1_MOCK)
  *
+ * The same checks run against the serve.py protocol with the framed stub instead of the mock:
+ *   MANIAMAP_AUV1_ROOT=$PWD/test/fixtures/auv1-stub MANIAMAP_AUV1_PYTHON=$(command -v python3) node dist/cli.mjs editor --port 4196 --no-open &
+ *
  * Checks: the Lens tab lists the built-in lenses; export -> import gives the same bytes; a broken
  * lens is refused with a reason; T toggles tension editing, a double-click adds a target point and
  * Ctrl+Z removes it; "From chart" seeds a curve; G regenerates the range: the candidates are shown
@@ -186,7 +189,7 @@ if (notInstalled) {
   await page.click('[data-editor-mode="compose"]');
   await page.click('[data-tab="lens"]');
   await page.waitForFunction(() => document.getElementById('lens-avail').textContent.length > 0);
-  check(/not connected/.test(await page.textContent('#lens-avail')), `the tab says why: ${await page.textContent('#lens-avail')}`);
+  check(/not set up/.test(await page.textContent('#lens-avail')), `the tab says why: ${await page.textContent('#lens-avail')}`);
   check(await page.isDisabled('#lens-run'), 'Regenerate is disabled');
 }
 await browser.close();
