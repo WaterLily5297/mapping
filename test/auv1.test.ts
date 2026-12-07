@@ -114,6 +114,10 @@ describe('/api/auv1 routes', () => {
     for (const e of seen.filter((x) => x.event === 'candidate')) {
       for (const n of decodeEvents(base64ToInt32(JSON.parse(e.data).events), 4)) expect(n.time >= 2000 && n.time < 6000).toBe(true);
     }
+    expect(JSON.parse(seen.at(-1)!.data).ref_applied).toBeUndefined();
+
+    const withRef = await readEvents(`${base}/api/auv1/generate`, post({ ...req, ref: { osu_text: 'osu file format v14\n', strength: 2 } }), (e) => e.event === 'done' || e.event === 'error');
+    expect(JSON.parse(withRef!.data)).toMatchObject({ done: true, ref_applied: true, ref_strength: 2, ref_dropped_bars: 0 });
   });
 
   it('validates requests before running (lens, song, range)', async () => {
@@ -128,6 +132,12 @@ describe('/api/auv1 routes', () => {
     expect(await err({ ...ok, song, range: [0, 9] })).toMatch(/outside/);
     expect(await err({ ...ok, song, keys: 0 })).toMatch(/keys/);
     expect(await err({ ...ok, song, tension: '{}' })).toMatch(/format/);
+    const osu_text = 'osu file format v14\n[Difficulty]\nCircleSize:4\n';
+    expect(await err({ ...ok, song, ref: { osu_path: '/etc/passwd' } })).toMatch(/ref\.osu_path is not a known field/);
+    expect(await err({ ...ok, song, ref: { osu_text: ' ' } })).toMatch(/osu_text/);
+    expect(await err({ ...ok, song, ref: { osu_text, bar_range: [4, 4] } })).toMatch(/bar_range/);
+    expect(await err({ ...ok, song, ref: { osu_text, bar_range: [0.5, 4] } })).toMatch(/bar_range/);
+    expect(await err({ ...ok, song, ref: { osu_text, strength: 3.5 } })).toMatch(/strength/);
     const cancel = await fetch(`${base}/api/auv1/cancel`, post({ request: 'nope' }));
     expect(cancel.status).toBe(404);
   });

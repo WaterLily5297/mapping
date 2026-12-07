@@ -723,6 +723,15 @@
           <div id="lens-ref-chips" class="chips"></div>
           <div class="row wrap"><select id="lens-ref-add"></select><label class="chk" title="Only your own patterns are embedded in a lens; patterns taken from other charts are never shared"><input id="lens-ref-own" type="checkbox" /> my own pattern</label><button id="lens-ref-add-btn">Add</button></div>
           <label>Strength <input id="lens-ref-strength" type="range" min="0" max="1" step="0.01" /><span class="val"></span></label>
+          <div class="row wrap" title="A chart whose style auv1 follows (same key count). Read in the browser and sent as text; nothing is saved in the lens.">
+            <button id="lens-ref-osu-pick">Reference .osu…</button><input id="lens-ref-osu-file" type="file" accept=".osu" hidden />
+            <span id="lens-ref-osu-name">no reference chart</span>
+            <button id="lens-ref-osu-clear" hidden>Clear</button>
+          </div>
+          <div class="row wrap" title="Bars of the reference chart to use, start inclusive, end exclusive. Leave both blank for the first 16 bars.">
+            <label>Bars <input id="lens-ref-osu-from" type="number" min="0" step="1" placeholder="0" /></label>
+            <label>to <input id="lens-ref-osu-to" type="number" min="1" step="1" placeholder="16" /></label>
+          </div>
         </div>
         <h3>Articulation</h3>
         <div class="form">

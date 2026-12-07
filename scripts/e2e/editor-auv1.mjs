@@ -13,12 +13,13 @@
  * lens is refused with a reason; T toggles tension editing, a double-click adds a target point and
  * Ctrl+Z removes it; "From chart" seeds a curve; G regenerates the range: the candidates are shown
  * as outlines, Tab cycles, Enter adopts as one undoable step, and notes outside the range are
- * unchanged; Esc discards. With --not-installed, the tab says why auv1 is not available.
+ * unchanged; Esc discards; a reference .osu is sent with its bars and serve.py's answer is shown,
+ * a half-filled bar range is refused and Clear stops sending it. With --not-installed, the tab says why auv1 is not available.
  */
 import { createRequire } from 'node:module';
 import { writeFileSync, readFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { clickTrack } from './click-track.mjs';
 
 const require = createRequire(import.meta.url);
@@ -177,6 +178,33 @@ for (const keys of KEYS) {
   await page.keyboard.press('Escape');
   check(/candidates discarded/.test(await page.textContent('#status')) && (await page.textContent('#lens-status')) === '', 'Esc discards the candidates');
   check(JSON.stringify(await chart()) === JSON.stringify(original), 'discarding changes nothing');
+
+  // reference chart: picked in the browser, sent as osu_text, cleared again
+  const regen = async () => {
+    await page.evaluate(() => { document.getElementById('lens-status').textContent = ''; document.getElementById('lens-msg').hidden = true; });
+    await page.keyboard.press('g');
+    await page.waitForFunction(() => /candidates in/.test(document.getElementById('lens-status').textContent) || !document.getElementById('lens-msg').hidden, null, { timeout: 30000 });
+    const st = await page.textContent('#lens-status');
+    await blur();
+    await page.keyboard.press('Escape');
+    return st;
+  };
+  await page.setInputFiles('#lens-ref-osu-file', osuPath);
+  await page.waitForFunction(() => !document.getElementById('lens-ref-osu-clear').hidden);
+  check((await page.textContent('#lens-ref-osu-name')) === basename(osuPath), `reference chart named: ${await page.textContent('#lens-ref-osu-name')}`);
+  await page.fill('#lens-ref-osu-from', '2');
+  await blur();
+  await regen();
+  check(/both the start and end bar/.test(await page.textContent('#lens-msg')), `a half-filled bar range is refused: ${await page.textContent('#lens-msg')}`);
+  await page.fill('#lens-ref-osu-to', '12');
+  await blur();
+  const withRef = await regen();
+  check(/ · reference applied · strength [\d.]+ · \d+ bars? dropped · style \[/.test(withRef), `the reference result is shown: ${withRef}`);
+  await page.click('#lens-ref-osu-clear');
+  check((await page.textContent('#lens-ref-osu-name')) === 'no reference chart' && (await page.inputValue('#lens-ref-osu-from')) === '', 'Clear forgets the reference chart and its bars');
+  await blur();
+  const noRef = await regen();
+  check(/candidates in/.test(noRef) && !/reference/.test(noRef), `no reference is sent after Clear: ${noRef}`);
   if (shots && keys === 4) await page.screenshot({ path: join(shots, 'auv1-lens-tab.png') });
   check(errors.length === 0, `no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
   await ctx.close();

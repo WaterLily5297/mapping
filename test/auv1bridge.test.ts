@@ -131,5 +131,16 @@ describe('auv1 bridge against the framed stub', () => {
     const c1 = JSON.parse(seen[2].data);
     expect(c1.warnings).toEqual(['ctx 2']);
     expect(decodeEvents(base64ToInt32(c1.events), 4)).toEqual([{ time: 2125, column: 1 }, { time: 2375, column: 0, endTime: 2625 }]);
+    expect(JSON.parse(seen[3].data)).toMatchObject({ done: true, ms: 7, ref_applied: false });
+
+    // a reference chart travels as `ref` and serve.py's ref_* answer is relayed unchanged
+    const osu = (keys: number) => `osu file format v14\n\n[Difficulty]\nCircleSize:${keys}\n`;
+    const withRef: StreamEvent[] = [];
+    await readEvents(`${base}/api/auv1/generate`, post({ ...req, ref: { osu_text: osu(4), bar_range: [2, 14], strength: 1.5 } }), (e) => { withRef.push(e); return e.event === 'done' || e.event === 'error'; });
+    expect(JSON.parse(withRef.at(-1)!.data)).toEqual({ done: true, ms: 7, ref_applied: true, ref_strength: 1.5, ref_dropped_bars: 4, ref_style: [0.1, 0.2, 0.3, 0.4, 0.5] });
+    // serve.py's error frame reaches the Editor as it is
+    const mismatch = await readEvents(`${base}/api/auv1/generate`, post({ ...req, ref: { osu_text: osu(7) } }), (e) => e.event === 'done' || e.event === 'error');
+    expect(mismatch?.event).toBe('error');
+    expect(JSON.parse(mismatch!.data).error).toMatch(/ref has 7 keys but the target has 4/);
   });
 });
