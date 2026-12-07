@@ -6,6 +6,7 @@ import {
   base64ToInt32,
   decodeEvents,
   type Auv1Candidate,
+  type Auv1Done,
   type Auv1GenerateRequest,
   type Auv1Note,
   type Auv1RegenerateRequest,
@@ -53,7 +54,7 @@ export interface RunHandlers {
   signal?: AbortSignal;
 }
 
-async function run(route: 'generate' | 'regenerate', req: Auv1GenerateRequest | Auv1RegenerateRequest, keys: number, h: RunHandlers): Promise<{ ms: number }> {
+async function run(route: 'generate' | 'regenerate', req: Auv1GenerateRequest | Auv1RegenerateRequest, keys: number, h: RunHandlers): Promise<Auv1Done> {
   let failure: Error | null = null;
   const last = await readEvents(`api/auv1/${route}`, { method: 'POST', headers: HEADERS, body: JSON.stringify(req), signal: h.signal }, (e) => {
     if (e.event === 'request') h.onRequest?.(parseData<{ request: string }>(e).request);
@@ -71,7 +72,7 @@ async function run(route: 'generate' | 'regenerate', req: Auv1GenerateRequest | 
   if (failure) throw failure;
   if (!last) throw new Error('the server closed the stream before finishing');
   if (last.event === 'error') throw new Error(parseData<{ error: string }>(last).error);
-  return { ms: parseData<{ ms: number }>(last).ms };
+  return parseData<Auv1Done>(last);
 }
 
 export const generate = (req: Auv1GenerateRequest, h: RunHandlers) => run('generate', req, req.keys, h);

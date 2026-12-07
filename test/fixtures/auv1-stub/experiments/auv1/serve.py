@@ -6,6 +6,7 @@ Behaviour switches (environment): AUV1_STUB_EXIT_ON=<op> exits with code 3 on th
 import base64
 import json
 import os
+import re
 import struct
 import sys
 
@@ -49,12 +50,25 @@ def main():
             if not 4 <= req["keys"] <= 10:
                 send({"type": "error", "request": rid, "error": f"keys {req['keys']} not supported"})
                 continue
+            ref = req.get("ref")
+            if ref is not None:
+                m = re.search(r"^CircleSize:\s*(\d+)", ref["osu_text"], re.M)
+                ref_keys = int(m.group(1)) if m else -1
+                if ref_keys != req["keys"]:
+                    send({"type": "error", "request": rid, "error": f"ref has {ref_keys} keys but the target has {req['keys']}"})
+                    continue
             lo, hi = req.get("range_ms") or [0, 4000]
             ctx = base64.b64decode(req.get("context") or "")
             for k in range(req["candidates"]):
                 t = int(lo) + 125 * k
                 send({"type": "candidate", "request": rid, "k": k, "seed": req["seed"] + k, "score": 1 - k / 10, "warnings": [f"ctx {len(ctx) // 12}"], "events": events_b64([(t, k % req["keys"], -1), (t + 250, 0, t + 500)])})
-            send({"type": "done", "request": rid, "done": True, "ms": 7})
+            done = {"type": "done", "request": rid, "done": True, "ms": 7}
+            if ref is not None:
+                start, end = ref.get("bar_range", [0, 16])
+                done.update(ref_applied=True, ref_strength=ref.get("strength", 1.0), ref_dropped_bars=max(0, end - start - 8), ref_style=[0.1, 0.2, 0.3, 0.4, 0.5])
+            else:
+                done["ref_applied"] = False
+            send(done)
         elif op == "hang":
             continue
         elif op == "cancel":

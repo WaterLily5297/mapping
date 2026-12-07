@@ -44,6 +44,56 @@ export interface Auv1GenerateRequest {
   tension?: string;
   seed: number;
   candidates: number;
+  /** optional reference chart for style (sent to serve.py as `ref`); absent = no reference */
+  ref?: Auv1Ref;
+}
+
+/**
+ * A reference chart for style. serve.py checks it strictly and answers with an error (key count
+ * different from the target, bad bar range, strength out of range, empty section); nothing is
+ * corrected silently.
+ */
+export interface Auv1Ref {
+  /** the .osu text (the Editor reads the file in the browser; paths are never sent from the UI) */
+  osu_text: string;
+  /** [startBar, endBar), integers, 0 <= start < end; serve.py uses the first 16 bars when absent */
+  bar_range?: [number, number];
+  /** 0..3; serve.py uses lens.reference.strength * 2 when absent */
+  strength?: number;
+}
+
+/** What serve.py reports about the reference in its `done` frame. */
+export interface Auv1RefResult {
+  ref_applied: boolean;
+  ref_strength?: number;
+  ref_dropped_bars?: number;
+  /** five style descriptors of the reference */
+  ref_style?: number[];
+}
+
+export interface Auv1Done extends Partial<Auv1RefResult> {
+  done: true;
+  ms: number;
+}
+
+/** .osu texts longer than this (in UTF-16 code units) are refused as references. */
+export const AUV1_MAX_REF_CHARS = 8 * 1024 * 1024;
+
+/** Shape check of a reference (the meaning is checked by serve.py). Returns the reason or null. */
+export function refProblem(ref: unknown): string | null {
+  if (!ref || typeof ref !== 'object' || Array.isArray(ref)) return 'ref must be an object';
+  const r = ref as Record<string, unknown>;
+  for (const k of Object.keys(r)) if (k !== 'osu_text' && k !== 'bar_range' && k !== 'strength') return `ref.${k} is not a known field`;
+  if (typeof r.osu_text !== 'string' || !r.osu_text.trim()) return 'ref.osu_text must be the text of a .osu file';
+  if (r.osu_text.length > AUV1_MAX_REF_CHARS) return `ref.osu_text is longer than ${AUV1_MAX_REF_CHARS} characters`;
+  if (r.bar_range !== undefined) {
+    const b = r.bar_range;
+    if (!Array.isArray(b) || b.length !== 2 || !b.every((x) => Number.isInteger(x)) || !(b[0] >= 0 && b[0] < b[1])) {
+      return 'ref.bar_range must be [startBar, endBar] with integers 0 <= start < end';
+    }
+  }
+  if (r.strength !== undefined && !(typeof r.strength === 'number' && r.strength >= 0 && r.strength <= 3)) return 'ref.strength must be a number in 0..3';
+  return null;
 }
 
 export interface Auv1RegenerateRequest extends Auv1GenerateRequest {

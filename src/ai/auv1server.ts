@@ -24,8 +24,11 @@ import {
   barStarts,
   base64ToInt32,
   mockCandidates,
+  refProblem,
   type Auv1Candidate,
+  type Auv1Done,
   type Auv1RedLine,
+  type Auv1Ref,
   type Auv1Status,
 } from './auv1';
 import { Auv1Bridge, findAuv1Install, type Frame } from './auv1bridge';
@@ -44,6 +47,7 @@ export interface EngineRequest {
   /** regenerate only: [lo, hi) in ms of the range and the chart around it (base64 Int32Array) */
   rangeMs?: [number, number];
   context?: string;
+  ref?: Auv1Ref;
 }
 
 export interface Auv1Engine {
@@ -51,7 +55,7 @@ export interface Auv1Engine {
   /** Prepare a song's features once; resolves with its SHA-256 id. */
   prepareSong(audio: Buffer, audioName: string, durationMs: number, onProgress: (p: number) => void): Promise<{ song: string; beats: number }>;
   /** Run generate (no rangeMs) or regenerate; candidates are passed on as they arrive. */
-  run(req: EngineRequest, onCandidate: (c: Auv1Candidate) => void): { id: string; done: Promise<{ ms: number }> };
+  run(req: EngineRequest, onCandidate: (c: Auv1Candidate) => void): { id: string; done: Promise<Omit<Auv1Done, 'done'>> };
   cancel(id: string): Promise<void>;
 }
 
@@ -76,7 +80,9 @@ export function mockEngine(): Auv1Engine {
           if (cancelled.has(id)) throw new Error('cancelled');
           onCandidate(c);
         }
-        return { ms: Date.now() - t0 };
+        // the mock does not read the reference; it reports what serve.py would apply by default
+        const ref = req.ref ? { ref_applied: true, ref_strength: req.ref.strength ?? req.lens.reference.strength * 2, ref_dropped_bars: 0, ref_style: [0, 0, 0, 0, 0] } : {};
+        return { ms: Date.now() - t0, ...ref };
       });
       return { id, done };
     },
@@ -122,7 +128,7 @@ export function bridgeEngine(bridge: Auv1Bridge): Auv1Engine {
       return { song: sha, beats };
     },
     run: (req, onCandidate) => {
-      let ms = 0;
+      let result: Omit<Auv1Done, 'done'> = { ms: 0 };
       const body: Record<string, unknown> = {
         song: req.song,
         timing: req.timing,
@@ -132,6 +138,7 @@ export function bridgeEngine(bridge: Auv1Bridge): Auv1Engine {
         candidates: req.candidates,
       };
       if (req.tension !== undefined) body.tension = req.tension;
+      if (req.ref) body.ref = req.ref;
       if (req.rangeMs) {
         body.range_ms = req.rangeMs;
         body.context = req.context;
@@ -147,10 +154,16 @@ export function bridgeEngine(bridge: Auv1Bridge): Auv1Engine {
           return false;
         }
         if (f.type !== 'done') return false;
-        ms = Number(f.ms ?? 0);
+        result = { ms: Number(f.ms ?? 0) };
+        if (typeof f.ref_applied === 'boolean') {
+          result.ref_applied = f.ref_applied;
+          if (typeof f.ref_strength === 'number') result.ref_strength = f.ref_strength;
+          if (typeof f.ref_dropped_bars === 'number') result.ref_dropped_bars = f.ref_dropped_bars;
+          if (Array.isArray(f.ref_style)) result.ref_style = f.ref_style.map(Number);
+        }
         return true;
       });
-      return { id, done: done.then(() => ({ ms })) };
+      return { id, done: done.then(() => result) };
     },
     cancel: (id) => bridge.cancel(id),
   };
@@ -216,6 +229,11 @@ function readRequest(body: Record<string, unknown>, regenerate: boolean): Engine
   const starts = barStarts(timing, songs.get(song) as number);
   need(starts.length > 0, 'the timing has no bar inside the song');
   const req: EngineRequest = { song, timing, keys, seed, candidates, lens, tension, extentMs: barRangeMs(starts, [0, starts.length]) };
+  if (body.ref !== undefined) {
+    const problem = refProblem(body.ref);
+    if (problem !== null) throw new BadRequest(problem);
+    req.ref = body.ref as Auv1Ref;
+  }
   if (regenerate) {
     const range = body.range;
     need(Array.isArray(range) && range.length === 2, 'range must be [bar0, bar1]');
@@ -317,8 +335,8 @@ export async function handleAuv1Api(req: IncomingMessage, res: ServerResponse, p
     engine.cancel(run.id).catch((err: Error) => console.error(`auv1: cancelling ${id} failed: ${err.message}`));
   });
   try {
-    const { ms } = await run.done;
-    stream.send('done', { done: true, ms: ms || Date.now() - t0 });
+    const result = await run.done;
+    stream.send('done', { ...result, done: true, ms: result.ms || Date.now() - t0 });
   } catch (err) {
     stream.send('error', { error: (err as Error).message });
   }

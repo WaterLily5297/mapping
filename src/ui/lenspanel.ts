@@ -8,7 +8,7 @@
  * candidates as outlines in the Editor.
  */
 import { BUILTIN_PATTERN_LIBRARY, type PatternReference } from '../analysis/patternlib';
-import { barRangeMs, barStarts, encodeEvents, int32ToBase64, nearestBar, type Auv1RedLine } from '../ai/auv1';
+import { barRangeMs, barStarts, encodeEvents, int32ToBase64, nearestBar, refProblem, type Auv1Done, type Auv1Ref, type Auv1RedLine } from '../ai/auv1';
 import { makeNote } from '../core/beatmap';
 import { redLines } from '../core/timing';
 import type { AudioPlayer } from './audio';
@@ -52,6 +52,8 @@ export function initLensPanel({ editor, audio, status, renderRange }: Deps) {
   let userRefs: PatternReference[] = [];
   let song: { bytes: Uint8Array; sha: string; prepared: string | null } | null = null;
   let running: { abort: AbortController; request: string | null } | null = null;
+  /** the reference chart picked for this session (never stored in the lens) */
+  let refChart: { name: string; text: string } | null = null;
 
   const msg = (text: string, warn = false) => {
     const p = $('lens-msg');
@@ -253,6 +255,35 @@ export function initLensPanel({ editor, audio, status, renderRange }: Deps) {
 
   const timing = (): Auv1RedLine[] => redLines(editor.map).map((r) => ({ time: r.time, beatLength: r.beatLength, meter: Math.max(1, Math.round(r.meter)) }));
 
+  /** The `ref` to send, or null when no reference chart is chosen. Throws on a half-filled bar range. */
+  function refRequest(): Auv1Ref | null {
+    if (!refChart) return null;
+    const from = $<HTMLInputElement>('lens-ref-osu-from').value.trim();
+    const to = $<HTMLInputElement>('lens-ref-osu-to').value.trim();
+    if (!from && !to) return { osu_text: refChart.text };
+    if (!from || !to) throw new Error('Give both the start and end bar of the reference, or leave both blank for the first 16 bars.');
+    const ref: Auv1Ref = { osu_text: refChart.text, bar_range: [Number(from), Number(to)] };
+    const problem = refProblem(ref);
+    if (problem) throw new Error(problem);
+    return ref;
+  }
+
+  function showRefChart() {
+    $('lens-ref-osu-name').textContent = refChart ? refChart.name : 'no reference chart';
+    $('lens-ref-osu-clear').hidden = !refChart;
+  }
+
+  /** What serve.py said about the reference, for the status line. */
+  function refSummary(done: Auv1Done, sent: boolean): string {
+    if (!sent) return '';
+    if (!done.ref_applied) return ' · reference not applied';
+    const parts = [' · reference applied'];
+    if (done.ref_strength !== undefined) parts.push(`strength ${+done.ref_strength.toFixed(3)}`);
+    if (done.ref_dropped_bars !== undefined) parts.push(`${done.ref_dropped_bars} bar${done.ref_dropped_bars === 1 ? '' : 's'} dropped`);
+    if (done.ref_style) parts.push(`style [${done.ref_style.map((x) => +x.toFixed(3)).join(', ')}]`);
+    return parts.join(' · ');
+  }
+
   async function run() {
     if (running) return;
     if (!working) return;
@@ -284,6 +315,12 @@ export function initLensPanel({ editor, audio, status, renderRange }: Deps) {
     }
     const s = await currentSong();
     if (editor.tensionTarget.length) tension = writeTensionCurve(curveFile(editor.tensionTarget, s.sha));
+    let ref: Auv1Ref | null;
+    try {
+      ref = refRequest();
+    } catch (err) {
+      return report(err);
+    }
     const seed = Number($<HTMLInputElement>('lens-seed').value);
     const candidates = Number($<HTMLInputElement>('lens-cands').value);
 
@@ -306,12 +343,12 @@ export function initLensPanel({ editor, audio, status, renderRange }: Deps) {
           editor.addCandidate({ notes: c.notes.map((n) => makeNote(n.time, n.column, n.endTime)), score: c.score, warnings: c.warnings, ms: Math.round(performance.now() - (editor.regenStarted ?? 0)) });
         },
       };
-      const base = { song: s.prepared, timing: reds, keys: editor.keys, lens, tension, seed, candidates };
+      const base = { song: s.prepared, timing: reds, keys: editor.keys, lens, tension, seed, candidates, ...(ref ? { ref } : {}) };
       const done = scope === 'range'
         ? await regenerate({ ...base, range: bars, context: int32ToBase64(encodeEvents(ctxNotes)) }, handlers)
         : await generate(base, handlers);
       running = null;
-      $('lens-status').textContent = `${editor.candidates.length} candidates in ${done.ms} ms · ${editor.candidateSummary()}`;
+      $('lens-status').textContent = `${editor.candidates.length} candidates in ${done.ms} ms · ${editor.candidateSummary()}${refSummary(done, ref !== null)}`;
       status('Tab: next candidate, Enter: adopt, Esc: discard');
     } catch (err) {
       if (abort.signal.aborted) $('lens-status').textContent = 'cancelled';
@@ -368,6 +405,26 @@ export function initLensPanel({ editor, audio, status, renderRange }: Deps) {
     });
   }
   $('lens-ref-add-btn').addEventListener('click', addReference);
+  $('lens-ref-osu-pick').addEventListener('click', () => $('lens-ref-osu-file').click());
+  $<HTMLInputElement>('lens-ref-osu-file').addEventListener('change', (e) => {
+    const input = e.target as HTMLInputElement;
+    const f = input.files?.[0];
+    input.value = '';
+    if (!f) return;
+    void f.text().then((text) => {
+      const problem = refProblem({ osu_text: text });
+      if (problem) throw new Error(problem);
+      refChart = { name: f.name, text };
+      showRefChart();
+      msg('');
+    }).catch(report);
+  });
+  $('lens-ref-osu-clear').addEventListener('click', () => {
+    refChart = null;
+    $<HTMLInputElement>('lens-ref-osu-from').value = '';
+    $<HTMLInputElement>('lens-ref-osu-to').value = '';
+    showRefChart();
+  });
   $('lens-save').addEventListener('click', () => {
     if (!working) return;
     const current = entries.find((e) => e.id === pickedId);
