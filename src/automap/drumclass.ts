@@ -1,6 +1,6 @@
 /**
  * Kick / snare / hat / tom from the sound itself: a small softmax regression on the features of an
- * attack and its timbre, fitted on MDB Drums (scripts/bench/train-drum-class.ts, docs/technical.md
+ * attack and its timbre, fitted on MDB Drums (scripts/bench/train-drum-class.ts, docs/research/rules-engine.md
  * "Drum hits against annotated data"). `drumHit` in musicmap.ts uses it.
  */
 import type { Attack } from './attacks';

@@ -199,7 +199,7 @@ describe('song analysis (Analysis tab)', () => {
     expect(evil).not.toContain('<img>');
   });
 
-  it('the Analysis tab exists and keeps the Audio intelligence ids', () => {
+  it('the Analysis tab exists and keeps the audio analysis ids', () => {
     const html = readFileSync(join(root, 'index.html'), 'utf8');
     expect(html).toContain('data-tab="analysis"');
     expect(html).toContain('data-panel="analysis"');

@@ -47,7 +47,7 @@ export interface AutoMapOptions {
   /** chords follow the music's energy: calm parts mostly single notes, the climax the most chords, in
    *  the ranked maps' proportions per energy group (auto style; 7K, and 8K+ through the 7K table).
    *  Held-out 7K: character closer to ranked maps (profile gap 0.087 -> 0.073) but rhythm match
-   *  0.817 -> 0.803 (docs/research.md, finding 4). Off by default. */
+   *  0.817 -> 0.803 (docs/research/rules-engine.md, finding 4). Off by default. */
   energyChords?: boolean;
   /** shape mix target (analysis/shapes.ts MIX_SHAPES, any scale): the pattern families are chosen
    *  with these weights and played as coherent figures; generateBestOf corrects the weights until
@@ -116,7 +116,7 @@ export interface AutoMapOptions {
   motifSymmetry?: boolean;
   /** Give other lanes to bars that only loop a pattern played twice already (default true; not with stereo direction). */
   varyLoops?: boolean;
-  /** Optional 6-direction audio intelligence profile for per-section difficulty ceilings & anti-overstuffing. */
+  /** Optional audio analysis profile for per-section difficulty ceilings & anti-overstuffing. */
   audioProfile?: import('./audiofeatures').AudioProfile;
   /** Clamp target difficulty and per-section density to the song's natural ceiling (default true when audioProfile is provided). */
   respectCeiling?: boolean;
@@ -325,7 +325,7 @@ export function generateFromAnalysis(a: Analysis, opts: AutoMapOptions): Beatmap
   // 8K and up: the ranked 7K distribution. Ranked charts play about the same rows per second at
   // every key count for the same stars (3.5-4.5 stars: 6.1-6.7 rows/s from 5K to 12K) with only a
   // little more per row (1.6-1.9 notes); sized by key count, 10K had 3.4 rows/s at 2.5 notes per row
-  // and 18K 1.6 at 4 (scripts/bench/keycount-survey.ts, docs/research.md)
+  // and 18K 1.6 at 4 (scripts/bench/keycount-survey.ts, docs/research/rules-engine.md)
   // a key count with its own ranked chord sizes uses them; 8K and up otherwise borrow ranked 7K's
   const ownChords = CHORD_OWN_KEYS.includes(keys) && chordTarget(keys, opts.targetStars ?? TIER_STARS[diff]) !== null;
   const chordKeys = ownChords ? keys : keys >= CHORDS_FROM_7K_AT && keys !== 7 && WIDE_CHORDS_FROM_7K ? 7 : keys;
@@ -762,7 +762,7 @@ const CHORD_TARGET_KEYS = [7];
  * Key counts sized by their own ranked chord distribution (auto style). Held-out songs (set id % 3 == 0)
  * against borrowing 7K's / no table: 5K chord distance 0.197 -> 0.124, skill mix 0.377 -> 0.363, star
  * error 0.031 -> 0.026, rhythm F1 0.805 -> 0.794, dirt equal (26 songs). 8K-10K got closer chord sizes
- * too but lost rhythm F1 (0.02-0.04) and gained dirt, so they keep borrowing 7K's (docs/research.md).
+ * too but lost rhythm F1 (0.02-0.04) and gained dirt, so they keep borrowing 7K's (docs/research/rules-engine.md).
  */
 let CHORD_OWN_KEYS: number[] = [5];
 export function _setOwnChordKeys(keys: number[]) { CHORD_OWN_KEYS = keys; }

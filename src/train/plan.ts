@@ -190,7 +190,7 @@ export interface V33WorkState {
 
 export function v33Plan(f: V33Form, state: V33WorkState, ctx: { windows: boolean }): CommandPlan {
   const w: Warning[] = [];
-  if (isBlank(f.repo)) w.push({ level: 'confirm', field: 'repo', message: 'no V33 checkout given (a clone of the v33 branch with experiments/v33/run_all.sh)' });
+  if (isBlank(f.repo)) w.push({ level: 'confirm', field: 'repo', message: 'no checkout given (a clone of this repository with experiments/v33/run_all.sh)' });
   if (isBlank(f.dataset)) w.push({ level: 'confirm', field: 'dataset', message: 'no dataset given (make one in the Dataset panel)' });
   if (isBlank(f.work)) w.push({ level: 'confirm', field: 'work', message: 'no work folder given' });
   if (ctx.windows) w.push({ level: 'confirm', message: 'run_all.sh is a bash script for Linux; on Windows it needs WSL or Git Bash and an NVIDIA GPU visible there' });
@@ -211,7 +211,7 @@ export function v33Plan(f: V33Form, state: V33WorkState, ctx: { windows: boolean
   if (!isBlank(s.SEEDS) && !/^\d+(,\d+)*$/.test(str(s.SEEDS).replace(/\s+/g, ''))) w.push({ level: 'confirm', field: 'SEEDS', message: 'SEEDS should be whole numbers separated by commas' });
   if (!isBlank(s.EVAL_EVERY) && !isBlank(s.STEPS) && Number(s.EVAL_EVERY) > Number(s.STEPS)) w.push({ level: 'warn', field: 'EVAL_EVERY', message: 'EVAL_EVERY is larger than STEPS: only step 0 is evaluated, so selection can only pick untrained V32' });
 
-  // the fixed choices of the experiment (HANDOFF.md rules): warn, never change them
+  // the fixed choices of the experiment (RUNBOOK.md rules): warn, never change them
   const prev = state.previous ?? {};
   const effective = (k: V33Setting) => (isBlank(s[k]) ? V33_SETTINGS[k] : str(s[k]));
   const devSeen = state.done.some((d) => d.startsWith('arm-') || d.startsWith('arranger-') || d === 'gen-dev');

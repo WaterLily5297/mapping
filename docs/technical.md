@@ -2,22 +2,12 @@
 
 How maniamap works inside, with the measurements behind every default: engines, audio analysis, models, benchmarks and all command-line tools. For installing and using it, see the [README](../README.md).
 
-An osu!mania map generator and editor for **any key count (1K–18K)**. Drop a song, pick the keys, set the star rating **before** generating, choose a style, and get a clean, playable chart in seconds. Preview it, export a whole mapset as `.osz`, or polish it in the built-in editor.
-
-![The Generate screen: a 7K Jumpstream chart generated at a 4-star target, with live preview, difficulty graph, pattern mix and clean check](generate.png)
-
-| Part | What it does |
-|---|---|
-| **Generate** (browser) | Song → keys, target ★, style → chart. Tempo detection with ×2/÷2, six styles with live pattern previews, star slider in osu!'s difficulty colours, falling-notes preview synced to the music, difficulty-over-time graph, pattern mix and clean check, variations, **full difficulty spreads** (Easy → your target) exported as one mapset `.osz`. Built-in engine or the Mapperatorinator AI |
-| **Editor** (browser) | Vertical-scroll chart editor with audio playback, snap grid (1/1–1/16), notes and long notes, select/move/copy/paste, mirror, undo/redo, waveform, density overview, hit ticks, playback rate, live mapping with the keyboard, timing points (BPM/SV), tap BPM, open/export `.osu` and `.osz` |
-| **Toolkit** | Clean key conversion N→M (1K–18K) and a clean LN converter (light / hybrid / full / inverse), each with a "dirt" check. Also mirror, shuffle columns, randomize, full LN, inverse LN, LN→rice, quantize, remove overlaps, rate change, stats and problem check (unsnapped notes, overlaps, stacked notes) |
-| **Difficulty** | Star rating for any key count with **Star Rating Rebirth** (the 2025 "Sunny" rework), plus an estimate of the current in-game osu! value. You **set the target ★ before generating**: the auto-mapper searches its settings until the chart lands there, and `adjust` brings any map (also AI output) to a target ★ by cleanly removing or adding notes |
-| **Pattern classifier** | Labels every part of a chart: stream, jumpstream, handstream, chordstream, jack, chordjack, trill, jumptrill, split trill, roll, inverse, hold + tap, LN, slow. Gives sections with speed (`1/4 @ 180`), NPS, anchors and minijacks, plus the share of the map's time and of its notes per pattern and per skillset. In the editor: a coloured lane next to the playfield, a Patterns tab, and "select all notes of a pattern" so the tools can act on, for example, only the jumptrills |
-| **Auto-mapper** | Audio → onsets (spectral flux) → BPM and offset → beat-grid snap → density filter → chords → **pattern engine** → LNs. Styles: balanced, stream, jumpstream, chordjack, technical, long notes. Five difficulty presets plus sliders, or a **target star rating**. It can fill a time range only, so you can generate a section and then edit it by hand |
+Contents: platform notes and installation details, the editor, each generation engine, the
+command line, pattern and shape analysis, the AI integration (Mapperatorinator V32, LoRA
+training), Vibe Mapping v2, the feel score, the project layout and development. Measured research
+results that are not needed to use a feature are in [research.md](research.md).
 
 ![The maniamap editor with a generated 7K chart](editor.png)
-
-Everything runs locally. The browser app needs no server and does not upload any data.
 
 ## Windows
 
@@ -709,7 +699,7 @@ The order is: generation → Best of N → star fit → Advanced Settings. The s
 | Keystroke: hand balance | — | hand-imbalance penalty | mirrors single notes from the busier hand |
 | Expressiveness | ≥ 0.5 asks for `expression/high contrast` | density per 2 s follows loudness | thins quiet stretches (the song's bottom quarter, 6 dB under its median) |
 | Model: temperature, top-p, CFG, timeshift bias | used as given and override the above | — | — |
-| Pick the best candidate per section | — | each section (Audio Intelligence sections, else 16 s) takes its notes from the best candidate there | — |
+| Pick the best candidate per section | — | each section (audio analysis sections, else 16 s) takes its notes from the best candidate there | — |
 | Force my patterns | — | — | see below |
 
 Tags the settings ask for or avoid never override a tag you chose yourself.
@@ -1052,125 +1042,142 @@ test/                    vitest: round trip, every key pair 1..18, tempo detecti
 
 `npm test` runs the test suite and `npm run typecheck` runs the TypeScript compiler.
 
-## Generation models for osu!mania (survey, November 2026)
+## Further components
 
-| Model | Keys | Weights | Licence | In maniamap |
-|---|---|---|---|---|
-| [Mapperatorinator V32](https://huggingface.co/OliBomby/Mapperatorinator-v32) (OliBomby) | 1K–18K | `gamemode=3` mania model, 866 MB | MIT | default AI engine |
-| [Mapperatorinator V32-mini](https://huggingface.co/OliBomby/Mapperatorinator-v32-mini) | 1K–18K | `gamemode=3`, 223 MB | MIT | `--model mini` / *Model* select: 4× smaller, faster on a CPU |
-| Mapperatorinator V30, V31 | all modes in one model | 860–880 MB | MIT | older; not wired in |
-| Community V32 LoRAs (chalcar, tiller4431, fourmansyah, OliBomby …) | — | all `gamemode=0` (osu!standard) | various | not usable for mania; train your own with `lora-train` |
-| [MuG Diffusion](https://github.com/Keytoyze/Mug-Diffusion) | 4K | in a Windows bundle (Google Drive / hiosu) | code MIT, weights non-commercial | optional engine (`scripts/setup-mug-diffusion.sh`, `maniamap mug`); controls stars, LN ratio and Etterna pattern types |
-| [AutoOsu](https://github.com/issyun/AutoOsu) (CRNN, ISMIR 2023 LBD) | 4K | in the repo, ~40 MB | none stated | not wired in (no licence) |
-| [GOCT](https://arxiv.org/abs/2311.13687) (beat-aligned spectrogram-to-sequence Transformer, 14,648 4K charts) | 4K | linked from the project site | — | not wired in |
-| [BeatLearning](https://github.com/sedthh/BeatLearning) | osu!standard only | HF | — | no mania |
+### Vibe Mapping v2 (`src/vibe/`)
 
-Research for 4K also includes *Time-based Chart Partitioning* (AIIDE 2025) and *Mania Archetype*; DDC / GenéLive! (StepMania, Love Live!) and TaikoNation (Taiko) target other games.
+`src/vibe/` is a second, independent implementation of Vibe Mapping. It shares no code with
+`src/automap/vibemapping.ts` (v1, kept for comparison), `attacks.ts`, the learned lane model or
+`src/ai/`; `test/vibe2.test.ts` checks the imports. The stages:
 
-## Drum hits against annotated data
+1. Source (`SourceInfo`): the left and right channels are kept, with the audio's SHA-256, the
+   original and analysis sample rates, the duration, decode/resample details and the offset.
+2. Spectra (`spectra.ts`): window (46.4 ms) and hop (5 ms) are defined in milliseconds, so results
+   do not depend on the sample rate. FFT power is Parseval-normalised and integrated over fixed
+   ±26 Hz lobes up to min(10.5 kHz, 0.46 × rate). Onsets are refined below a millisecond with an
+   8 ms heterodyne on the strongest unmasked partials.
+3. Events (`engine.ts`): new energy is detected on L+R and on each channel, so the same pitch at a
+   different pan starts a new event. Peaks are grouped per pan with a bounded harmonic sieve; a
+   broadband guard keeps snares, hats and claps as one unpitched event. Simultaneous same-pitch
+   sounds at different pans are separated by a 2×2 non-negative stereo demix. Each event ends with
+   a recorded reason (`decay`, `release`, `reverb-tail`, `restruck`, `taken-over`, `audio-end`).
+   Beat nulls between detuned partials (a slow, symmetric dip of 6 dB or more) do not end a hold;
+   short inharmonic strike partials under a longer body are absorbed into it. Holds are only
+   extended to a measured continuation. `LoopGuard`, `MAX_LIVE` and `MAX_CANDIDATES` bound the work.
+   Measured with `npx tsx scripts/bench/vibe-bench.ts artifacts`.
+4. Description (`analysis.ts`): instrument and role labels with a confidence, dynamic range and
+   4 s energy segments. Read-only: it never changes times, lengths or lanes.
+5. Lanes (`chart.ts`): pan −1..1 maps evenly onto lanes 0..K−1, with a fixed centre rule for even
+   key counts (`odd-middle-even-left` by default). Events that collide are listed in
+   `trace.collisions` with the rule that chose between them; no note is moved and no hold is
+   shortened. The star rating is computed afterwards for display.
+6. Export (`verifyVibeExportRoundTrip`): the `.osu` is parsed back and checked for exact
+   millisecond times and unshortened holds, 1K–18K. CLI: `maniamap vibe`.
+7. Comparison (`src/ui/compose.ts`, `previewtimeline.ts`): v2, v1 and the Ranked/instrument chart
+   side by side with synced playback, a diff view, an event inspector and `VibeTrace` export.
 
-How well do the attack detector (`attacks.ts`) and the kick/snare/hat/tom rules (`drumHit` in `musicmap.ts`) agree with human-annotated drums, and does a small learned classifier do better? `npx tsx scripts/bench/drum-bench.ts "<MDB Drums>/" --cache hits.json` measures it, `scripts/bench/train-drum-class.ts hits.json [--write]` fits and cross-validates the classifier.
+Synthetic results (`npx tsx scripts/bench/vibe-bench.ts v2-suite`, 22.05/44.1/48 kHz and mono):
+onset F1 1.000, no lane errors, pan error ≤ 0.002. These are synthetic signals; see
+[real-audio-signoff.md](real-audio-signoff.md) for the real-audio checks.
 
-**Data.** [MDB Drums](https://github.com/CarlSouthall/MDBDrums) (Southall et al., ISMIR 2017): 23 MedleyDB tracks (all "Music Delta" stems, rock, jazz, country, reggae, metal...), with a drum-only mix and the full mix per track and 7994 annotated onsets in 6 classes: KD 1539, SD 2654, HH 2639, CY 1002, TT 90, OT 70. Licence CC BY-NC-SA 4.0: research use only; the audio and annotations are never committed, the bench reads a local clone. Audio is decoded to 22.05 kHz stereo (as the app does) and analysed with the app's settings (`detect: 'both'`, `timeFrom: 'band'`, `timePoint: 'slope'`).
+### Feel score (`src/analysis/feelmodel.ts`, `feel.ts`, `maniamap feel`)
 
-**Scoring.** A detected attack matches an annotation within 30 ms, one to one (closest pairs first). Onset P/R/F1 count every detection and annotation; timing error is detected minus annotated. Classes are scored on matched hits: KD, SD, HH, TT as kick, snare, hat, tom; cymbals (CY) count as "hat" (the app has no cymbal kind); OT is shown in the confusion but not scored. On the full mix every attack is classified, without the "is it a drum" gate of `partsFromMix`.
+`scoreFeel(map)` rates a 1K–18K chart from 0 to 100 without the audio. Columns are assigned to two
+hands up to 10K and to four hands (two players) from 11K. Twelve features are measured: jack strain
+with exponential recovery (τ = 240 ms), minijacks under 95 ms, anchor load, hand alternation,
+rolls and trills, stretches and 3+ note one-hand chords, hand imbalance, LN hold interference,
+staggered LN releases (12–75 ms on one hand), transition smoothness, rhythmic coherence and the
+95th-percentile fatigue peak. A logistic weight κ(K) = 1 / (1 + exp((K − 5.5) / 1.2)) shifts the
+emphasis from jacks and anchors in 4K towards stretches and one-hand chords from 7K.
 
-**Split.** Leave-one-track-out: each track is classified by a model fitted on the other 22 (both its versions held out together). Artists cannot be kept apart: all 23 tracks are from the same label. The L2 strength (0.01) was fixed before the runs; a `--balance` variant (class-weighted) was tried and was worse on the mix (46.6 % accuracy), so the default is unweighted.
+The weights (`feel-params.json`) are trained by `scripts/bench/train-feel-model.ts` from a random
+start (seed 42) with a pairwise Bradley–Terry loss: each clean chart against five corrupted copies
+of itself (column shuffle, injected minijacks, broken alternation, staggered LNs, awkward
+stretches), grouped by song. Held-out accuracy on those pairs is 97.2% (504 pairs, AUC 0.925).
+When the module was added, the same clean-versus-corrupted test on 577 real Ranked/Loved charts
+(no song or mapper shared with training) was reported as 100% in 4K (185 pairs, AUC 0.911) and
+97.6% at other key counts (375 pairs, AUC 0.876); that run's output is not stored in the
+repository. The score separates clean charts from broken ones; it is not a measure of what
+players prefer.
 
-### Onsets (same for rules and learned)
+Related read-only tools, all independent of `src/vibe/`:
 
-| audio | precision | recall | F1 | median abs error | p90 abs error | median signed error |
-|---|---|---|---|---|---|---|
-| drum-only | 87.8 % | 76.8 % | 81.9 % | 5.0 ms | 12.4 ms | -4.5 ms |
-| full mix | 60.3 % | 71.3 % | 65.3 % | 5.2 ms | 19.6 ms | -3.4 ms |
+- Loop control (`src/automap/repetition.ts`): a bar is a loop repeat when every row equals the row
+  `lag` rows earlier (same columns and spacing) for a lag of at most two bars. A loop may play
+  twice (`maxPlays`, 3 with `expression/repetition`); later bars get a lane permutation that differs
+  from their neighbours, kept only if it adds no fast jacks, hold overlaps, 3-note hands or (5K+)
+  wider movement. Motif reuse stops after `MAX_CONSECUTIVE_REUSE` (3) replays in a row.
+- Alignment report (`src/analysis/tourneyalign.ts`, `maniamap feel --align`,
+  `scripts/bench/tourney-align.ts`): five read-only dimensions (`ergonomicFeel`,
+  `motifConsistency`, `visualReadability`, `dynamicContrast`, `patternGrammar`) and a
+  `rankedSimilarity` against aggregate distributions of 577 Ranked/Approved/Loved charts
+  (`ranked-reference.json`, statistics only). It can export A/B pairs for labelling and fit
+  Bradley–Terry weights from labelled pairs. No labelled human preferences are in the repository.
+- Kinematics (`src/analysis/kinematics.ts`, `maniamap feel --kinematics`): per-hand motion
+  classes (chord, slur, split), decomposition of long one-hand runs, hidden anchors, and linear,
+  parabolic and parallel lane flows over a cyclic window.
 
-Per track, drum-only F1 runs from 69 % (Grunge) to 88 % (Disco), mix F1 from 45 % (Country1) to 82 % (SpeedMetal). Detections come about 4 ms before the annotation. In the mix the precision drops because other instruments' attacks count as false positives.
+### Loop guards (`src/core/guard.ts`) and the Ranked SQL corpus reader
 
-### Classes (held-out tracks), 4 kinds, over matched KD/SD/HH/CY/TT hits
+- `LoopGuard` bounds iterative searches (`target.ts`, `ai/bestof.ts`, `sounddriven.ts`,
+  `musicchart.ts`, `difficultyfit.ts`, `vibe/engine.ts`) by iterations, wall-clock time and heap
+  use, and returns the best candidate so far when a limit is hit. The wall-clock limit means a slow
+  machine can stop a search earlier than a fast one; see "Known issues" below. `safeFoldBpm` and
+  bounds checks guard tempo folding against zero, negative and NaN values.
+- `scripts/bench/prepare-lane-corpus.py` reads the Ranked lane corpus from a MySQL dump with a
+  character-level parser (quotes, escapes, binary and hex literals) and logs rejected rows
+  (`--rejected-log`). `--self-test` runs its checks.
 
-| audio | classifier | accuracy | macro-F1 kick/snare/hat | F1 kick | snare | hat | tom |
-|---|---|---|---|---|---|---|---|
-| drum-only | rules | 24.4 % | 17.2 % | 0.0 | 40.8 | 10.9 | 4.6 |
-| drum-only | learned | **76.1 %** | **76.6 %** | 77.4 | 80.9 | 71.5 | 0.0 |
-| full mix | rules | 11.4 % | 10.1 % | 0.5 | 29.7 | 0.1 | 2.5 |
-| full mix | learned | **61.6 %** | **61.2 %** | 56.7 | 61.5 | 65.5 | 0.0 |
+### Part-by-part generation (`src/ai/sections.ts`, `src/ui/sectionpanel.ts`)
 
-Confusion, drum-only (rows: annotated, columns: predicted), rules then learned:
+- Sections: `planSections()` starts from the audio sections (`src/automap/audiofeatures.ts`), the
+  per-section ceilings (`songceiling.ts`) and detected breaks (`MusicCues.breaks`). Breaks of at
+  least max(2.2 s, 4 beats) become empty *Break / Rest* sections, so V32 (lookback about 3.3 s)
+  rests where the music stops. Sections can be split, merged, added or typed as `m:ss` ranges in
+  the app or passed with `--sections` / `--sections-file`.
+- Presets: `SECTION_PATTERNS` has 12 presets (`auto`, `stream`, `jumpstream`, `handstream`,
+  `chordjack`, `tech`, `bursts`, `ln-hybrid`, `ln-full`, `ln-inverse`, `stamina`, `break`), each
+  mapped to V32 descriptor tags, a style and a shape mix, with an 8-beat preview
+  (`buildPatternExample`).
+- Reference charts: `analyzeReferenceChart()` / `settingsFromReference()` read star rating, MSD,
+  NPS range, chord sizes, LN share, shape mix and V32 tags from a local chart (never committed).
+  `enforceSectionConstraints()` applies optional `minNps`, `maxNps`, `minChord`, `maxChord`,
+  `lnRatio` and `allowJacks` inside the section only.
+- Regenerating one section: `stitchSections()` replaces one section and keeps the rest unchanged,
+  trims holds that cross the seam with a release gap, removes overlaps and moves fast jacks across
+  the seam to other columns without changing note times.
+- V32 fixes made with this work: valid descriptor names in `songceiling.ts`, no automatic
+  `cfg_scale = 1.5` on default runs, chord trimming that avoids jacks and balances hands instead of
+  dropping column 0, ceiling trimming only in `Calm` sections (`calmOnly: true`), and no hold
+  overlaps in `src/ai/forcepatterns.ts`.
 
-| | kick | snare | hat | tom | | kick | snare | hat | tom |
-|---|---|---|---|---|---|---|---|---|---|
-| KD | 0 | 702 | 0 | 454 | | 1085 | 25 | 45 | 1 |
-| SD | 0 | 1290 | 0 | 921 | | 82 | 1944 | 176 | 9 |
-| HH | 0 | 1663 | 49 | 222 | | 314 | 475 | 1145 | 0 |
-| CY | 0 | 434 | 102 | 162 | | 161 | 89 | 445 | 3 |
-| TT | 0 | 29 | 0 | 43 | | 7 | 63 | 2 | 0 |
+### Pattern reference library and section SV (`src/analysis/patternlib.ts`, `src/ui/refpanel.ts`, `src/tools/sv.ts`)
 
-The rules were written for separated stems and do not transfer: in the hits inspected, a kick's spectral centroid after the attack is about 2-4 kHz (the beater click), not under 600 Hz, so a kick is never called a kick (it becomes a tom when its low thump reads as pitched, f0 about 55 Hz, otherwise a snare), and most hats fall through to "snare" because their treble is not 12 dB above the body. The learned classifier (`src/automap/drumclass.ts`, softmax regression on 24 features of `Attack` and `Timbre`: band levels relative to the loudest band, band rises, centroids, flatness, rise and sustain times, hardness, attack time, tilt, harmonicity, decay) separates kick from the rest well and confuses hat with snare and cymbals with hats. Toms (90 annotations) are too few to learn and are never predicted: `drumHit` should keep its tom rule or toms be dropped. Weights are in `src/automap/drum-model.json` (fitted on all 23 tracks); `classifyDrum(a, t)` is not wired into `musicmap.ts`.
-
-Limits: 23 tracks of one label and one drum-recording style, so the absolute numbers are optimistic for other music; no rule thresholds were re-tuned, so "rules" means the shipped rules only; the full-mix numbers skip the drum gate; onset recall is capped by what `detectAttacks` finds (23 % of annotated hits are missed even in the drum-only audio).
-
-### Independent Strict Vibe Mapping v2 (`src/vibe/`)
-
-To eliminate legacy coupling with `attacks.ts`, sample-rate-dependent fixed FFT lengths (`N = 1024/2048`), band-level premature LN cutoffs, and whole-mix panning bleed, `src/vibe/` implements a completely independent 7-stage strict pipeline (with legacy `src/automap/vibemapping.ts` kept intact for A/B comparison):
-
-1. **Audio loading & stereo timebase (`SourceInfo`)**: Preserves original L/R channels and records SHA-256 hash, original & analysis sample rates, duration, decode/resample provenance, decode delay, and explicit offset.
-2. **Sample-rate-invariant spectral analysis (`src/vibe/spectra.ts`)**: Window (`WIN_MS = 46.4 ms`) and hop (`HOP_MS = 5 ms`) are defined in milliseconds. Every FFT power bin is Parseval-normalized by `2 / (N * sum(w[i]^2))`, and energy is integrated over fixed Hz main-lobe half-widths (`±26 Hz`) capped at `min(10.5 kHz, 0.46 * rate)`. Onsets are refined to sub-millisecond precision using continuous-frequency 8 ms Hann heterodyning on top unmasked partials.
-3. **Per-event detection, stereo demixing & tracking (`src/vibe/engine.ts`)**:
-   - Detects new spectral energy on total L+R and on L and R channels independently (allowing same-pitch different-pan overlaps to trigger cleanly even when total L+R rises < 6 dB).
-   - Suppresses vibrato/chorus jitter using moving-bin neighbors (`post < 0.85 * pre`) so stationary ringing harmonics never mask new neighboring pitches.
-   - Estimates per-peak pan on already-occupied bins via amplitude-difference gain `max(0, sqrt(p) - sqrt(q))^2`, eliminating coherent cross-term pan bias (reducing `same pitch, other place` pan error from 0.40 in v1 to ≤ 0.01 in v2).
-   - Groups spectral peaks per stereo pan using a bounded harmonic sieve (`n <= 12`, `|p / f0 - n| <= min(0.18, n * 0.032)`) preceded by a broadband inverse-participation-ratio guard (`nEff >= 7.5`, `top.e < 0.16 * remTotal`) so broadband percussive bursts (snares, hats, claps) stay intact as a single unpitched event rather than shattering into spurious harmonic slices.
-   - Merges staggered harmonic partials (`1..4x` within 75 cents) emerging within the same attack window at the same pan, and upgrades pan estimates cleanly as the sliding window fills the onset body (achieving `F1 = 1.000`, `0` lane errors, and `panMax <= 0.002` across 22.05 / 44.1 / 48 kHz + mono + extended synthetic suites).
-   - Tracks simultaneous same-pitch different-pan sounds via exact 2×2 non-negative stereo power demixing, detects same-pitch re-articulations (`restruck`) on active sounds (with 1 ms `.osu` boundary separation), and classifies acoustic termination into `decay`, `release`, `reverb-tail`, `restruck`, `taken-over`, or `audio-end`.
-   - Distinguishes `mono`, `true-center`, `low-confidence`, and `off-center` stereo events explicitly, and enforces `LoopGuard` / `MAX_LIVE` / `MAX_CANDIDATES` safety bounds.
-   - **Acoustic-artifact separation (beat nulls, strike partials).** Two partials a few Hz apart inside one ±26 Hz lobe (layered/detuned sub-bass, chorus unisons, closely spaced room modes) interfere: their summed power dips by 10–20 dB once per beat period, which used to end the hold at every null and re-open a new same-lane note on the next rise. Each dip is now measured on the sound's own tracked lobes: an interference null is a slow, symmetric V (10–90 % fall and rise each `>= 34 ms`, asymmetry `<= 2.6x`, neighbouring maxima within ±6 dB, dip `>= 6 dB`), whereas a new strike rises within one analysis window (~20 ms 10–90 %) after a slower decay. Pitched sounds that "end" are followed for up to 350 ms; if the energy returns as a beat-null V they are revived and held through. A post pass re-joins same-pitch/same-place pairs (and re-emerging upper harmonics of a still-sounding note) split at such a null. Below ~104 Hz pitch equality also accepts two estimates inside one tracked lobe (`|Δf| < 26 Hz`), since a 46.4 ms window cannot resolve them (75 cents at 47.6 Hz is only 2 Hz). Short (`<= 80 ms`) pitched components that start within 2.5 ms of, at the same pan as (`|Δpan| <= 0.05`), and at least 6 dB under a longer harmonic body, and that lie above `1.5 f0` off its harmonic series, are absorbed as inharmonic strike partials of that body. No beat grid, tempo, pattern prior, LN shortening or pan override is involved; holds are only ever extended to a measured continuation. Measured on `npx tsx scripts/bench/vibe-bench.ts artifacts` (`scripts/bench/vibe-artifacts.ts`).
-4. **Extended musical analysis (`src/vibe/analysis.ts`)**: Purely descriptive read-only stage computing heuristic instrument/role labels with confidence, contrast-preserving dynamic floor/peak/range, and 4 s segment mood/energy with explicit uncertainty. Never mutates strict note timestamps, durations, or lanes.
-5. **Strict sound-direction lane map & deterministic collision handling (`src/vibe/chart.ts`)**: Maps `[-1, 1]` evenly across `0 .. (K-1)` with documented fixed centre rules (`odd-middle-even-left` default, optional `odd-middle-even-right`). Collided events are logged in `trace.collisions` with blocking note/LN and `selectionRule = "earliest-start-then-lane-then-pan-then-id"`; no note is moved and no LN is shortened. Star Rating Rebirth is computed post-hoc as a readout only.
-6. **Lossless `.osu` export, CLI (`maniamap vibe`), & round-trip verification (`verifyVibeExportRoundTrip`)**: Strictly separates acoustic analysis error from serialization/export error, verifying exact integer-ms match and zero shortened LNs across 1K–18K. Available headlessly via `maniamap vibe <song> --keys N [--rate 22050|44100|48000] [--hold-from 100] [--centre left|right] [--trace out.json] [-o out.osz|.osu]`.
-7. **Compose Workbench synced comparison & diagnostics (`src/ui/compose.ts`, `previewtimeline.ts`)**: Synced playback/seek/loop between Strict v2, Previous Vibe v1, and Ranked/Instruments, onset/LN/lane diff view, musical analysis track, per-event inspector, and full `VibeTrace` JSON export.
-
-**Hard independence guarantee:** Static tests in `test/vibe2.test.ts` verify `src/vibe/*` never imports `learnedlanes`, `lane-model.json`, `vibemapping`, `attacks`, `sounddriven`, `musicchart`, or `src/ai/*`.
-
-### Standalone Mathematical Feel-Scoring Module (`src/analysis/feelmodel.ts`, `src/analysis/feel.ts`, `maniamap feel`)
-
-Completely decoupled from strict Vibe Mapping and chart generation, `scoreFeel(map)` evaluates any 1K–18K chart standalone (and via CLI `maniamap feel <chart.osu|.osz> [--osr replay.osr] [--json]`):
-
-- **Zero manual feel labels:** Derives objective rhythmic prominence ("strong/weak" weighting $w_i$) directly from inter-key intervals ($\Delta t$), local median IOI ratio, chord density, and rhythmic transitions.
-- **Fine-grained biomechanical state model (1K–18K):** Assigns columns anatomically to 2 hands for `1K–10K` (dynamic lowest-fatigue hand assignment for odd-K center thumb) and 4 hands (`P1-L`, `P1-R`, `P2-L`, `P2-R` 2-player coop) for `11K–18K`, tracking 12 dimensionless features: same-finger jack strain with exponential recovery ($\tau = 240\text{ ms}$), micro-jack rate ($\Delta t < 95\text{ ms}$), anchor & burst-to-LN load, cross-hand alternation flow, adjacent-finger roll/trill fluidity, multi-K awkward stretches & 3+ same-hand chords, windowed hand imbalance, LN hold finger-independence interference, staggered LN release interference (12–75 ms same-hand offset), IOI-weighted transition smoothness, rhythmic coherence, and 95th-percentile peak fatigue spike.
-- **4K vs. multi-K structural awareness:** Smooth tightness factor $\kappa(K) = (1 + \exp((K - 5.5)/1.2))^{-1}$ ($\kappa(4) \approx 0.78$, $\kappa(7) \approx 0.22$, $\kappa(10) \approx 0.02$) weights 4K jack/anchor/burst-to-LN tightness higher while weighting multi-K finger stretches and 3+ same-hand chords higher on 7K/10K+.
-- **Single universal parameter vector (`FeelModelParams` in `src/analysis/feel-params.json`):** Trained from pure random initialization (`seed = 42`, zero manual labels, zero external weights) via self-supervised Bradley-Terry pairwise ranking (`scripts/bench/train-feel-model.ts`) across all 18 key counts (`1K–18K`, `540` built-in references plus optional real charts and `.osr` high-accuracy replay segments via `src/tools/osr.ts`) contrasting clean charts against 5 structure-corrupting negatives (`column-shuffle`, `micro-jack-inject`, `broken-alternation`, `staggered-ln`, `awkward-stretch`), strictly grouped by song/recording/mapper (held-out validation across `1K–18K`: `97.22%` pairwise accuracy over `504` pairs, `0.9253` ROC-AUC, byte-exact reproducible).
-- **1K–18K playable chart generation ergonomics (`patternize.ts`, `sounddriven.ts`, `musicchart.ts`, `playabledraft.ts`, `phrasemotif.ts`, `learnedlanes.ts`):** All four non-strict playable generators use anatomical hand tracking (`2` hands for `1K–10K`, `4` hands for `11K–18K`), cross-hand balanced chord placement (preventing avoidable 3+ finger one-hand chords), multi-K finger-roll locality across `7K–18K`, 4-bar phrase style smoothing (`autoStyles`), even-K centre hand balancing in `forkPlayableDraft`, slot-aligned phrase motif reuse, alternating mirror symmetry, layered chorus augmentation, LN tail stagger cleanup (`alignLnReleases`), bounded bar-window beam refinement (`applyMotifSymmetry`), and generalized `2K–18K` human-ranked lane transitions (`learnedlanes.ts`, exact `4K`/`7K` tables + dimensionless O(K) generalization to `2K–18K`) while preserving stereo Sound Direction, melodic leaps, and 100% separation from Strict Vibe Mapping v2 (`src/vibe/*`).
-- **Loop control (`src/automap/repetition.ts`):** a bar counts as a loop repeat when every row equals the row `lag` rows earlier (same columns, same spacing) for a lag of at most two bars; consecutive repeat bars that share a lag form one loop, so a 2-bar cycle whose shortest lag alternates (6 and 10 rows) is followed as one. A loop may play twice (`maxPlays`, 3 with `expression/repetition`); each later bar gets one lane permutation (all of them up to 6K; mirror, hand swap and per-hand reverse/rotate combinations from 7K) that differs from the bars around it and does not continue the loop. It changes columns only and is kept only without new fast jacks (under the chart's `jackMs`), hold overlaps, 3-note hands or (5K+) wider movement. Motif reuse stops after `MAX_CONSECUTIVE_REUSE` (3) replays in a row, so a reused motif forms one 4-bar phrase.
-- **Tournament / Ranked alignment & pairwise preference toolkit (`src/analysis/tourneyalign.ts`, `src/analysis/ranked-reference.json`, `maniamap feel --align`, `scripts/bench/tourney-align.ts`):** Evaluates any 1K–18K chart read-only across 5 dimensions (`ergonomicFeel`, `motifConsistency`, `visualReadability`, `dynamicContrast`, `patternGrammar`) plus out-of-the-box `rankedSimilarity` against aggregate reference distributions measured on 577 real osu!mania Ranked/Approved/Loved charts (`4K–16K`, streamed from `project-riz/osu-beatmaps`, aggregate stats only), supports custom `--ref` mappool distribution matching (`compareDistributions`), exports 2-choice A/B comparison tasks (`--export-pairs` or in-editor Compose A/B bar), and fits deterministic Bradley-Terry alignment weights (`fitTourneyPreferenceWeights`) from lightweight pairwise labels. Held-out validation of `FeelModelParams` on those 577 real Ranked/Loved charts (zero song/mapper leaks) achieved **100.0%** pairwise accuracy on real 4K charts (`185` pairs, `0.9106` AUC) and **97.6%** on real Multi-K charts (`375` pairs, `0.8763` AUC).
-
-- **Objective Hand Kinematics & 2K Cyclic Geometric Flow (`src/analysis/kinematics.ts`, `maniamap feel --kinematics`):** Pattern-name-agnostic analysis across `1K–18K` combining (1) dual absolute-ms + relative-IOI hand motion classification (`chord` / `slur` / `split`) with asymmetric left-vs-right interval strain on 2- and 3-note hand groups, (2) one-hand temporal clustering decomposing `>4`-note runs into atomic 2/3/4-note micro-components, (3) single-column quasi-linear clustering (`CV <= 0.24`, `R^2 >= 0.96`) for hidden anchors interleaved with other lanes, and (4) O(N·K) `2K`-replicated `K`-width cyclic sliding windows detecting linear (including wrap-around staircases), parabolic, logarithmic, and parallel (including split-edge / hollow-middle) geometric flows. Completely read-only and isolated from `src/vibe/*`.
-
-### Loop & OOM Safety Guards (`src/core/guard.ts`) and Ranked SQL Corpus Track (`scripts/bench/prepare-lane-corpus.py`)
-
-- `LoopGuard` enforces `maxIterations`, wall-clock `maxMs`, soft heap memory cap, and convergence guards across iterative search/refinement loops (`target.ts`, `ai/bestof.ts`, `sounddriven.ts`, `musicchart.ts`, `difficultyfit.ts`, `vibe/engine.ts`), always returning the best candidate found so far upon hitting a cap. `safeFoldBpm` and bounded guards also eliminate non-positive/NaN infinite-loop hazards in `analysis.ts`, `timingfix.ts`, `tempomap.ts`, `phrases.ts`, and `percussive.ts`.
-- As a separate non-blocking track for the 3,000-chart Ranked lane corpus, `scripts/bench/prepare-lane-corpus.py` implements a character-level SQL state-machine parser handling `CREATE TABLE` schema mapping, single/double quotes, backslash and doubled-quote escapes, binary/hex literals (`0x...`, `X'...'`, `_binary '...'`), and structured rejection logging (`--rejected-log`, verified by `--self-test`).
-
-### Part-by-Part (Section-by-Section) Generation & V32 Quality Fixes (`src/ai/sections.ts`, `src/ui/sectionpanel.ts`)
-
-- **Section planning & musical breaks:** `planSections()` combines Audio Intelligence sections (`src/automap/audiofeatures.ts`), `SongCeilingProfile` per-section limits (`src/automap/songceiling.ts`), and detected drum breaks (`MusicCues.breaks` from `src/ai/cues.ts`), carving clear breaks (`>= max(2.2 s, 4 beats)`) into dedicated `Break / Rest` sections (0 notes) so Mapperatorinator V32 (whose lookback is ~3.3 s) rests cleanly where the music stops. Users can also freely split at the playhead, split/merge sections, add custom ranges, or type exact `m:ss` start/end times in Studio or via CLI `--sections` / `--sections-file`.
-- **Specific pattern presets with live visual examples (`1K–18K`):** `SECTION_PATTERNS` defines 12 plain-English presets (`auto`, `stream`, `jumpstream`, `handstream`, `chordjack`, `tech`, `bursts`, `ln-hybrid`, `ln-full`, `ln-inverse`, `stamina`, `break`) mapped to validated `MANIA_DESCRIPTORS` tags, `STYLES`, and `ShapeMix` profiles, plus `buildPatternExample(presetId, keys)` rendered onto a HiDPI mini-playfield preview canvas in Studio.
-- **Reference chart profiling & strict per-section constraints:** `analyzeReferenceChart()` / `settingsFromReference()` extract `XXY SR`, `MSD`, active NPS bounds, chord caps, LN share, shape mix, and valid V32 tags from any local `.osu`/`.osz` chart (never committed). `enforceSectionConstraints()` enforces optional strict `minNps`, `maxNps`, `minChord`, `maxChord`, `lnRatio`, and `allowJacks` exclusively inside `[t0, t1)` using jack-free, hand-balanced column selection across `1K–18K` (4-hand coop on `11K–18K`).
-- **Single-section regeneration & clean seam stitching:** `stitchSections()` combines section slices or replaces one regenerated section inside an existing chart while preserving all other sections verbatim, trimming crossing LN tails with a safe release gap, removing seam overlaps, and re-homing unintentional cross-seam fast jacks without moving note timestamps.
-- **V32 regression fixes:** Replaced invalid V32 descriptor names in `songceiling.ts`, removed automatic negative-only CFG (`cfg_scale = 1.5`) inflation on default V32 runs, replaced blind column-0 chord trimming with jack-aware hand-balanced selection, restricted automatic V32 ceiling post-trimming to kinematics-guarded `Calm` sections (`calmOnly: true`), and fixed LN hold transfer overlaps in `src/ai/forcepatterns.ts`.
-
-### Pattern Reference Library, Section SV Dynamics & Post-Process Tracing (`src/analysis/patternlib.ts`, `src/ui/refpanel.ts`, `src/tools/sv.ts`)
-
-- **Canonical arrangement handbook & local snippet DB (`1K–18K`):** `BUILTIN_PATTERN_LIBRARY` provides 24 synthetic, copyright-free osu!mania arrangement archetypes spanning Flow & Stream, Chord & Emphasis, Tech & Motifs, LN Architecture, and Good-vs-Bad modding contrasts, adapted automatically to any key count `1K–18K` (`adaptPatternToKeys`, including 4-hand co-op on `11K–18K`). Browser-local `IndexedDB` storage (`src/ui/refstore.ts`) lets mappers save Editor selections or import local `.osu`/`.osz` slices and JSON libraries without committing copyrighted charts.
-- **Interactive SVG diagram & Web Audio audition:** `referencePatternSvg()` (`src/ui/svgviz.ts`) renders osu! snap-colored beat grids, hand zones, optional kinematic flow arrows, modding flaw highlights, and a live audition playhead driven by zero-asset Web Audio synth hitsounds (`src/ui/refaudition.ts`).
-- **Direct Editor & Studio workflow:** `findSimilarReferences()` matches Editor selections by rhythm-grid cosine similarity, chord weight, and LN ratio; `insertReferenceAtCursor()` snaps and inserts cleanly with undo; `applyArrangementToSelection()` rearranges selected columns while keeping exact original timestamps and LN durations; and `applyReferencePatternToSection()` pins a reference's preset and validated V32 tags onto a Studio Part-by-Part section.
-- **Section SV templates, sustain-aware LN tails, recurring-section continuity & post-process trace:** `applySectionSvTemplate()` (`src/tools/sv.ts`) generates restrained Ranked-readable green-line curves (`subtle-dynamics`, `climax-lift`, `drop-breath`) from Audio Intelligence sections; `alignLnTailsToHarmonicDecay()` (`src/automap/longnotes.ts`) trims LN tails that stretch into harmonic silence onto the 1/4-beat grid; `harmonizeRecurringSections()` (`src/ai/sections.ts`) links recurring musical clusters (`clusterId`, e.g. Chorus B1 → B2) with kinematics-guarded mirrored continuity; and `postprocessAiMap()` returns `trace: PostprocessStepTrace[]` auditing every applied, reverted, or skipped post-process step (surfaced in Studio's result card).
+- `BUILTIN_PATTERN_LIBRARY` has 24 synthetic patterns (flow and stream, chords, tech and motifs,
+  LN, good and bad examples), adapted to any key count by `adaptPatternToKeys`. User snippets are
+  saved in the browser's IndexedDB (`src/ui/refstore.ts`); nothing is written to the repository.
+- `referencePatternSvg()` (`src/ui/svgviz.ts`) draws a pattern with snap colours, hand zones and
+  optional flow arrows; `src/ui/refaudition.ts` plays it with synthesised hit sounds.
+- In the Editor, `findSimilarReferences()` finds patterns similar to the selection (rhythm grid,
+  chord weight, LN share), `insertReferenceAtCursor()` inserts one, and
+  `applyArrangementToSelection()` rearranges the selected columns without changing times or hold
+  lengths. `applyReferencePatternToSection()` applies a pattern's preset and tags to a section.
+- `applySectionSvTemplate()` writes SV curves (`subtle-dynamics`, `climax-lift`, `drop-breath`) from
+  the audio sections. `alignLnTailsToHarmonicDecay()` (`src/automap/longnotes.ts`) shortens holds
+  that last past the sound onto the 1/4 grid. `harmonizeRecurringSections()` keeps recurring
+  sections (same `clusterId`) consistent. `postprocessAiMap()` returns a `trace` of every
+  post-processing step and whether it was applied, reverted or skipped.
 
 ### Chart tension and Chart Lens files (`src/analysis/tension.ts`, `src/analysis/lensformat.ts`, `src/ui/lensstore.ts`)
 
 - **Chart tension τ per beat:** `computeChartTension(map, keys)` measures, for every beat from the first head to the last head or release, the head rate in a window of one bar on each side of the beat (`NPS`), the share of chord heads, the share of jack heads (same lane within 180 ms), and long-note coverage, then normalizes by the chart's own 90th percentile: `τ = clip(raw / p90, 0, 1.5)` with 16 bins. Beats follow the red lines exactly as the beat-grid clock does (48 ticks per beat). The values match the auv1 training labels; `test/fixtures/tension-golden.json` is the shared check (tolerance 1e-9). It is a separate module from the Feel panel's measurements.
 - **Chart Lens (`maniamap.lens` v1) and Tension Curve (`maniamap.tension` v1) files:** song-independent style presets (MIT) and per-song tension edits keyed by the audio SHA-256. Reading is strict: duplicate keys, unknown or missing fields, out-of-range values, a BOM, control characters, a `1.0` where an integer is required, or files over 64 KB are errors; nothing is rounded or corrected. Writing is byte-stable (sorted keys, 2-space indent, LF, integers without a decimal point) so the Python tools write the same bytes (`test/fixtures/lens-golden.json`). Built-in lenses are in `src/data/lenses/`; user lenses and curves stay in the browser's IndexedDB (`maniamap.lenses`, `maniamap.tension`).
 
-### auv1 workbench in the Editor (`src/ui/lenspanel.ts`, `src/ai/auv1server.ts`)
+### auv1 workbench in the Editor (experimental; `src/ui/lenspanel.ts`, `src/ai/auv1server.ts`)
+
+The Lens tab is a client for auv1, a research model that is not part of this repository. Without
+an auv1 checkout configured (below), its generate and regenerate actions are unavailable.
+
 
 - **Lens tab (Compose):** pick a built-in or saved lens, change Sound Priority, reference patterns (0–100% strength), articulation and the tension transform, then *Save* (built-ins stay read-only), *Import* / *Paste* / drop a `.lens.json`, *Export* / *Copy*. Only patterns you mark as your own are embedded in a lens; patterns from other charts are never written into it.
 - **Reference chart:** *Reference .osu…* (next to the reference strength) picks a local chart whose style auv1 should follow. The browser reads it and sends its text as `ref.osu_text` with every generate / regenerate request; *Bars* (start inclusive, end exclusive, both or neither; neither means the first 16 bars) becomes `ref.bar_range`. No strength is sent, so serve.py uses the lens's reference strength × 2. It is never saved in the lens; *Clear* stops sending it, and without a chart no `ref` is sent. serve.py checks the reference (key count, bars, strength, empty section) and its error is shown as it is; on success the status line shows its `ref_applied`, `ref_strength`, `ref_dropped_bars` and `ref_style`.
@@ -1181,32 +1188,14 @@ Completely decoupled from strict Vibe Mapping and chart generation, `scoreFeel(m
   - `MANIAMAP_AUV1_MOCK=1`: a deterministic mock engine, so the workflow can be tested without a model (`scripts/e2e/editor-auv1.mjs`).
   - Neither: the status says `available: false` with the reason, and the tab shows it.
 
-## Related projects worth studying
+## Known issues
 
-| Project | Why it's useful here |
-|---|---|
-| [ppy/osu](https://github.com/ppy/osu) (C#, MIT) | The reference: the osu!lazer mania editor, the beatmap decoder, the key-conversion rules (`ManiaBeatmapConverter`) and the star rating |
-| [OliBomby/Mapperatorinator](https://github.com/OliBomby/Mapperatorinator) (Python, MIT) | A state-of-the-art AI mapper (spectrogram → transformer) for all modes, including mania. A good model to look at when replacing the rule-based generator |
-| [kotritrona/osumapper](https://github.com/kotritrona/osumapper) (Python, Apache-2.0) | An older deep-learning mapper with a mania mode. Good for its rhythm-prediction ideas |
-| [OliBomby/Mapping_Tools](https://github.com/OliBomby/Mapping_Tools) (C#, MIT) | The best-known collection of mapping helper tools. Good UX ideas for tools |
-| [Eve-ning/reamber](https://github.com/Eve-ning/reamber) | An osu!mania mapping toolkit (multi-game conversion, SV tools, pattern analysis) |
-| [sheepexx/cascade](https://github.com/sheepexx/cascade) (TypeScript) | A web/desktop VSRG editor. Compare its editor UX with this one |
-| [krrcream/krrcream-Toolkit](https://github.com/krrcream/krrcream-Toolkit) (C#) | An "AnyKeys" converter and LN transformer, close to this project's tools |
-| [kionell/osu-parsers](https://github.com/kionell/osu-parsers) (TypeScript, MIT) | A full osu! file decoder/encoder ported from lazer. Swap it in if you need storyboards or other modes |
-| [LeoBlackMT/osumania_map_analyser](https://github.com/LeoBlackMT/osumania_map_analyser) (MIT) | Difficulty estimation and an RC/LN pattern finder (coordination, shield, release, density) |
-| [Kominaru/columnist](https://github.com/Kominaru/columnist) (Apache-2.0, weights CC BY 4.0) | A 4K foundation model and boosted-statistics tagger trained on osu! user tags and mappool slots. Its rules are ported in `chartStats.ts` |
-| [YAVSRG/YAVSRG](https://github.com/YAVSRG/YAVSRG) (MIT) | Interlude's pattern finder and categories (`prelude/src/Calculator/Patterns`) |
-| [etternagame/etterna](https://github.com/etternagame/etterna) | MinaCalc: hand-based pattern mods (one-hand trills, minijacks, flams, running man) |
-| [izicoder/automapper](https://github.com/izicoder/automapper) (TypeScript) | StepMania → osu!mania with 1K–18K automapping |
-
-Check each project's license before copying code. This project is MIT.
-
-## Roadmap ideas
-
-- Variable-BPM detection (tempo tracking) and offset fine-tuning against the waveform
-- Hitsound placement (whistle/finish/clap, custom samples)
-- Difficulty per skillset (stream / jack / LN / technical), like Etterna's MSD
-- Learned pattern classifier: label sections of ranked maps with the rule-based classifier, correct them by hand, train a small model on the row features
-- SV tools (linear/exponential SV ramps, stutter, teleport)
-- ML generator: train on ranked maps (beatmap dumps) or call Mapperatorinator, then fix the result with the existing tools
-- Packaging as a desktop app (Tauri/Electron) for Debian (`.deb`) and Windows (`.msi`)
+- Several searches stop on a wall-clock limit (`LoopGuard` `maxMs`), including the phrase-motif
+  passes in `src/automap/phrasemotif.ts` (200 and 300 ms). On a slow or busy machine they can stop
+  earlier, so the same input and seed can give a slightly different chart. This conflicts with the
+  byte-for-byte determinism rule in `AGENTS.md` and is not fixed yet.
+- `src/ai/bestof.ts` draws a random seed when none is given and selection is off, so such runs are
+  not repeatable unless the seed is set.
+- The Mapperatorinator pipeline is assembled separately in several places in `src/cli.ts`
+  (`postprocessAiMap` has six call sites), and the copies differ in some defaults.
+- `scripts/**/*.ts` is not covered by `npm run typecheck`.

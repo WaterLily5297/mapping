@@ -3,9 +3,9 @@
  * tables rather than only a canvas. Read-only: nothing here changes the chart.
  *
  * - Overview: length, tempo (every red line), meter, genre and the natural difficulty ceiling.
- * - Sound character: every value of the Audio Intelligence summary (bands, percussive/harmonic,
+ * - Sound character: every value of the audio analysis summary (bands, percussive/harmonic,
  *   stereo, brightness, dynamics, rhythmic subdivisions and syncopation) as bars.
- * - Sections: each Audio Intelligence section with its mood, energy, percussion, ceiling (★, MSD,
+ * - Sections: each audio analysis section with its mood, energy, percussion, ceiling (★, MSD,
  *   NPS, chord size), how it relates to the one before, and what the song and the chart do in it
  *   (onsets, cues per group, breaks, parts playing, chart notes and NPS against the ceiling).
  * - Song structure (the song bar's named sections), drum breaks, cues per group, onsets,

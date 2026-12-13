@@ -1,7 +1,7 @@
 /**
  * Musical accent strength over time (0..1), used when strict constraints have to thin or add
  * notes: thinning keeps the rows on the strongest sounds, filling puts new notes on them.
- * Built from the Audio Intelligence profile (coarse, always there in the Studio) and/or the
+ * Built from the audio analysis profile (coarse, always there in the Studio) and/or the
  * extracted music cues (fine, per sound). Pure; song-agnostic.
  */
 import type { AudioProfile } from '../automap/audiofeatures';

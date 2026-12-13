@@ -62,7 +62,7 @@ export function enforceSectionConstraints(
   constraints: SectionConstraints | undefined,
   opts: {
     /**
-     * Musical accent strength 0..1 over time (accent.ts: Audio Intelligence and/or extracted
+     * Musical accent strength 0..1 over time (accent.ts: audio analysis and/or extracted
      * sounds). When given, thinning keeps the rows on the strongest sounds and filling puts new
      * notes on them instead of on the first free grid ticks.
      */

@@ -1,5 +1,5 @@
 /**
- * Fine-grained difficulty scale conversion and 7-skillset MSD (MinaCalc-style) estimator for 1K..18K.
+ * Difficulty scale conversion and a 7-skillset MSD (MinaCalc-style) estimator for 1K..18K.
  *
  * `starRating()` in `src/analysis/difficulty.ts` implements Sunnyxxy's Star Rating Rebirth ("XXY SR").
  * This module adds:

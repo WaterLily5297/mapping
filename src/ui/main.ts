@@ -994,7 +994,7 @@ $('ai-cancel').addEventListener('click', async () => {
   await fetch(`api/ai/jobs/${aiJobId}`, { method: 'DELETE', headers: API_HEADERS }).catch(() => undefined);
 });
 
-// ------------------------------------------------------------------ editor multi-directional audio intelligence
+// ------------------------------------------------------------------ editor audio analysis
 let edAudioProfile: { key: string; profile: AudioProfile; ceiling: SongCeilingProfile } | null = null;
 function refreshEditorAudioIntel() {
   const box = $('ed-audio-intel');
@@ -1027,7 +1027,7 @@ function refreshEditorAudioIntel() {
   empty.hidden = true;
   drawAudioDashboard($<HTMLCanvasElement>('ed-audio-canvas'), edAudioProfile.profile, audio.now(), edAudioProfile.ceiling);
 }
-// Keep editor audio intelligence playhead synced smoothly while Sources panel is visible
+// keep the audio analysis playhead in sync while the Sources panel is visible
 setInterval(() => {
   if (!editor.active || !edAudioProfile) return;
   const sec = $('ed-audio-intel').closest('section');
@@ -1307,11 +1307,11 @@ $('ed-ref-matches')?.addEventListener('click', (e) => {
   }
 });
 
-// Editor SV tab -> Section dynamics template driven by Audio Intelligence
+// Editor SV tab -> section dynamics template from the audio analysis sections
 $('sv-sec-apply')?.addEventListener('click', () => {
   const secs = edAudioProfile?.profile.sections;
   if (!secs?.length) {
-    status('Open audio and let Audio Intelligence analyse sections first.');
+    status('Open audio and wait for the audio analysis first.');
     return;
   }
   const preset = ($<HTMLSelectElement>('sv-sec-preset')?.value || 'subtle-dynamics') as SectionSvPreset;

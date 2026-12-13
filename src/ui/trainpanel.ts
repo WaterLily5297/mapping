@@ -110,9 +110,9 @@ function template(): string {
     </div>
 
     <details class="card tr-v33" id="tr-v33">
-      <summary><span class="section-head">Optional · V33 experiment</span><span class="hint">runs experiments/v33/run_all.sh from a checkout of the v33 branch; V32 and maniamap's default model are not touched</span></summary>
+      <summary><span class="section-head">Optional · V33 experiment</span><span class="hint">runs experiments/v33/run_all.sh from a maniamap checkout; V32 and maniamap's default model are not touched</span></summary>
       <div class="tr-row">
-        ${field('trv-repo', 'V33 checkout (git clone of the v33 branch)', '~/mapping', 'class="wide-in"')}
+        ${field('trv-repo', 'maniamap checkout with experiments/v33', '~/mapping', 'class="wide-in"')}
         ${field('trv-dataset', 'Dataset (from panel 1)', '~/v33/dataset', 'class="wide-in"')}
         ${field('trv-work', 'Work folder W', '~/v33', 'class="wide-in"')}
       </div>

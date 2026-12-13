@@ -1,5 +1,5 @@
 /**
- * Shared HiDPI Multi-Directional Audio Intelligence Visualizer (Studio + Editor).
+ * Audio analysis dashboard shared by the Studio and the Editor.
  *
  * Renders 4 synchronized musical analysis tracks onto a single interactive canvas:
  *   1. 4-Band Frequency Energy (Sub/Bass, Low-Mid, Vocal-Mid, Brilliance/Air)
@@ -276,7 +276,7 @@ export function drawAudioDashboard(
     }
   }
 
-  // Crisp subtle row labels
+  // row labels
   ctx.font = '600 8.5px Inter, system-ui, sans-serif';
   ctx.fillStyle = 'rgba(203, 213, 225, 0.72)';
   ctx.textAlign = 'left';

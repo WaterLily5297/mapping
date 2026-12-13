@@ -8,7 +8,7 @@ import { computeMsd, msdToRebirth, rebirthToMsd } from '../src/analysis/msd';
 import { applySafeModFixes, applySurgicalModFix, auditChartMod } from '../src/analysis/modcheck';
 import { analyzeAudioProfile } from '../src/automap/audiofeatures';
 
-describe('XXY SR / MSD rating, osu! Mod Self-Check, and Multi-Directional Audio Intelligence', () => {
+describe('XXY SR / MSD rating, osu! Mod Self-Check, and the audio analysis profile', () => {
   it('converts XXY SR <-> MSD monotonically and computes 7-skillset MSD across 1K..18K', () => {
     let prev = 0;
     for (const sr of [1.0, 2.5, 4.0, 5.5, 7.0, 9.5]) {

@@ -31,8 +31,7 @@ import { inverseSalienceTimeline } from './inverseaudio';
 import { enforceSectionCeilings } from './songceiling';
 
 /** notes that feel in sync in osu! sit this far before the sound's acoustic start (measured: scripts/bench/attack-bench.ts) */
-export let SYNC_LEAD_MS = -18;
-export function _setSyncLead(ms: number) { SYNC_LEAD_MS = ms; }
+export const SYNC_LEAD_MS = -18;
 
 export interface SoundDrivenOptions {
   keys: number;

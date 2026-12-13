@@ -279,3 +279,33 @@ cd $W && tar czf v33-results.tgz base/base_manifest.json audit/audit.json audit/
 
 Keep the generated `.osu` files locally for a blind listening/play review. Human
 evaluation is **pending** until that review is done.
+
+## 8. Reading the results
+
+1. Audit (`audit/audit.json`): admitted counts per key count, exclusion reasons, the share of
+   truncated windows and `chord_file_order_ascending`. If chords are rarely in ascending file
+   order, compare again with `--no-canonical-chords`.
+2. Teacher forcing (`tf/*.json`): time, type and column CE with the correct audio against the
+   shift, swap and silence controls. Small differences mean V32 uses the audio little
+   (hypothesis A in REPORT.md). Also compare `prefix-lookback` and the truncation counts.
+3. Training arms (`runs/*/dev_history.jsonl`, `selection.json`): `full-all`, `full-dec` and
+   `arr-dec` on the same per-category CE; step 0 (untrained V32) may win. For `arranger` and
+   `arranger-randinit`, compare dev column NLL with `uniform_nll`; if `--init v32` does not beat
+   `--init random`, the V32 transfer adds nothing.
+4. Generation (`gen-dev/metrics.json`): completion and the `failed` / `not_run` counts,
+   violations, onset F1 (failures scored as 0) and `onset_f1_ok_only`, `vs_v32_raw`, skeleton
+   exactness and technique statistics, per song and with the bootstrap intervals.
+5. Blind review: score the returned ratings with `eval/blind_review.py --score`.
+6. Decide with the falsification rules in REPORT.md §1. Make every choice on dev, then run
+   `FINAL=1` once.
+
+## Fixed rules of the experiment
+
+- Training targets are human charts with their own audio and labels derived deterministically
+  from them, never another model's outputs or logits.
+- The `final` split is not used for any choice. `REGRESSION_LIMIT` is not changed after dev
+  results exist (the Train tab warns about it, `src/train/plan.ts`).
+- Physical layouts are not guessed, and 1K charts are not evidence for column choice.
+- Failed generations stay in the counts. Human evaluation is "pending" until a blind review is
+  done.
+- Nothing here changes maniamap's default model or overwrites V32 weights.

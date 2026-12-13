@@ -209,17 +209,6 @@ export function inverseSalienceTimeline(
   return normMax(raw);
 }
 
-/** Point-lookup of the silent multi-band audio salience at timestamp `ms` (0..1). */
-export function inverseAudioSalienceAt(
-  profile: Pick<AudioProfile, 'durationMs' | 'bins' | 'tracks'> | null | undefined,
-  ms: number,
-): number {
-  if (!profile || !(profile.durationMs > 0) || !(profile.bins > 0)) return 0.5;
-  const tl = inverseSalienceTimeline(profile);
-  const idx = Math.max(0, Math.min(tl.length - 1, Math.floor((ms / profile.durationMs) * tl.length)));
-  return tl[idx] ?? 0;
-}
-
 export interface AudioResidualSource {
   profile?: Pick<AudioProfile, 'durationMs' | 'bins' | 'tracks'> | null;
   analysis?: Analysis | null;

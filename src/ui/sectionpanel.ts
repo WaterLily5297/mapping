@@ -1,7 +1,7 @@
 /**
  * Studio Part-by-Part (Section-by-Section) Controller.
  *
- * Lets the user split/merge/edit custom sections (seeded from Audio Intelligence + MusicCues.breaks),
+ * Lets the user split/merge/edit custom sections (seeded from the audio analysis sections + MusicCues.breaks),
  * choose specific patterns with a live 1K–18K visual key-pattern example preview, load a local
  * reference chart (.osu / .osz), configure strict constraints (Min/Max NPS, Min/Max Chord, LN %,
  * Allow Jacks), and regenerate any single section while keeping all other sections intact.
@@ -263,7 +263,7 @@ export function initSectionPanel(deps: SectionPanelDeps): SectionPanelApi {
   const renderList = () => {
     listEl.replaceChildren();
     if (!sections.length) {
-      listEl.innerHTML = '<div class="hint">Drop a song to auto-plan sections from Audio Intelligence &amp; detected breaks, or add custom ranges.</div>';
+      listEl.innerHTML = '<div class="hint">Drop a song to plan sections from the audio analysis and detected breaks, or add custom ranges.</div>';
       return;
     }
     sections.forEach((sec, idx) => {
@@ -386,7 +386,7 @@ export function initSectionPanel(deps: SectionPanelDeps): SectionPanelApi {
   // Toolbar buttons
   $('st-sec-auto').addEventListener('click', () => {
     rebuildFromAudio();
-    deps.toast(`Planned ${sections.length} sections from Audio Intelligence & ${deps.getBreaks().length} detected breaks.`);
+    deps.toast(`Planned ${sections.length} sections from the audio analysis and ${deps.getBreaks().length} detected breaks.`);
   });
   $('st-sec-split-now').addEventListener('click', () => {
     const now = deps.getPlayheadMs();

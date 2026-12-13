@@ -74,7 +74,7 @@ const secBounds = (s: SvSectionInput): [number, number] =>
   'startMs' in s ? [s.startMs, s.endMs] : [s.t0, s.t1];
 
 /**
- * Apply a restrained, Ranked-readable SV dynamics curve driven by Audio Intelligence sections.
+ * Apply a restrained, Ranked-readable SV dynamics curve driven by the audio analysis sections.
  * Touches only green lines; leaves red lines and notes completely intact (one undoable commit).
  */
 export function applySectionSvTemplate(

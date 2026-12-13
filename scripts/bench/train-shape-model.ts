@@ -2,7 +2,7 @@
  * Shape model: per measure, the music (stylefeatures.ts measureFeatures: onsets, loudness, sustain,
  * bands, tempo, stars, keys) -> the shares of shapes (analysis/shapes.ts MIX_SHAPES) a ranked mapper
  * writes there. A fixed mix per key count fits 4K badly: 4K songs differ more from one another than
- * from the average (docs/research.md). Softmax regression on soft targets.
+ * from the average (docs/research/rules-engine.md). Softmax regression on soft targets.
  *
  *   npx tsx scripts/bench/train-shape-model.ts extract DATA_DIR --out part.json      (audio; slow)
  *   npx tsx scripts/bench/train-shape-model.ts train part1.json [part2.json ...] [--write]

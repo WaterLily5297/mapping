@@ -135,35 +135,6 @@ export function strongestStep(env: FineEnvelope, fromMs: number, toMs: number): 
   return best;
 }
 
-/**
- * 10% -> 90% rise time (ms) of a fine envelope from the minimum before `nearMs` up to the
- * following maximum (within `spanMs`). Returns null when there is no rise.
- */
-export function riseTimeMs(env: FineEnvelope, nearMs: number, spanMs: number): number | null {
-  const { t, amp } = env;
-  let jMin = -1;
-  for (let j = 0; j < amp.length; j++) {
-    if (t[j] < nearMs - spanMs / 2 || t[j] > nearMs + spanMs / 4) continue;
-    if (jMin < 0 || amp[j] < amp[jMin]) jMin = j;
-  }
-  if (jMin < 0) return null;
-  let jMax = jMin;
-  for (let j = jMin; j < amp.length && t[j] <= t[jMin] + spanMs; j++) if (amp[j] > amp[jMax]) jMax = j;
-  if (jMax === jMin) return null;
-  const lo = amp[jMin], hi = amp[jMax];
-  const cross = (p: number) => {
-    const lvl = lo + p * (hi - lo);
-    for (let j = jMin; j < jMax; j++) {
-      if (amp[j] <= lvl && amp[j + 1] >= lvl) {
-        const a = amp[j + 1] - amp[j];
-        return t[j] + (a > 0 ? (lvl - amp[j]) / a : 0) * (t[j + 1] - t[j]);
-      }
-    }
-    return t[jMax];
-  };
-  return cross(0.9) - cross(0.1);
-}
-
 const hannCache = new Map<number, Float64Array>();
 function hannOf(n: number): Float64Array {
   let w = hannCache.get(n);

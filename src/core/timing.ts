@@ -17,11 +17,6 @@ export function redLineAt(map: Beatmap, time: number): TimingPoint | undefined {
   return cur;
 }
 
-export function bpmAt(map: Beatmap, time: number): number {
-  const r = redLineAt(map, time);
-  return r ? 60000 / r.beatLength : 120;
-}
-
 /** Scroll-velocity multiplier at time (1.0 if no green line applies). */
 export function svAt(map: Beatmap, time: number): number {
   let sv = 1;
