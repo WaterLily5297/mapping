@@ -699,7 +699,7 @@ The order is: generation → Best of N → star fit → Advanced Settings. The s
 | Keystroke: hand balance | — | hand-imbalance penalty | mirrors single notes from the busier hand |
 | Expressiveness | ≥ 0.5 asks for `expression/high contrast` | density per 2 s follows loudness | thins quiet stretches (the song's bottom quarter, 6 dB under its median) |
 | Model: temperature, top-p, CFG, timeshift bias | used as given and override the above | — | — |
-| Pick the best candidate per section | — | each section (Audio Intelligence sections, else 16 s) takes its notes from the best candidate there | — |
+| Pick the best candidate per section | — | each section (audio analysis sections, else 16 s) takes its notes from the best candidate there | — |
 | Force my patterns | — | — | see below |
 
 Tags the settings ask for or avoid never override a tag you chose yourself.

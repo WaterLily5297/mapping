@@ -92,7 +92,7 @@
               <span class="analysing" id="st-analysing" hidden><span class="spinner"></span>analysing</span>
             </div>
             <details class="analysis-card audio-intel" id="st-audio-intel" open hidden>
-              <summary><span class="small" title="4-band spectrum, percussive/harmonic balance, stereo and sections">Audio intelligence</span></summary>
+              <summary><span class="small" title="4-band spectrum, percussive/harmonic balance, stereo and sections">Audio analysis</span></summary>
               <div id="st-audio-chips" class="chips"></div>
               <canvas id="st-audio-canvas" class="audio-dash" title="Click anywhere to seek"></canvas>
               <div id="st-audio-secs" class="audio-secs"></div>
@@ -103,7 +103,7 @@
         <section class="card settings" aria-labelledby="st-settings-tag">
           <h2 class="section-head" id="st-settings-tag">Chart settings</h2>
           <details class="tier" open>
-            <summary class="tier-head" id="st-tier-basic"><svg aria-hidden="true"><use href="#i-spark"/></svg><span>1 · Basics</span></summary>
+            <summary class="tier-head" id="st-tier-basic"><span>1 · Basics</span></summary>
           <div class="field">
             <div class="field-head"><span>Engine</span><span class="hint" id="st-engine-state"></span></div>
             <div class="seg engine wide" id="st-engine">
@@ -175,7 +175,7 @@
           </details>
           </details>
           <details class="tier" open>
-            <summary class="tier-head" id="st-tier-strict"><svg aria-hidden="true"><use href="#i-shield"/></svg><span>2 · Strict constraints</span></summary>
+            <summary class="tier-head" id="st-tier-strict"><span>2 · Strict constraints</span></summary>
           <div class="param-issues live" id="st-param-issues" aria-live="polite" hidden></div>
           <div class="field">
             <div class="field-head"><span>Generation scope<span class="stage-chips" data-stages="pre-inference post-process"></span></span></div>
@@ -186,7 +186,7 @@
           </div>
           <div class="sections-panel" id="st-sections-panel" hidden>
             <div class="sec-toolbar">
-              <button class="ghost small" id="st-sec-auto" type="button" title="Auto-detect sections from Audio Intelligence and musical breaks">Auto-detect</button>
+              <button class="ghost small" id="st-sec-auto" type="button" title="Detect sections from the audio analysis and musical breaks">Auto-detect</button>
               <button class="ghost small" id="st-sec-split-now" type="button" title="Split whichever section the audio playhead is currently inside">Split at playhead</button>
               <button class="ghost small" id="st-sec-add-range" type="button" title="Add a custom manual time range"><svg aria-hidden="true"><use href="#i-plus"/></svg>Add range</button>
               <label class="ghost small" title="Load a local .osu or .osz reference chart to borrow its pattern mix, NPS bounds, chords, and LN share"><svg aria-hidden="true"><use href="#i-file"/></svg>Ref chart…<input id="st-sec-ref-file" type="file" accept=".osu,.osz" hidden /></label>
@@ -225,7 +225,7 @@
                 </div>
               </div>
               <label class="chk" id="st-sec-flow-option" hidden><input id="st-sec-apply-reference-flow" type="checkbox" /> <span id="st-sec-flow-label">Apply reference flow</span></label>
-              <h4 class="tier-head"><svg aria-hidden="true"><use href="#i-shield"/></svg>Strict constraints <span class="stage-chips" data-stages="post-process"></span></h4>
+              <h4 class="tier-head">Strict constraints <span class="stage-chips" data-stages="post-process"></span></h4>
               <div class="sec-constraints">
                 <label title="Guaranteed minimum NPS inside this section (leave blank for natural)">Min NPS <input id="st-sec-min-nps" type="number" min="0.5" max="45" step="0.5" placeholder="auto" /></label>
                 <label title="Strict maximum NPS ceiling inside this section (leave blank for natural)">Max NPS <input id="st-sec-max-nps" type="number" min="0.5" max="55" step="0.5" placeholder="auto" /></label>
@@ -240,7 +240,7 @@
           </div>
           </details>
           <details class="tier" open>
-            <summary class="tier-head" id="st-tier-tune"><svg aria-hidden="true"><use href="#i-sliders"/></svg><span>3 · Fine tuning</span></summary>
+            <summary class="tier-head" id="st-tier-tune"><span>3 · Fine tuning</span></summary>
             <details class="tagpick ai-only" id="st-tags-wrap" hidden>
               <summary title="The AI model's descriptors: click a tag once to ask for it, again to avoid it, a third time to clear it">Style tags <span class="hint" id="st-tags-sum">none</span><span class="stage-chips" data-stages="pre-inference"></span></summary>
               <div id="st-tags"></div>
@@ -353,35 +353,35 @@
             <div class="insights">
               <div class="stats-row" id="r-stats"></div>
               <div class="card">
-                <div class="card-title"><svg aria-hidden="true"><use href="#i-chart"/></svg>Difficulty over time <span class="hint curve-readout" id="r-graph-readout"></span></div>
+                <div class="card-title">Difficulty over time <span class="hint curve-readout" id="r-graph-readout"></span></div>
                 <div id="r-graph" class="curve-box" title="Click to seek"></div>
                 <div class="timeline" id="r-timeline" title="Patterns over time"></div>
               </div>
               <div class="card" id="r-targets-card">
-                <div class="card-title"><svg aria-hidden="true"><use href="#i-target"/></svg>Target vs result <span class="hint" id="r-targets-sub"></span></div>
+                <div class="card-title">Target vs result <span class="hint" id="r-targets-sub"></span></div>
                 <div id="r-targets"></div>
                 <div class="param-issues" id="r-issues" hidden></div>
               </div>
               <div class="card" id="r-msd-card">
-                <div class="card-title"><svg aria-hidden="true"><use href="#i-sliders"/></svg>Skillsets (MSD) <span class="hint" id="r-msd-sub"></span></div>
+                <div class="card-title">Skillsets (MSD) <span class="hint" id="r-msd-sub"></span></div>
                 <div class="radar-row"><div id="r-msd-radar" class="radar-box"></div><div id="r-msd-bars" class="radar-side"></div></div>
               </div>
               <div class="card">
-                <div class="card-title"><svg aria-hidden="true"><use href="#i-layers"/></svg>Pattern mix <span class="hint" id="r-category"></span></div>
+                <div class="card-title">Pattern mix <span class="hint" id="r-category"></span></div>
                 <div class="mix" id="r-mix"></div>
                 <div class="pat-rows" id="r-patterns" aria-label="Patterns in this chart"></div>
               </div>
               <div class="card">
-                <div class="card-title"><svg aria-hidden="true"><use href="#i-hands"/></svg>Shapes &amp; movement <span class="hint" id="r-shapes-sub"></span></div>
+                <div class="card-title">Shapes &amp; movement <span class="hint" id="r-shapes-sub"></span></div>
                 <div class="shape-rows" id="r-shapes" aria-label="How the notes move"></div>
                 <div class="dim-grid" id="r-dims"></div>
               </div>
               <div class="card">
-                <div class="card-title"><svg aria-hidden="true"><use href="#i-check"/></svg>Clean check</div>
+                <div class="card-title">Clean check</div>
                 <div class="checks" id="r-clean"></div>
               </div>
               <div class="card" id="r-feel-card">
-                <div class="card-title" title="Read-only: computed after the chart is made, never changes or picks notes"><svg aria-hidden="true"><use href="#i-spark"/></svg>Feel <span class="hint" id="r-feel-sub"></span></div>
+                <div class="card-title" title="Read-only: computed after the chart is made, never changes or picks notes">Feel <span class="hint" id="r-feel-sub"></span></div>
                 <div class="feel-strip" id="r-feel-strip" title="Local feel over time: green smooth, red rough. Click to seek"></div>
                 <div id="r-feel-radar" class="radar-box small" aria-label="Feel sub-scores"></div>
                 <div class="checks" id="r-feel"></div>
@@ -768,7 +768,7 @@
           <button id="an-run" class="primary" title="Also find the song structure, cues and drum breaks, onsets and instruments">Analyse everything</button>
           <span id="an-status" class="muted small" role="status"></span>
         </div>
-        <h4>Audio intelligence</h4>
+        <h4>Audio analysis</h4>
         <div id="ed-audio-intel" class="analysis-card audio-intel" hidden>
           <div id="ed-audio-chips" class="chips"></div>
           <canvas id="ed-audio-canvas" class="audio-dash" title="Click anywhere to seek"></canvas>
@@ -823,7 +823,7 @@
           <button id="sv-ramp">Ramp</button>
         </div>
         <div class="row wrap"><button id="sv-clear">Remove SV in the range</button><label class="chk"><input id="sv-show" type="checkbox" checked /> SV on the overview</label></div>
-        <h4>Section dynamics template (Audio Intelligence)</h4>
+        <h4>Section dynamics template</h4>
         <div class="row wrap">
           <select id="sv-sec-preset">
             <option value="subtle-dynamics">Subtle dynamics (0.92x–1.08x)</option>

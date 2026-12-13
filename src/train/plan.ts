@@ -190,7 +190,7 @@ export interface V33WorkState {
 
 export function v33Plan(f: V33Form, state: V33WorkState, ctx: { windows: boolean }): CommandPlan {
   const w: Warning[] = [];
-  if (isBlank(f.repo)) w.push({ level: 'confirm', field: 'repo', message: 'no V33 checkout given (a clone of the v33 branch with experiments/v33/run_all.sh)' });
+  if (isBlank(f.repo)) w.push({ level: 'confirm', field: 'repo', message: 'no checkout given (a clone of this repository with experiments/v33/run_all.sh)' });
   if (isBlank(f.dataset)) w.push({ level: 'confirm', field: 'dataset', message: 'no dataset given (make one in the Dataset panel)' });
   if (isBlank(f.work)) w.push({ level: 'confirm', field: 'work', message: 'no work folder given' });
   if (ctx.windows) w.push({ level: 'confirm', message: 'run_all.sh is a bash script for Linux; on Windows it needs WSL or Git Bash and an NVIDIA GPU visible there' });

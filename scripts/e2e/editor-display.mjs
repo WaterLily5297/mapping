@@ -115,7 +115,7 @@ for (const keys of KEYS) {
   check(await page.isVisible('#tabs [data-tab="analysis"]'), 'Compose has an Analysis tab');
   await page.click('#tabs [data-tab="analysis"]');
   await page.waitForSelector('#ed-audio-intel:not([hidden])', { timeout: 30000 });
-  check(await page.isVisible('#ed-audio-canvas'), 'the Audio intelligence dashboard is in the Analysis tab');
+  check(await page.isVisible('#ed-audio-canvas'), 'the audio analysis dashboard is in the Analysis tab');
   check(/Overview/.test(await page.textContent('#an-body')), 'the overview shows before the full run');
   await page.click('#an-run');
   await page.waitForFunction(() => /Done|Stopped/.test(document.getElementById('an-status').textContent), null, { timeout: 180000 });
