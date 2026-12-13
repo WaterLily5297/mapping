@@ -1,5 +1,5 @@
 /**
- * Multi-Directional Audio Intelligence Analyzer (pure TypeScript, browser + Node).
+ * Audio analysis profile: band energy, percussive/harmonic balance, stereo, sections (browser + Node).
  *
  * Extracts 6 orthogonal musical feature tracks from any audio recording in a single fast pass,
  * ready for rich frontend visualization in Studio and Editor without coupling to `src/vibe/*`
@@ -92,7 +92,7 @@ function normArray(arr: Float32Array): void {
 }
 
 /**
- * Compute a complete 6-direction audio intelligence profile from mono (and optional stereo) PCM.
+ * Compute the audio analysis profile from mono (and optional stereo) PCM.
  */
 export function analyzeAudioProfile(
   mono: Float32Array,
@@ -260,7 +260,7 @@ export function analyzeAudioProfile(
   const winLatencyMs = (WIN * 0.65 / rate) * 1000;
   const subdivision = computeSubdivisionProfile(fluxArr, frameMs, winLatencyMs, opts.bpm ?? 0, opts.offset ?? 0);
 
-  // Normalize timelines to [0, 1] for crisp visualization
+  // normalise timelines to [0, 1] for display
   const rmsCopy = new Float32Array(rmsArr);
   normArray(subArr);
   normArray(lowArr);

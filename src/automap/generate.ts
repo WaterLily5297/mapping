@@ -116,7 +116,7 @@ export interface AutoMapOptions {
   motifSymmetry?: boolean;
   /** Give other lanes to bars that only loop a pattern played twice already (default true; not with stereo direction). */
   varyLoops?: boolean;
-  /** Optional 6-direction audio intelligence profile for per-section difficulty ceilings & anti-overstuffing. */
+  /** Optional audio analysis profile for per-section difficulty ceilings & anti-overstuffing. */
   audioProfile?: import('./audiofeatures').AudioProfile;
   /** Clamp target difficulty and per-section density to the song's natural ceiling (default true when audioProfile is provided). */
   respectCeiling?: boolean;

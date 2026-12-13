@@ -1,5 +1,5 @@
 /**
- * Comprehensive 12-regime synthetic benchmark & 1-to-1 matched evaluator for Vibe Mapping v2.
+ * Synthetic benchmark for Vibe Mapping v2: 12 signal regimes, events matched one to one.
  *
  * Strictly separates:
  * - Analysis error (ground truth vs. detected SoundEvents: precision, recall, F1, signed & abs

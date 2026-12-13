@@ -98,13 +98,12 @@ map tools (input: .osu file, output: -o FILE, default "<input>.<command>.osu"):
                                            star rating (Star Rating Rebirth, any key count) with
                                            the osu! estimate and a difficulty graph over time
   feel     <map.osu|.osz> [--from ms --to ms] [--osr replay.osr] [--json]
-                                           standalone mathematical biomechanical feel score (0-100,
-                                           any key count, 4K vs multi-K aware, zero manual labels)
+                                           feel score 0-100 from hand and finger load (any key count)
   adjust   <map.osu> --stars X [--tolerance 0.1] [--allow-jacks] [--seed S]
-           [--audio FILE | --no-contrast]  contrast-aware with the song's audio (default: the
-                                    map's own audio file next to it, when found)
+           [--audio FILE | --no-contrast]
                                            reach a target star rating by cleanly removing or adding
-                                           notes (keeps the source's cleanliness)
+                                           notes; contrast-aware with the song's audio (default: the
+                                           map's own audio file next to it, when found)
   patterns <map.osu|.osz> [--json] [--min-rows N]   classify patterns (stream, jumpstream, jack, trill...)
   convert  <map.osu> --keys N [--fill 0..1] [--spread-jacks] [--segment 4] [--seed S]
                                            clean key conversion 1K..18K (no new fast jacks,
@@ -127,11 +126,6 @@ auto-mapper:
                                 sound = sound-driven: notes at the song's own attack times (to the ms),
                                 lanes follow the sound's direction (--holds 0..1, --sensitivity 0..1)
                                 mug = MuG Diffusion (4K only)
-  vibe     <song.mp3|ogg|wav> --keys N [--rate 22050|44100|48000] [--hold-from 100] [--end-drop 10]
-           [--centre left|right] [--offset 0] [--trace out.json] [-o out.osz | out.osu]
-                                independent Strict Vibe Mapping v2 (stereo position -> lane,
-                                millisecond precision, true acoustic LN duration, lossless round-trip,
-                                zero pretrained weights or pattern templates)
            [--style auto|balanced|stream|jumpstream|chordjack|tech|ln]   (auto: learned, per section)
            [--timing map.osu]  use that map's timing (all red lines: songs with tempo changes)
            --stars X: set the difficulty first; the generator searches its settings until the
@@ -154,6 +148,11 @@ auto-mapper:
            [--instruments]  sound engine: use six separated parts if installed, else estimate from the mix
            [--title T --artist A --creator C]
            [-o out.osz | out.osu]       (.osz bundles the audio, ready to import)
+  vibe     <song.mp3|ogg|wav> --keys N [--rate 22050|44100|48000] [--hold-from 100] [--end-drop 10]
+           [--centre left|right] [--offset 0] [--trace out.json] [-o out.osz | out.osu]
+                                Vibe Mapping v2: one note per detected sound at its onset, the hold
+                                as long as the sound, the lane from its stereo position (no beat grid,
+                                no pattern templates, no learned weights)
 
 AI mapper (Mapperatorinator; set it up with: maniamap setup ai, or in the app):
   ai       <song.mp3> --keys N [--stars 3.5] [--fit] [--ln 0..1] [--sv 0..1]
@@ -187,6 +186,7 @@ AI mapper (Mapperatorinator; set it up with: maniamap setup ai, or in the app):
                                     sound direction, break following, keystroke feel, expressiveness,
                                     model values, section-wise picking (docs/technical.md)
   ai-mappers [--keys N --stars X]   reference mappers the AI knows (for --mapper)
+  ai-status                                 is Mapperatorinator installed? list style tags
 
 MuG Diffusion (osu!mania 4K; set it up with: maniamap setup mug;
 weights and generated charts are non-commercial):
@@ -200,7 +200,6 @@ Voice and background separation (Demucs, MIT; set it up with: maniamap setup sep
                                             vocals: the two add up to the song); --parts all also
                                             writes drums.flac, bass.flac and other.flac
   separation-status                         is separation installed?
-  ai-status                                 is Mapperatorinator installed? list style tags
 
 training data (public dataset project-riz/osu-beatmaps on Hugging Face: ranked/loved maps
 with audio; osu! Terms of Service, research/personal use only, do not redistribute):
@@ -674,30 +673,6 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         version: VERSION, available: inst.available, problem: inst.problem, dir: inst.dir, busy: currentJob?.state === 'running', loras: listLoras().map((l) => ({ name: l.name, info: l.info })),
         mug: { available: mug.available, problem: mug.problem },
       });
-    }
-    if (path === '/api/ai/cues' && req.method === 'POST') {
-      const body = JSON.parse(await readBody(req));
-      const work = mkdtempSync(join(tmpdir(), 'maniamap-cues-'));
-      try {
-        const audioName = basename(String(body.audioName || 'audio.mp3')).replace(/[^\w.\- ]/g, '_') || 'audio.mp3';
-        const audioPath = join(work, audioName);
-        writeFileSync(audioPath, Buffer.from(String(body.audioBase64 || ''), 'base64'));
-        const audioData = advancedAudio(audioPath);
-        if (!audioData) return sendJson(res, 400, { error: 'could not decode audio (is ffmpeg installed?)' });
-        const bpm = Number(body.bpm) > 20 ? Number(body.bpm) : 140;
-        const offset = Number.isFinite(Number(body.offset)) ? Number(body.offset) : 0;
-        const cues = extractCues(audioData.mono, audioData.rate, {
-          left: audioData.left, right: audioData.right, beatMs: 60000 / bpm, beatOffsetMs: offset,
-        });
-        return sendJson(res, 200, {
-          durationMs: cues.durationMs,
-          stereo: cues.stereo,
-          cueCount: cues.cues.length,
-          breaks: cues.breaks,
-        });
-      } finally {
-        rmSync(work, { recursive: true, force: true });
-      }
     }
     if (path === '/api/ai/jobs' && req.method === 'POST') {
       if (currentJob?.state === 'running') return sendJson(res, 409, { error: 'a generation is already running' });

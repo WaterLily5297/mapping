@@ -1,16 +1,12 @@
 /**
- * Standalone Mathematical Biomechanical Feel-Scoring Model (1K .. 18K).
+ * Feel score for 1K..18K charts, independent of generation and of Vibe Mapping.
  *
- * Completely decoupled from chart generation and strict Vibe Mapping:
- * - Zero manual feel labels: derives objective rhythmic intensity ("strong/weak" weighting)
- *   directly from inter-key time intervals (IOI / Δt), simultaneous density, and transitions.
- * - Fine-grained biomechanical state model: tracks per-finger and per-hand fatigue accumulation,
- *   exponential recovery, same-finger jack load, anchor load, cross-hand alternation, adjacent
- *   roll/trill fluidity, multi-K stretches, hand imbalance, and LN hold/release finger
- *   independence interference.
- * - 4K vs. Multi-K structural awareness via smooth key-tightness factor κ(K).
- * - Single universal serializable parameter vector (`FeelModelParams`) trained from random
- *   initialization via self-supervised pairwise ranking (`scripts/bench/train-feel-model.ts`).
+ * - Rhythmic weight per note from inter-onset intervals, chord density and transitions (no labels).
+ * - Hand model: per-finger and per-hand fatigue with exponential recovery, jack and anchor load,
+ *   hand alternation, rolls and trills, stretches, hand imbalance, LN hold and release interference.
+ * - κ(K) shifts weight from 4K jack/anchor terms towards multi-key stretches.
+ * - One parameter vector (`FeelModelParams`), trained from a random start with a pairwise loss on
+ *   clean vs corrupted charts (`scripts/bench/train-feel-model.ts`).
  */
 import { type Beatmap, type Note, cloneBeatmap, getKeys, isLN, sortNotes } from '../core/beatmap';
 import { rng } from '../core/rng';

@@ -1,7 +1,7 @@
 /**
- * Lightweight zero-asset Web Audio hitsound & metronome audition player for the Pattern Reference
- * Library. Plays crisp synthesized mania hitsounds (stereo-panned across 1K–18K, accented on
- * downbeats/chords, with subtle sustain tones for LNs) while driving a live SVG playhead cursor.
+ * Audition player for the Pattern Reference Library: synthesised hit sounds and a metronome
+ * (Web Audio, no sample files), panned by column, accented on downbeats and chords, with a quiet
+ * tone for held LNs. Drives the SVG playhead.
  */
 import type { RefNote } from '../analysis/patternlib';
 
@@ -47,7 +47,7 @@ export class RefAuditionPlayer {
       master.connect(ctx.destination);
     }
 
-    // Crisp percussive tap oscillator
+    // percussive tap
     const osc = ctx.createOscillator();
     const baseFreq = 260 + (col / Math.max(1, keys - 1)) * 320;
     osc.type = chordSize >= 2 || accent ? 'triangle' : 'sine';

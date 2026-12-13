@@ -163,7 +163,7 @@ export function postprocessAiMap(osuText: string, o: AiPostOptions): AiPostResul
       detail: wantsJacks ? 'skipped (jack tag requested)' : 'skipped (<7K or MuG)',
     });
   }
-  // Section-aware anti-overstuffing ("anti-Tera"): when audio intelligence is available and overmapping
+  // Section-aware anti-overstuffing ("anti-Tera"): when the audio analysis is available and overmapping
   // is not explicitly allowed (`respectCeiling !== false`), trim only genuinely over-stuffed Calm/quiet
   // sections and guard with objective cleanliness + hand kinematics so V32's neural Groove/Climax
   // choreography is never degraded.

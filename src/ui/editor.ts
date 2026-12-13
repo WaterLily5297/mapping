@@ -892,7 +892,7 @@ export class Editor {
 
     if (this.showWaveform && this.showTension) this.drawTension(ctx, now, tBottom, tTop, H);
 
-    // read-only Hand Kinematics & Cyclic Geometric Flow overlay (drawn behind notes so readability stays crisp)
+    // read-only kinematics overlay, drawn behind the notes
     const nh = this.noteH;
     if (this.showKinematics && this.kinematics) {
       const kin = this.kinematics;

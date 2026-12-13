@@ -287,7 +287,7 @@ export interface SectionSpec {
   referencePattern?: ReferenceFlowPattern & { id: string };
   /** Apply the pinned reference's column flow to the generated rhythm. */
   applyReferenceFlow?: boolean;
-  /** Optional recurring-section cluster ID from Audio Intelligence (e.g. Chorus B1 & B2 share one clusterId). */
+  /** Optional recurring-section cluster ID from the audio analysis (e.g. Chorus B1 & B2 share one clusterId). */
   clusterId?: number;
   /** 1-based occurrence number inside `clusterId` (1 = first time, 2 = repeat, ...). */
   occurrence?: number;
@@ -300,8 +300,8 @@ export interface SectionSpec {
 // ------------------------------------------------------------------ 1. Visual Pattern Examples (1K–18K)
 
 /**
- * Build a crisp 8-beat deterministic example mini-chart for any `SectionPatternId` and key count `1K–18K`,
- * used by the Studio UI to render live visual pattern previews right inside the section picker.
+ * Deterministic 8-beat example chart for a `SectionPatternId` at any key count, drawn as the
+ * preview in the Studio section picker.
  */
 export function buildPatternExample(presetId: SectionPatternId, keys: number): Note[] {
   const K = cap(keys, 1, 18);
@@ -508,7 +508,7 @@ export function parseSectionTime(str: string): number | null {
 }
 
 /**
- * Plan editable sections from Audio Intelligence sections + detected breaks (`MusicCues.breaks`)
+ * Plan editable sections from the audio analysis sections + detected breaks (`MusicCues.breaks`)
  * + `SongCeilingProfile` so the user gets an immediately musical starting layout that rests on breaks.
  */
 export function planSections(opts: {
