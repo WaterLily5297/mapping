@@ -24,7 +24,7 @@ let REPEAT_SCALE = 1;
 export function _setRepeatScale(v: number) { REPEAT_SCALE = v; }
 /** coherent figures: inside a trill-type figure every row plays its whole group, a chord roll keeps
  *  its size, brackets are interleaved pairs; otherwise rows only borrow the figure's columns at the
- *  size the rhythm stage planned, which reads as a loose chordstream (docs/research.md) */
+ *  size the rhythm stage planned, which reads as a loose chordstream (docs/research/rules-engine.md) */
 let COHERENT_FIGURES = false;
 /**
  * How streams and jumpstreams pick columns: least recently used first, pushed to the other hand by

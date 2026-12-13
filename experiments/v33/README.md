@@ -60,8 +60,8 @@ claims of trained weights, verified quality or a changed default model.
   layout-free voice-slot charts and decoded under the slot policy (see `DESIGN.md`).
 - `tests/`: stdlib, PyTorch and optional upstream wiring tests.
 - `CONTRIBUTION_PLAN.md`: the original plan; `REPORT.md`: findings and status;
-  `RUNBOOK.md`: exact local commands; `run_all.sh`: all of them in one resumable command;
-  `HANDOFF.md`: how another assistant or person continues the work;
+  `RUNBOOK.md`: exact local commands and how to read the results; `run_all.sh`: all of them in
+  one resumable command;
   `DESIGN.md`: the arranger's design, training and comparisons.
 - `proposals/multiaudio-dataset.patch`: an unapplied proposal for the dataset builder.
 
