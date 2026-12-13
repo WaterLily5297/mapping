@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+Chart generation is unchanged.
+
+- Documentation: a shorter README; `docs/research.md` is now an overview of research questions, data, splits and limitations, with the Quick rules findings in `docs/research/rules-engine.md` and related work in `docs/research/related-work.md`. The technical guide lists known determinism issues. `experiments/v33/HANDOFF.md` is merged into its RUNBOOK.
+- Interface: no decorative icons in section headings, flat tabs in the Editor's right panel, plain-text audio readouts, "Audio intelligence" renamed to "Audio analysis".
+- CLI help: the `vibe` command is no longer listed in the middle of `automap`'s options, and `ai-status` sits with the AI commands.
+- Removed the unused `/api/ai/cues` server route and unused helpers (`bpmAt`, `riseTimeMs`, `inverseAudioSalienceAt`, `_setSyncLead`).
+
 ## 1.17.0 — 2026-12-06
 
 Chart generation is unchanged from 1.16.0; this release changes how the app looks and adds test play to the Editor.
